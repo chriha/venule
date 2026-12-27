@@ -285,14 +285,14 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
         let y = area.y + i
         let on = r == k.row
         let ground = if on { mix(t.base, t.surf0, 55) } else { t.base }
+        if on { fill(mut g, area.x, y, area.w, 1, ground) }
         for q in k.clashes {
             if r < q.a || r > q.z { continue }
             let first = r < q.mid
             let ink = if first != k.flip { Ink.Blue } else { Ink.Mauve }
-            if r != q.mid && !(r >= (q.base ?? FAR) && first) { ground = mix(ground, t.of(ink), 13); if !on { fill(mut g, area.x, y, area.w, 1, ground) } }
+            if r != q.mid && !(r >= (q.base ?? FAR) && first) { ground = mix(ground, t.of(ink), 13); fill(mut g, area.x, y, area.w, 1, ground) }
             if r == q.a || r == q.z { let _ = put(mut g, Line { y, end: area.x + area.w, bg: ground }, area.x + gw + b.lines[r].str_width() + 2, if first != k.flip { "yours" } else { "theirs" }, t.of(ink), Face.Bold) }
         }
-        if on { fill(mut g, area.x, y, area.w, 1, ground) }
         let n = if k.numbers == Numbers.Relative && !on && k.row != FAR { if r > k.row { r - k.row } else { k.row - r } } else { r + 1 }
         let num = "$n"
         if k.numbers != Numbers.Off { let _ = put(mut g, Line { y, end: area.x + gw, bg: ground }, area.x + gw - 2 - num.len(), num, t.of(if on { k.hue } else { Ink.Dim }), if on { Face.Bold } else { Face.Plain }) }
