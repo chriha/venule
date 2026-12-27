@@ -72,6 +72,13 @@ pub struct Buffer {
     pub served: str = "",
     /// The panes without the keys that show this file, and where in it they are.
     pub rests: Vec<Rest> = [],
+    /// The marks in it by their letter. `'` is where the last jump began.
+    pub marks: Vec<(str, Pos)> = [],
+    /// Where the last change was, for the mark `.`.
+    pub changed: Option<Pos> = .None,
+    /// Lines that came or went since `Editor.follow_edits` looked, for the places to jump back to.
+    pub moved: Vec<(u64, u64, u64)> = [],
+    pub touched: Option<Touched> = .None,
 }
 
 pub fn Buffer.from_text(path: str, text: str) -> Buffer {
@@ -178,26 +185,33 @@ pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     b.redo.clear()
     // A file always has a line, and undo has to know about it.
     if put.is_empty() && del == b.lines.len() { put.push("") }
+    b.touch(at, del)
     let old = swap_lines(mut b.lines, at, del, put)
     b.shift(at, del, put.len())
+    b.changed = .Some(Pos { r: at, c: b.cur.c })
     if b.log_on { b.log.push(Change { at, del, put: put.clone() }) }
     if b.states.len() > at + 1 { b.states.truncate(at + 1) }
     b.seq += 1
     b.ver = b.seq
     let s = b.undo.len() - 1
     let n = b.undo[s].edits.len()
-    // Typing on one line is one edit, not one per key.
-    if n > 0 && del == 1 && put.len() == 1 && b.undo[s].edits[n - 1].at == at && b.undo[s].edits[n - 1].new.len() == 1 {
-        b.undo[s].edits[n - 1].new = put
-    } else {
-        b.undo[s].edits.push(Edit { at, old, new: put })
+    // Typing on one line is one edit, not one per key. The same goes for the lines of a block.
+    let k = n
+    while k > 0 && n - k < 2 && del == put.len() {
+        k -= 1
+        let (a, m) = (b.undo[s].edits[k].at, b.undo[s].edits[k].new.len())
+        if a == at && m == del { b.undo[s].edits[k].new = put; return }
+        if b.undo[s].edits[k].old.len() != m || (at < a + m && a < at + del) { break }
     }
+    b.undo[s].edits.push(Edit { at, old, new: put })
 }
 
-/// Keeps given problems and resting panes on their lines when `del` lines from `at` became `put`.
+/// Keeps given problems, marks and resting panes on their lines when `del` lines from `at` became `put`.
 fn Buffer.shift(mut b: Buffer, at: u64, del: u64, put: u64) {
     if del == put { return }
     b.shift_rests(at, del, put)
+    b.shift_marks(at, del, put)
+    b.moved.push((at, del, put))
     if b.given.is_empty() { return }
     let kept: Vec<Problem> = []
     for p in b.given {
@@ -232,6 +246,7 @@ pub fn Buffer.travel(mut b: Buffer, forward: bool) -> bool {
     for i in 0..n {
         let k = if forward { i } else { n - 1 - i }
         let at = got.edits[k].at
+        b.touch(at, if forward { got.edits[k].old.len() } else { got.edits[k].new.len() })
         if forward {
             let _ = swap_lines(mut b.lines, at, got.edits[k].old.len(), got.edits[k].new)
             b.shift(at, got.edits[k].old.len(), got.edits[k].new.len())

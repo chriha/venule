@@ -206,7 +206,8 @@ pub fn typed(keys: str) -> Vec<str> {
         let end = if keys.byte(i) == '<' { keys.find_from(">", i) ?? FAR } else { FAR }
         // `<<` and `< ` are the operator, not a name.
         if end != FAR && end > i + 2 && class_at(keys, i + 1) == 1 {
-            out.push(keys[i + 1..end].clone())
+            let name = keys[i + 1..end].clone()
+            out.push(if name == "lt" { "<" } else if name == "gt" { ">" } else { name })
             i = end + 1
         } else {
             let j = next_char(keys, i)

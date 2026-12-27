@@ -1,0 +1,76 @@
+/// Patterns after `/`, the count of matches, and keeping it right while the text changes.
+namespace venule
+
+fn hits(q: str, s: str) -> str {
+    let p = Pattern.of(Search { q: q.clone() })
+    let out: Vec<str> = []
+    let h = p.find(s, 0)
+    while h.a != FAR { out.push("${h.a}-${h.z}"); h = p.find(s, p.next(s, h)) }
+    std.text.join(out, " ")
+}
+
+test "patterns" {
+    std.test.assert_eq_str("text", hits("ab", "ab AB ab"), "0-2 3-5 6-8")
+    std.test.assert_eq_str("a capital", hits("Ab", "ab Ab"), "3-5")
+    std.test.assert_eq_str("any", hits("a.c", "abc ABC axc"), "0-3 4-7 8-11")
+    std.test.assert_eq_str("class", hits("[0-9]+", "a1 22 333"), "1-2 3-5 6-9")
+    std.test.assert_eq_str("escape", hits("a\\.c", "abc a.c"), "4-7")
+    std.test.assert_eq_str("a class does not make it exact", hits("\\Wb", "a B"), "1-3")
+    std.test.assert_eq_str("start", hits("^a", "aa"), "0-1")
+    std.test.assert_eq_str("end", hits("a$$", "aa"), "1-2")
+    std.test.assert_eq_str("empty matches", hits("x*", "ab"), "0-0 1-1 2-2")
+    std.test.assert_eq_str("word", hits("\\<ab\\>", "ab abc AB"), "0-2 7-9")
+    std.test.assert_eq_str("start of a word", hits("\\<ab", "ab xab abc"), "0-2 7-9")
+    std.test.assert_eq_str("ignore case", hits("Ab\\c", "ab AB"), "0-2 3-5")
+    std.test.assert_eq_str("match case", hits("ab\\C", "ab AB"), "0-2")
+    std.test.assert_eq_str("text only", hits("\\Va.c", "abc a.c"), "4-7")
+    std.test.assert_eq_str("not valid", hits("f(", "f(x) g(x)"), "0-2")
+    std.test.assert_eq_str("other letters", hits("ü.", "xü日 Üa"), "1-6 7-10")
+}
+
+test "searching with patterns" {
+    expect("a1\nb22\nc3", "/[0-9][0-9]<Enter>x", "a1\nb2\nc3")
+    expect("foo\nbar\nbaz", "/^ba<Enter>nx", "foo\nbar\naz")
+    expect("foo\nbar\nbaz", "/^ba<Enter>2nx", "foo\nar\nbaz")
+    expect("foo\nbar\nbaz", "?ba<Enter>nx", "foo\nar\nbaz")
+    expect("foo\nbar\nbaz", "/ba<Enter>NNx", "foo\nar\nbaz")
+    expect("foo\nbar", "/r$$<Enter>x", "foo\nba")
+    expect("a foo\nfoob\nfoo", "w*x", "a foo\nfoob\noo")
+    expect("x foo y", "/zz<Enter>x", " foo y")
+}
+
+/// The count that is kept has to be the one that starts over would give.
+fn same_count(mut e: Editor, when: str) needs { std.test.Asserts } {
+    e.count_hits()
+    let got = "${e.hits.list.map({ p => "${p.r},${p.c}" })}"
+    let all: Vec<Pos> = []
+    let i = e.at
+    let _ = e.bufs[i].tally(e.pat, 0, e.bufs[i].lines.len(), mut all)
+    std.test.assert_eq_str("matches $when", got, "${all.map({ p => "${p.r},${p.c}" })}")
+}
+
+test "the count follows the text" {
+    provide { std.sys.MemFs } {
+        let e = after("ab\nabc ab\nx\nABC\nab", "")
+        for q in ["a", "ab", "abc", "ab", "aB", "a.", "ab"] { e.search = Search { q: q.clone(), on: true }; same_count(mut e, "for $q") }
+        for keys in ["ggdd", "p", "yyp", "jx", "u", "u", "<C-r>", "Goab ab<Esc>", "gg>>", ":s/a/b<Enter>", "ggdG", "u", "3J", "iab<Enter>ab<Esc>", "ggddGdd", "ggVGd", "u"] {
+            for k in typed(keys) { e.key(k) }
+            same_count(mut e, "after $keys")
+        }
+        e.search = Search { q: "ab", on: true }
+        e.key("g"); e.key("g")
+        e.count_hits()
+        assert e.hits_note().contains("matches")
+    }
+}
+
+test "very many matches are not all counted" {
+    let b = Buffer.from_text("x.txt", std.text.repeat("${std.text.repeat("a", 100)}\n", 600))
+    let e = Editor.new(move b)
+    e.search = Search { q: "a", on: true }
+    e.count_hits()
+    assert !e.hits.all && e.hits.list.len() == MOST_HITS
+    assert e.hits_note().contains("+")
+    e.bufs[0].cur = Pos { r: 599, c: 99 }
+    assert (e.next_hit(1, false) ?? Pos { r: 9, c: 9 }) == Pos { r: 0, c: 0 }
+}

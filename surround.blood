@@ -1,0 +1,279 @@
+/// Quotes, brackets and tags around text: `ys` puts them there, `cs` changes them and `ds` takes
+/// them away. `S` does the first with a selection.
+namespace venule
+
+/// What `ys` and its kin work on.
+pub enum Around {
+    /// `ds` and `cs`: the pair around the cursor.
+    Pair { k: str },
+    Motion { k: str, n: u64, x: str },
+    Object { k: str },
+    /// `yss`: the line without its indentation.
+    Line,
+}
+
+/// What `put` stands for: what comes before the text and what after it. An opening bracket adds
+/// spaces, a closing one does not.
+fn wrap_of(put: str) -> Option<(str, str)> {
+    match put {
+        "(" => return .Some(("( ", " )")), "[" => return .Some(("[ ", " ]")), "{" => return .Some(("{ ", " }")),
+        ")" | "b" => return .Some(("(", ")")), "]" | "r" => return .Some(("[", "]")), "}" | "B" => return .Some(("{", "}")), ">" | "a" => return .Some(("<", ">")),
+        _ => (),
+    }
+    if put.starts_with("<") && put.len() > 1 {
+        let body = put[1..put.len()].trim()
+        let name = body[0..body.find(" ") ?? body.len()].clone()
+        return if name.is_empty() { .None } else { .Some(("<$body>", "</$name>")) }
+    }
+    if put == "_" || (is_text(put) && class_at(put, 0) != 1) { .Some((put.clone(), put.clone())) } else { .None }
+}
+
+/// The keys of `ys`, `cs` or `ds` from the one after `s`.
+fn Editor.parse_surround(mut e: Editor, op: str, from: u64) -> Option<Act> {
+    let i = from
+    if op != "y" {
+        let .Some(k) = e.keys.get_cloned(i) else { return .Some(.Wait { ask: Ask.Pair }) }
+        if k != "t" && wrap_of(k) is .None && k != "<" { return .None }
+        if op == "d" { return .Some(.Surround { on: Around.Pair { k }, put: "" }) }
+        return match e.parse_wrap(i + 1)? { .Ok(put) => .Some(.Surround { on: Around.Pair { k }, put }), .Err(ask) => .Some(.Wait { ask }) }
+    }
+    let n = read_count(e.keys, mut i)
+    let .Some(k) = e.keys.get_cloned(i) else { return .Some(.Wait { ask: Ask.Operator }) }
+    i += 1
+    let on = Around.Line
+    if k == "i" || k == "a" {
+        e.around = k == "a"
+        let .Some(x) = e.keys.get_cloned(i) else { return .Some(.Wait { ask: Ask.Object }) }
+        i += 1
+        on = Around.Object { k: x }
+    } else if k != "s" {
+        match e.parse_motion(k, i)? {
+            .Move { k: to, x, .. } => { if to != k || !x.is_empty() { i += 1 }; on = Around.Motion { k: to, n, x } },
+            other => return .Some(other),
+        }
+    }
+    match e.parse_wrap(i)? { .Ok(put) => .Some(.Surround { on, put }), .Err(ask) => .Some(.Wait { ask }) }
+}
+
+/// The key or the tag from key `i` on, or what it waits for.
+fn Editor.parse_wrap(e: Editor, i: u64) -> Option<Result<str, Ask>> {
+    let .Some(k) = e.keys.get_cloned(i) else { return .Some(.Err(Ask.With)) }
+    if k != "<" && k != "t" { return if wrap_of(k) is .Some(_) { .Some(.Ok(k)) } else { .None } }
+    let (tag, done) = typed_tag(e.keys, i)
+    if !done { return .Some(.Err(Ask.Tag)) }
+    if wrap_of(tag) is .Some(_) { .Some(.Ok(tag)) } else { .None }
+}
+
+/// The tag being typed from key `i`, without its end, and whether it is complete.
+fn typed_tag(keys: Vec<str>, i: u64) -> (str, bool) {
+    let tag = "<"
+    for j in i + 1..keys.len() {
+        if keys[j] == ">" || keys[j] == "Enter" { return (tag, true) }
+        if keys[j] == "BS" { if tag.len() > 1 { let n = last_char(tag); tag = tag[0..n].clone() } }
+        else if is_text(keys[j]) { tag.push(keys[j]) }
+    }
+    (tag, false)
+}
+
+/// Two stretches of text that belong together: `a..b` before something and `y..z` after it.
+@derive(Copy)
+pub struct Pair { pub a: Pos, pub b: Pos, pub y: Pos, pub z: Pos }
+
+fn Editor.surround(mut e: Editor, on: Around, put: str) {
+    let i = e.at
+    match on {
+        .Pair { k } => {
+            let .Some(p) = e.bufs[i].pair_at(k) else { e.say(if k == "t" { "No tag around the cursor" } else { "No $k around the cursor" }, Tone.Plain); return }
+            let (open, close) = if put.is_empty() { ("", "") } else { wrap_of(put) ?? ("", "") }
+            e.bufs[i].rewrap(p, open, close)
+            e.go(p.a)
+        },
+        .Line => {
+            let r = e.bufs[i].cur.r
+            let l: view str = e.bufs[i].line()
+            if is_blank(l) { return }
+            e.wrap(Span { a: Pos { r, c: indent_of(l) }, z: Pos { r, c: l.trim_end().len() } }, put)
+        },
+        .Object { k } => if e.bufs[i].object(e.around, k) is .Some(s) { e.wrap(s, put) },
+        .Motion { k, n, x } => {
+            let .Some(g) = e.motion(k, n, x, true) else { return }
+            e.wrapping = put.clone()
+            e.operate("s", g)
+        },
+    }
+}
+
+/// Puts `put` around `s`: whole lines go between two new ones, a block is wrapped line by line.
+fn Editor.wrap(mut e: Editor, s: Span, put: str) {
+    let i = e.at
+    let .Some((open, close)) = wrap_of(put) else { return }
+    if s.line {
+        let l: view str = e.bufs[i].lines[s.a.r]
+        let ind = l[0..indent_of(l)].clone()
+        let unit = e.bufs[i].unit.clone()
+        let lines: Vec<str> = ["$ind${open.trim()}"]
+        for r in s.a.r..s.z.r + 1 { let l: view str = e.bufs[i].lines[r]; lines.push(if l.is_empty() { "" } else { "$unit$l" }) }
+        lines.push("$ind${close.trim()}")
+        e.bufs[i].begin()
+        e.bufs[i].splice(s.a.r, s.z.r - s.a.r + 1, move lines)
+        e.go(Pos { r: s.a.r, c: ind.len() })
+        return
+    }
+    if s.block {
+        let lines: Vec<str> = []
+        for r in s.a.r..s.z.r + 1 {
+            let l: view str = e.bufs[i].lines[r]
+            let (a, z) = cols_in(l, s.lo, s.hi)
+            lines.push(if a < z { "${l[0..a]}$open${l[a..z]}$close${l[z..l.len()]}" } else { l.to_owned() })
+        }
+        e.bufs[i].begin()
+        e.bufs[i].splice(s.a.r, s.z.r - s.a.r + 1, move lines)
+        e.go(s.a)
+        return
+    }
+    let z = s.z
+    let l: view str = e.bufs[i].lines[z.r]
+    let least = if z.r == s.a.r { s.a.c } else { 0 }
+    // The space after a word does not belong inside.
+    while z.c > least && class_at(l, z.c - 1) == 0 { z.c -= 1 }
+    if z.c == least { z = s.z }
+    e.bufs[i].rewrap(Pair { a: s.a, b: s.a, y: z, z }, open, close)
+    e.go(s.a)
+}
+
+/// Replaces both parts of `p`.
+fn Buffer.rewrap(mut b: Buffer, p: Pair, open: str, close: str) {
+    b.begin()
+    if p.a.r == p.z.r {
+        let l: view str = b.lines[p.a.r]
+        let line = "${l[0..p.a.c]}$open${l[p.b.c..p.y.c]}$close${l[p.z.c..l.len()]}"
+        b.set_line(p.a.r, move line)
+        return
+    }
+    let l: view str = b.lines[p.y.r]
+    let last: view str = b.lines[p.z.r]
+    let low = "${l[0..p.y.c]}$close${last[p.z.c..last.len()]}"
+    b.splice(p.y.r, p.z.r - p.y.r + 1, [move low])
+    let first: view str = b.lines[p.a.r]
+    let rest: view str = b.lines[p.b.r]
+    let high = "${first[0..p.a.c]}$open${rest[p.b.c..rest.len()]}"
+    b.splice(p.a.r, p.b.r - p.a.r + 1, [move high])
+}
+
+/// The pair `k` around the cursor, or the next one in the line.
+fn Buffer.pair_at(b: Buffer, k: str) -> Option<Pair> {
+    let r = b.cur.r
+    let s: view str = b.lines[r]
+    if k == "t" { return b.tag_pair() }
+    if k == "<" || k == ">" || k == "a" {
+        let a = s[0..next_char(s, b.cur.c)].rfind("<") ?? (s.find_from("<", b.cur.c) ?? FAR)
+        if a == FAR { return .None }
+        let z = s.find_from(">", a) ?? FAR
+        if z == FAR || (z < b.cur.c && a <= b.cur.c) { return .None }
+        return .Some(tight(b, Pair { a: Pos { r, c: a }, b: Pos { r, c: a + 1 }, y: Pos { r, c: z }, z: Pos { r, c: z + 1 } }, k == "<"))
+    }
+    if k == "\"" || k == "'" || k == "`" {
+        let x = b.object(true, k)?
+        return .Some(Pair { a: x.a, b: Pos { r, c: x.a.c + 1 }, y: Pos { r, c: x.z.c - 1 }, z: x.z })
+    }
+    if wrap_of(k) is .Some((open, _)) && open == k {
+        // Any other character pairs up from the start of the line.
+        let at: u64 = 0
+        loop {
+            let a = s.find_from(k, at) ?? FAR
+            if a == FAR { return .None }
+            let z = s.find_from(k, a + k.len()) ?? FAR
+            if z == FAR { return .None }
+            if b.cur.c < z + k.len() { return .Some(Pair { a: Pos { r, c: a }, b: Pos { r, c: a + k.len() }, y: Pos { r, c: z }, z: Pos { r, c: z + k.len() } }) }
+            at = z + k.len()
+        }
+    }
+    let x = b.object(true, if k == "r" { "]" } else { k })?
+    .Some(tight(b, Pair { a: x.a, b: Pos { r: x.a.r, c: x.a.c + 1 }, y: Pos { r: x.z.r, c: x.z.c - 1 }, z: x.z }, k == "(" || k == "[" || k == "{"))
+}
+
+/// With `inner`, the spaces inside belong to the pair.
+fn tight(b: Buffer, p: Pair, inner: bool) -> Pair {
+    if !inner { return p }
+    let out = p
+    let first: view str = b.lines[p.b.r]
+    let stop = if p.y.r == p.b.r { p.y.c } else { first.len() }
+    while out.b.c < stop && class_at(first, out.b.c) == 0 { out.b.c += 1 }
+    let last: view str = b.lines[p.y.r]
+    let least = if p.y.r == p.b.r { out.b.c } else { 0 }
+    while out.y.c > least && class_at(last, out.y.c - 1) == 0 { out.y.c -= 1 }
+    // Indentation is not such a space.
+    if p.y.r != p.b.r && out.y.c == 0 { out.y = p.y }
+    out
+}
+
+/// The innermost tags around the cursor.
+fn Buffer.tag_pair(b: Buffer) -> Option<Pair> {
+    let open: Vec<(str, Pos, Pos)> = []
+    let at = Pos { r: 0, c: 0 }
+    loop {
+        // The next `<` with a name after it.
+        let s: view str = b.lines[at.r]
+        let c = if at.c <= s.len() { s.find_from("<", at.c) ?? FAR } else { FAR }
+        if c == FAR {
+            if at.r >= b.last() { return .None }
+            at = Pos { r: at.r + 1, c: 0 }
+            continue
+        }
+        let closes = c + 1 < s.len() && s.byte(c + 1) == '/'
+        let n = c + (if closes { 2 } else { 1 })
+        let z = n
+        while z < s.len() && (class_at(s, z) == 1 || s.byte(z) == '-' || s.byte(z) == ':' || s.byte(z) == '.') { z += 1 }
+        let start = Pos { r: at.r, c }
+        if s[c..s.len()].starts_with("<!--") {
+            at = b.after(Pos { r: at.r, c: c + 4 }, "-->")?
+            continue
+        }
+        if z == n || class_at(s, n) != 1 || (s.byte(n) >= '0' && s.byte(n) <= '9') { at.c = c + 1; continue }
+        let name = s[n..z].clone()
+        let end = b.tag_end(Pos { r: at.r, c: z })?
+        at = end
+        if closes {
+            let k = open.len()
+            while k > 0 && open[k - 1].0 != name { k -= 1 }
+            if k == 0 { continue }
+            let (_, a, inner) = open[k - 1].clone()
+            open.truncate(k - 1)
+            if !before(b.cur, a) && before(b.cur, end) { return .Some(Pair { a, b: inner, y: start, z: end }) }
+        } else {
+            // Nothing that starts after the cursor can be around it.
+            if before(b.cur, start) && open.is_empty() { return .None }
+            let own = end.c > 1 && b.lines[end.r].byte(end.c - 2) == '/'
+            if !own { open.push((name, start, end)) }
+        }
+    }
+}
+
+/// The place after the next `x`.
+fn Buffer.after(b: Buffer, from: Pos, x: str) -> Option<Pos> {
+    let c = from.c
+    for r in from.r..b.lines.len() {
+        let z = b.lines[r].find_from(x, std.num.min(c, b.lines[r].len())) ?? FAR
+        if z != FAR { return .Some(Pos { r, c: z + x.len() }) }
+        c = 0
+    }
+    .None
+}
+
+/// The place after the `>` that ends a tag. One in quotes does not.
+fn Buffer.tag_end(b: Buffer, from: Pos) -> Option<Pos> {
+    let quote: u8 = 0
+    let c = from.c
+    for r in from.r..b.lines.len() {
+        let s: view str = b.lines[r]
+        while c < s.len() {
+            let x = s.byte(c)
+            if quote != 0 { if x == quote { quote = 0 } }
+            else if x == '"' || x == '\'' { quote = x }
+            else if x == '>' { return .Some(Pos { r, c: c + 1 }) }
+            c += 1
+        }
+        c = 0
+    }
+    .None
+}

@@ -1,0 +1,236 @@
+/// Block selection with `Ctrl v`: a rectangle of columns, and typing in all its lines at once.
+namespace venule
+
+/// The bytes of `s` in display columns `lo..=hi`. A character counts where it starts.
+pub fn cols_in(s: str, lo: u64, hi: u64) -> (u64, u64) {
+    let i: u64 = 0
+    let x: u64 = 0
+    let a = FAR
+    while i < s.len() {
+        if x >= lo && a == FAR { a = i }
+        if x > hi { return (a, i) }
+        let d = std.text.decode_char(s, i)
+        x += cells(d.c.to_u64().to_u32(), x)
+        i += d.len
+    }
+    (std.num.min(a, s.len()), s.len())
+}
+
+fn width_of(s: str) -> u64 { display_col(s, FAR) }
+
+fn pad(n: u64) -> str { std.text.repeat(" ", n) }
+
+/// The part of line `r` that belongs to `s`.
+fn Buffer.part(b: Buffer, s: Span, r: u64) -> (u64, u64) {
+    let l: view str = b.lines[r]
+    if s.block { return cols_in(l, s.lo, s.hi) }
+    if s.line { return (0, l.len()) }
+    (if r == s.a.r { s.a.c } else { 0 }, if r == s.z.r { s.z.c } else { l.len() })
+}
+
+/// The rectangle between the cursor and the other corner. After `$$` it reaches the end of every line.
+fn Editor.selected_block(e: Editor) -> Span {
+    let b: view Buffer = e.bufs[e.at]
+    let (p, q) = (display_col(b.line(), b.cur.c), display_col(b.lines[e.anchor.r], e.anchor.c))
+    let (lo, hi) = (std.num.min(p, q), if b.want == FAR { FAR } else { std.num.max(p, q) })
+    let (r, last) = (std.num.min(b.cur.r, e.anchor.r), std.num.max(b.cur.r, e.anchor.r))
+    let a = cols_in(b.lines[r], lo, hi).0
+    let z = cols_in(b.lines[last], lo, hi).1
+    Span { a: Pos { r, c: a }, z: Pos { r: last, c: z }, block: true, lo, hi }
+}
+
+/// Whether text is selected, in any way.
+pub fn Editor.selecting(e: Editor) -> bool { e.mode == Mode.Visual || e.mode == Mode.Lines || e.mode == Mode.Block }
+
+/// `o` goes to the opposite corner, `O` to the other one in this line.
+fn Editor.swap_corner(mut e: Editor, k: str) {
+    let (cur, was) = (e.bufs[e.at].cur, e.anchor)
+    if k == "o" || e.mode != Mode.Block { e.anchor = cur; e.go(was); return }
+    let b: view Buffer = e.bufs[e.at]
+    let (x, y) = (display_col(b.line(), cur.c), display_col(b.lines[was.r], was.c))
+    let to = Pos { r: cur.r, c: at_display_col(b.line(), y) }
+    e.anchor = Pos { r: was.r, c: at_display_col(b.lines[was.r], x) }
+    e.go(to)
+}
+
+/// Runs an operator on a rectangle.
+fn Editor.apply_block(mut e: Editor, op: str, s: Span) {
+    let i = e.at
+    let put: Vec<str> = []
+    let unit = e.bufs[i].unit.clone()
+    if op != ">" && op != "<" {
+        let text = e.bufs[i].text_of(s)
+        if op == "y" { e.yank(text, false) } else { e.keep(text, false) }
+        e.reg_block = true
+        if op == "y" {
+            e.flash = .Some(s)
+            e.go(s.a)
+            e.say("${s.z.r - s.a.r + 1} lines of a block copied", Tone.Plain)
+            return
+        }
+    }
+    // Lines that end before the rectangle are not typed in.
+    let reached: Vec<bool> = []
+    for r in s.a.r..s.z.r + 1 {
+        let l: view str = e.bufs[i].lines[r]
+        let (a, z) = cols_in(l, s.lo, s.hi)
+        reached.push(a < l.len())
+        if op == ">" { put.push(if a < l.len() { "${l[0..a]}$unit${l[a..l.len()]}" } else { l.to_owned() }); continue }
+        if op == "<" {
+            z = a
+            while z < l.len() && z - a < unit.len() && class_at(l, z) == 0 { z += 1; if l.byte(a) == 9 { break } }
+        }
+        put.push("${l[0..a]}${l[z..l.len()]}")
+    }
+    e.bufs[i].begin()
+    e.bufs[i].splice(s.a.r, s.z.r - s.a.r + 1, move put)
+    e.go(s.a)
+    if op == "c" { e.type_in_block(s, s.lo, reached) }
+}
+
+// --- Typing in every line ---
+
+/// Typing in the first line of a block, which the others follow. `rows` are the lines after it:
+/// what is before and after the typed text, and the spaces to get there if there is any.
+pub struct Rows {
+    pub at: u64,
+    pub r: u64,
+    /// Lines in the file. Joining or splitting some ends the typing.
+    pub n: u64,
+    pub left: str,
+    pub right: str,
+    /// Spaces that were added to `left` in the first line.
+    pub gap: u64 = 0,
+    pub rows: Vec<Copied>,
+    pub typed: str = "",
+}
+
+pub struct Copied { pub on: bool, pub left: str, pub gap: str = "", pub right: str = "" }
+
+/// Starts insert mode at display column `x` of the lines of `s` that are `on`.
+fn Editor.type_in_block(mut e: Editor, s: Span, x: u64, on: Vec<bool>) {
+    let i = e.at
+    let all = !on.contains(true)
+    let rows: Vec<Copied> = []
+    let first = FAR
+    for r in s.a.r..s.z.r + 1 {
+        let l: view str = e.bufs[i].lines[r]
+        let here = all || on[r - s.a.r]
+        let c = if x == FAR { l.len() } else { cols_in(l, x, x).0 }
+        let w = width_of(l[0..c])
+        let gap = if x == FAR || w >= x { 0 } else { x - w }
+        if first == FAR {
+            if !here { continue }
+            first = r
+            rows.push(Copied { on: true, left: l[0..c].clone(), gap: pad(gap), right: l[c..l.len()].clone() })
+        } else if here { rows.push(Copied { on: true, left: l[0..c].clone(), gap: pad(gap), right: l[c..l.len()].clone() }) }
+        else { rows.push(Copied { on: false, left: l.to_owned() }) }
+    }
+    e.mode = Mode.Insert
+    let top = rows[0].clone()
+    let _ = try rows.remove(0)
+    let left = "${top.left}${top.gap}"
+    if !top.gap.is_empty() { e.bufs[i].set_line(first, "$left${top.right}") }
+    e.go(Pos { r: first, c: left.len() })
+    e.rows = .Some(Rows { at: i, r: first, n: e.bufs[i].lines.len(), left, right: top.right.clone(), gap: top.gap.len(), rows: move rows })
+}
+
+/// Brings the other lines of a block in line with what was typed in the first. Going to another
+/// line, or changing something else in this one, ends that.
+fn Editor.sync_rows(mut e: Editor) {
+    let .Some(w) = e.rows.take() else { return }
+    let i = e.at
+    if i != w.at || w.n != e.bufs[i].lines.len() { return }
+    // Keys that may turn out to leave insert mode are not text yet.
+    if e.leaving > 0 && e.mode == Mode.Insert { e.rows = .Some(move w); return }
+    let line: view str = e.bufs[i].lines[w.r]
+    let known = line.len() >= w.left.len() + w.right.len() && line.starts_with(w.left) && line.ends_with(w.right)
+    if !known || e.bufs[i].cur.r != w.r { return }
+    let typed = line[w.left.len()..line.len() - w.right.len()].clone()
+    if typed != w.typed && !w.rows.is_empty() {
+        let put: Vec<str> = []
+        for x in w.rows { put.push(if !x.on { x.left.clone() } else if typed.is_empty() { "${x.left}${x.right}" } else { "${x.left}${x.gap}$typed${x.right}" }) }
+        e.bufs[i].splice(w.r + 1, w.rows.len(), move put)
+    }
+    w.typed = typed
+    if e.mode == Mode.Insert { e.rows = .Some(move w); return }
+    if w.typed.is_empty() && w.gap > 0 { let l = "${w.left[0..w.left.len() - w.gap]}${w.right}"; e.bufs[i].set_line(w.r, l); e.clamp() }
+}
+
+/// `I` types before the rectangle, `A` after it.
+fn Editor.insert_block(mut e: Editor, s: Span, after: bool) {
+    let i = e.at
+    let on: Vec<bool> = []
+    for r in s.a.r..s.z.r + 1 { on.push(after || cols_in(e.bufs[i].lines[r], s.lo, s.lo).0 < e.bufs[i].lines[r].len()) }
+    let x = s.lo
+    if after {
+        // Right after the last column, which a wide character may stretch.
+        x = if s.hi == FAR { FAR } else { s.hi + 1 }
+        if s.hi != FAR { for r in s.a.r..s.z.r + 1 { let l: view str = e.bufs[i].lines[r]; let (a, z) = cols_in(l, s.lo, s.hi); if z > a { x = std.num.max(x, width_of(l[0..z])) } } }
+    }
+    e.bufs[i].begin()
+    e.type_in_block(s, x, on)
+}
+
+// --- Pasting a rectangle ---
+
+/// Puts the copied rectangle in at the cursor, each line of it in a line of the text.
+fn Editor.paste_block(mut e: Editor, after: bool, n: u64) {
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let l: view str = e.bufs[i].line()
+    let x = width_of(l[0..if after { next_char(l, cur.c) } else { cur.c }])
+    let rows = e.reg.split("\n")
+    let w: u64 = 0
+    for t in rows { w = std.num.max(w, width_of(t)) }
+    let have = std.num.min(rows.len(), e.bufs[i].lines.len() - cur.r)
+    let put: Vec<str> = []
+    for k in 0..rows.len() {
+        let line = if k < have { e.bufs[i].lines[cur.r + k].clone() } else { "" }
+        let c = cols_in(line, x, x).0
+        let left = "${line[0..c]}${pad(x - std.num.min(x, width_of(line[0..c])))}"
+        let one = "${rows[k]}${pad(w - width_of(rows[k]))}"
+        let text = std.text.repeat(one, n)
+        put.push(if c == line.len() { "$left$text".trim_end() } else { "$left$text${line[c..line.len()]}" })
+        // Only spaces that filled up the block go, not ones that were there.
+        if c == line.len() && put[k].len() < line.len() { put[k] = line }
+    }
+    e.bufs[i].begin()
+    e.bufs[i].splice(cur.r, have, move put)
+    e.go(Pos { r: cur.r, c: cols_in(e.bufs[i].lines[cur.r], x, x).0 })
+}
+
+/// `p` on a rectangle: one copied line goes into each of its lines, a block goes in its place.
+fn Editor.paste_over_block(mut e: Editor, s: Span) {
+    let i = e.at
+    let (text, line, block) = (e.reg.clone(), e.reg_line, e.reg_block)
+    if text.is_empty() && !line { e.say("Nothing copied yet", Tone.Plain); return }
+    if block || line || text.contains("\n") {
+        e.apply_block("d", s)
+        let (old, steps) = (e.reg.clone(), e.bufs[i].undo.len())
+        e.reg = move text
+        e.reg_line = line
+        e.reg_block = block
+        let at_end = s.a.c >= e.bufs[i].lines[s.a.r].len() && s.a.c > 0
+        e.clamp()
+        if line { e.go(Pos { r: s.z.r, c: 0 }) }
+        e.paste(line || at_end, 1)
+        e.bufs[i].merge_steps(steps)
+        e.reg = move old
+        e.reg_line = false
+        e.reg_block = true
+        return
+    }
+    let put: Vec<str> = []
+    for r in s.a.r..s.z.r + 1 {
+        let l: view str = e.bufs[i].lines[r]
+        let (a, z) = cols_in(l, s.lo, s.hi)
+        put.push(if a < l.len() { "${l[0..a]}$text${l[z..l.len()]}" } else { l.to_owned() })
+    }
+    let old = e.bufs[i].text_of(s)
+    e.keep(move old, false)
+    e.reg_block = true
+    e.bufs[i].begin()
+    e.bufs[i].splice(s.a.r, s.z.r - s.a.r + 1, move put)
+    e.go(s.a)
+}

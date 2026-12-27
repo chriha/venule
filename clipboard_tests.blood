@@ -1,0 +1,55 @@
+/// What goes to the system clipboard, and what a paste takes from it.
+namespace venule
+
+fn text_now(e: Editor) -> str { std.text.join(e.bufs[e.at].lines, "\n") }
+
+test "copying goes to the clipboard, deleting does not" {
+    provide { std.sys.MemFs } {
+        let e = after("foo bar\nbaz", "")
+        press(mut e, "yiw")
+        std.test.assert_eq_str("a word", e.clip.out.clone() ?? "-", "foo")
+        press(mut e, "yy")
+        std.test.assert_eq_str("a line", e.clip.out.clone() ?? "-", "foo bar\n")
+        e.clip.out = .None
+        press(mut e, "dw")
+        assert e.clip.out is .None && e.clip.look
+        press(mut e, "x")
+        assert e.clip.out is .None
+        press(mut e, "<C-v>jy")
+        std.test.assert_eq_str("a block", e.clip.out.clone() ?? "-", "a\nb")
+        e.set.clipboard = false
+        e.clip.out = .None
+        press(mut e, "yy")
+        assert e.clip.out is .None && !e.wants_clip("p")
+    }
+}
+
+test "p pastes what is newest" {
+    provide { std.sys.MemFs } {
+        let e = after("a", "")
+        assert e.wants_clip("p") && e.wants_clip("P") && !e.wants_clip("x")
+        e.hear_clip("from elsewhere", true)
+        press(mut e, "P")
+        std.test.assert_eq_str("text", text_now(e), "from elsewherea")
+        e.hear_clip("one\r\ntwo\r\n", true)
+        press(mut e, "p")
+        std.test.assert_eq_str("lines", text_now(e), "from elsewherea\none\ntwo")
+        // The same text again is nothing new, so what was deleted since is pasted.
+        press(mut e, "dd")
+        e.hear_clip("one\r\ntwo\r\n", true)
+        press(mut e, "p")
+        std.test.assert_eq_str("deleted since", text_now(e), "from elsewherea\ntwo\none")
+        // Looking without a paste only takes note.
+        press(mut e, "yy")
+        e.hear_clip("other", false)
+        assert e.reg == "one"
+        e.hear_clip("", true)
+        assert e.reg == "one"
+        // While something waits for a key, p is that key.
+        press(mut e, "f")
+        assert !e.wants_clip("p")
+        press(mut e, "<Esc>i")
+        assert !e.wants_clip("p")
+        press(mut e, "<Esc>\"")
+    }
+}

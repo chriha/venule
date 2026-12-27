@@ -737,7 +737,7 @@ fn Editor.git_change(mut e: Editor) -> Option<Hunk> {
 fn Editor.git_picks(mut e: Editor, base: Buffer) -> Option<Picks> {
     let i = e.at
     let p = Picks.none(base, e.bufs[i])
-    if e.mode != Mode.Visual && e.mode != Mode.Lines { p.take(e.git_change()?); return .Some(p) }
+    if !e.selecting() { p.take(e.git_change()?); return .Some(p) }
     e.git_marks()
     if !e.git.here.tracked || !e.git_ready() { let _ = e.git_change(); return .None }
     let s = e.selected()

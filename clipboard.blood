@@ -1,0 +1,223 @@
+/// The system clipboard: `y` puts text on it, and `p` takes what is newest, from there or from
+/// Venule. Deleted text stays in Venule, so it never replaces what another program copied.
+namespace venule
+
+/// What the editor knows about the clipboard. Only `Clipper` reads and writes the real one.
+pub struct Clip {
+    /// Copied text that is on its way there.
+    pub out: Option<str> = .None,
+    /// What was there last. Something else means that another program copied it since.
+    pub seen: Option<str> = .None,
+    /// Text was deleted, so what is there now is older than that.
+    pub look: bool = false,
+}
+
+/// Keeps `text` for `p`, as lines or as a part of one, and leaves the clipboard alone.
+pub fn Editor.keep(mut e: Editor, move text: str, line: bool) {
+    e.reg = move text
+    e.reg_line = line
+    e.reg_block = false
+    e.clip.look = e.set.clipboard
+}
+
+/// Keeps `text` for `p`, here and in other programs.
+pub fn Editor.yank(mut e: Editor, move text: str, line: bool) {
+    e.reg = move text
+    e.reg_line = line
+    e.reg_block = false
+    e.share()
+}
+
+/// Puts what `p` would paste on the clipboard.
+fn Editor.share(mut e: Editor) {
+    if !e.set.clipboard { return }
+    e.clip.look = false
+    e.clip.out = .Some(if e.reg_line { "${e.reg}\n" } else { e.reg.clone() })
+}
+
+/// Whether key `k` is about to paste, so that the clipboard has to be read before it.
+pub fn Editor.wants_clip(e: Editor, k: str) -> bool {
+    if !e.set.clipboard || e.mode == Mode.Insert || e.tree.on || e.shell.on { return false }
+    if e.over is .Some(o) {
+        if k != "Enter" || o.kind != Kind.Commands || o.sel >= o.items.len() { return false }
+        return if o.items[o.sel].cmd is .Keys { keys } { keys == "p" } else { false }
+    }
+    if e.ask != Ask.Nothing && e.ask != Ask.Count { return false }
+    k == "p" || k == "P" || (k == "." && (e.change.contains("p") || e.change.contains("P")))
+}
+
+/// Takes in what is on the clipboard. With `paste`, something new there is what `p` pastes.
+pub fn Editor.hear_clip(mut e: Editor, move text: str, paste: bool) {
+    if text.is_empty() || (if e.clip.seen is .Some(s) { s == text } else { false }) { return }
+    if paste {
+        let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+        let line = clean.ends_with("\n")
+        e.keep(if line { clean[0..clean.len() - 1].clone() } else { clean }, line)
+        e.clip.look = false
+    }
+    e.clip.seen = .Some(move text)
+}
+
+// --- The real one ---
+
+/// How long a paste waits for the program that reads the clipboard, and for how long an answer
+/// counts as fresh while the terminal keeps the focus.
+const CLIP_NS: u64 = 500_000_000
+const FRESH_NS: u64 = 2_000_000_000
+
+/// Runs the programs that read and write the clipboard.
+struct Clipper {
+    /// How to start them. Empty where there are none, as over SSH: then the terminal is asked
+    /// to copy, and only it can paste.
+    put: Vec<str> = [],
+    get: Vec<str> = [],
+    mux: terminal.Mux = terminal.Mux.None,
+    writing: Option<std.sys.IoChild> = .None,
+    reading: Option<GitJob> = .None,
+    fresh: u64 = 0,
+}
+
+fn has_env(name: str) -> bool needs { std.sys.Env } { !(std.sys.Env.var(name) ?? "").is_empty() }
+
+/// Finds out how to reach the clipboard here.
+fn find_clipboard() -> Clipper needs { std.sys.Env } {
+    let mux = if has_env("TMUX") { terminal.Mux.Tmux } else if has_env("STY") { terminal.Mux.Screen } else { terminal.Mux.None }
+    if has_env("SSH_CONNECTION") || has_env("SSH_TTY") { return Clipper { mux } }
+    if std.os.target() is .MacOs { return Clipper { put: ["/usr/bin/pbcopy"], get: ["/usr/bin/pbpaste"], mux } }
+    if has_env("WAYLAND_DISPLAY") { return Clipper { put: ["wl-copy"], get: ["wl-paste", "--no-newline"], mux } }
+    if has_env("DISPLAY") { return Clipper { put: ["xclip", "-selection", "clipboard", "-in"], get: ["xclip", "-selection", "clipboard", "-out"], mux } }
+    Clipper { mux }
+}
+
+fn spawn_clip(args: Vec<str>, how: std.sys.SpawnOptions) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    // The Mac's programs take text for something else than UTF-8 unless they are told.
+    if std.os.target() is .MacOs { cmd.env = env_with(["LC_ALL=en_US.UTF-8"]) }
+    try { .Some(std.sys.spawn_io(cmd, how)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Starts what the editor wants. Answers what to write to the terminal, if that is how to copy.
+fn Clipper.tend(mut c: Clipper, mut e: Editor) -> str needs { std.sys.Process, std.sys.Env } {
+    c.finish(mut e, 0)
+    c.follow(mut e, false)
+    if e.clip.out.take() is .Some(text) {
+        e.clip.look = false
+        c.finish(mut e, CLIP_NS)
+        // An answer from before this copy would be out of date.
+        c.drop_reading()
+        if !c.put.is_empty() {
+            let child = spawn_clip(c.put, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+            match move child {
+                .Some(p) => {
+                    let _ = try p.write_all(std.bytes.of_str(text).view_of())
+                    p.close_stdin()
+                    set_writing(mut c.writing, .Some(move p))
+                    c.fresh = std.perf.now_ns()
+                    e.clip.seen = .Some(move text)
+                    return ""
+                },
+                // Not installed, so leave it to the terminal from now on.
+                .None => { c.put.clear(); c.get.clear() },
+            }
+        }
+        let plain = terminal.clip_seq(text)
+        if plain.is_empty() { e.say("Copied in Venule only: this is too much for the terminal's clipboard", Tone.Plain); return "" }
+        // Which of the two tmux lets through depends on its settings.
+        return if c.mux is .None { plain } else { "$plain${terminal.clip_seq_for(text, c.mux)}" }
+    }
+    if e.clip.look {
+        e.clip.look = false
+        if !c.get.is_empty() && c.reading is .None && std.perf.now_ns() - c.fresh > FRESH_NS { c.read() }
+    }
+    ""
+}
+
+fn Clipper.read(mut c: Clipper) needs { std.sys.Process, std.sys.Env } {
+    let child = spawn_clip(c.get, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })
+    match move child {
+        .Some(p) => set_reading(mut c.reading, .Some(GitJob { child: move p, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() })),
+        .None => c.get.clear(),
+    }
+}
+
+fn Clipper.drop_reading(mut c: Clipper) needs { std.sys.Process } { set_reading(mut c.reading, .None) }
+
+/// Follows the program that writes, for at most `wait` nanoseconds.
+fn Clipper.finish(mut c: Clipper, mut e: Editor, wait: u64) needs { std.sys.Process } {
+    match c.writing.take() {
+        .Some(p) => {
+            let end = p.wait_within(wait) ?? .None
+            if end is .Some(x) {
+                let_go(move p)
+                let good = if x is .Code { code } { code == 0 } else { false }
+                if !good { e.say("The clipboard did not take the text. p still pastes it here", Tone.Bad); e.clip.look = true; c.fresh = 0 }
+            } else if wait > 0 { p.abort() } else { set_writing(mut c.writing, .Some(move p)) }
+        },
+        .None => (),
+    }
+}
+
+/// Follows the program that reads. Answers whether it is over.
+fn Clipper.follow(mut c: Clipper, mut e: Editor, paste: bool) -> bool needs { std.sys.Process } {
+    match c.reading.take() {
+        .Some(j) => {
+            let (left, end) = follow_run(move j, false)
+            set_reading(mut c.reading, move left)
+            if end is .Some(x) {
+                c.fresh = std.perf.now_ns()
+                if (x.code ?? 1) == 0 { e.hear_clip(std.text.from_utf8_lossy(x.out.view_of()), paste) }
+                return true
+            }
+            false
+        },
+        .None => true,
+    }
+}
+
+/// Reads the clipboard now, because a paste is about to happen.
+fn Clipper.paste(mut c: Clipper, mut e: Editor) needs { std.sys.Process, std.sys.Env } {
+    if c.get.is_empty() { return }
+    c.finish(mut e, CLIP_NS)
+    let until = std.perf.now_ns() + CLIP_NS
+    // First what was there when text was deleted, then what is there now.
+    for now in [false, true] {
+        if now { c.read() }
+        while !c.follow(mut e, now) {
+            if std.perf.now_ns() > until { c.drop_reading(); return }
+            let more: Option<GitJob> = match c.reading.take() {
+                .Some(j) => {
+                    let GitJob { child, out, err, began } = move j
+                    // Waits for more, and at the end of it for the program to leave.
+                    let n: Option<u64> = try { Option.Some(child.read_stdout_within(mut out, 5_000_000)?) } catch { std.sys.IoError { .. } => .None }
+                    if n is .Some(0) { let _ = try child.wait_within(5_000_000) }
+                    .Some(GitJob { child: move child, out: move out, err: move err, began })
+                },
+                .None => .None,
+            }
+            set_reading(mut c.reading, move more)
+        }
+    }
+}
+
+fn Clipper.is_busy(c: Clipper) -> bool { c.writing is .Some(_) || c.reading is .Some(_) }
+
+fn Clipper.end(move c: Clipper) needs { std.sys.Process } {
+    let Clipper { writing, reading, .. } = move c
+    // Let a copy land that was made just before leaving.
+    match move writing { .Some(p) => { let _ = try p.wait_within(CLIP_NS); let_go(move p) }, .None => () }
+    match move reading { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+}
+
+fn let_go(move p: std.sys.IoChild) needs { std.sys.Process } {
+    match p.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } }
+}
+
+// A program has to be ended before its place is taken, so these end the one from before.
+fn set_reading(mut at: Option<GitJob>, move job: Option<GitJob>) needs { std.sys.Process } {
+    match std.mem.replace(mut at, move job) { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+}
+
+fn set_writing(mut at: Option<std.sys.IoChild>, move p: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match std.mem.replace(mut at, move p) { .Some(old) => old.abort(), .None => () }
+}

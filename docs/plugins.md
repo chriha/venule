@@ -179,7 +179,7 @@ The limits are for the Lua code. A program or a server that a plugin starts has 
 [[test]]
 name = "counts the words"
 open = "a.txt:1"
-keys = " aw"                    # like in Venule: <Enter>, <Esc>, <C-r>
+keys = " aw"                    # like in Venule: <Enter>, <Esc>, <C-r>, and <lt> for a <
 config = ""                     # a config.toml, if the test needs one
 
 [test.files]

@@ -6,8 +6,7 @@
 namespace venule
 
 /// The place of a resting pane in its file.
-@derive(Copy)
-pub struct Rest { pub pane: u64, pub cur: Pos, pub want: u64, pub top: u64, pub left: u64 }
+pub struct Rest { pub pane: u64, pub cur: Pos, pub want: u64, pub top: u64, pub left: u64, pub jumps: Jumps = Jumps {} }
 
 /// How the screen is divided: a pane, or `kids` next to each other or on top of each other.
 pub struct Split {
@@ -222,10 +221,10 @@ fn Buffer.rest(b: Buffer, pane: u64) -> Rest { Rest { pane, cur: b.cur, want: b.
 
 fn Buffer.take_place(mut b: Buffer, r: Rest) { b.cur = r.cur; b.want = r.want; b.top = r.top; b.left = r.left }
 
-/// Goes to where pane `id` rests, and answers where the buffer was.
+/// Goes to where pane `id` rests, and answers where the buffer was, with the jumps of that pane.
 fn Buffer.wake(mut b: Buffer, id: u64) -> Rest {
     let was = b.rest(id)
-    if b.rests.find_index({ r => r.pane == id }) is .Some(i) { let r = b.rests[i]; b.take_place(r); let _ = try b.rests.remove(i) }
+    if b.rests.find_index({ r => r.pane == id }) is .Some(i) { let r = b.rests[i].clone(); b.take_place(r); was.jumps = r.jumps.clone(); let _ = try b.rests.remove(i) }
     b.clamp(false)
     was
 }
@@ -233,17 +232,17 @@ fn Buffer.wake(mut b: Buffer, id: u64) -> Rest {
 /// Lets pane `was.pane` rest where the buffer is now, and goes back to `was`.
 fn Buffer.lull(mut b: Buffer, was: Rest) {
     let r = b.rest(was.pane)
-    b.rests.push(r)
+    r.jumps = was.jumps.clone()
+    b.rests.push(move r)
     b.take_place(was)
 }
 
 /// The text changed: `del` lines from `at` became `put`. Resting panes stay on their lines.
 fn Buffer.shift_rests(mut b: Buffer, at: u64, del: u64, put: u64) {
     for i in 0..b.rests.len() {
-        let r = b.rests[i]
-        r.cur.r = shifted_row(r.cur.r, at, del, put)
-        r.top = shifted_row(r.top, at, del, put)
-        b.rests[i] = r
+        let (r, top) = (b.rests[i].cur.r, b.rests[i].top)
+        b.rests[i].cur.r = shifted_row(r, at, del, put)
+        b.rests[i].top = shifted_row(top, at, del, put)
     }
 }
 
@@ -257,6 +256,7 @@ fn shifted_row(r: u64, at: u64, del: u64, put: u64) -> u64 {
 fn Editor.settle_pane(mut e: Editor) {
     e.names = .None
     e.sign = .None
+    e.follow_edits()
     e.leaving = 0
     if e.mode == Mode.Insert { e.insert_key("Esc"); e.keep_change() }
     e.mode = Mode.Normal
@@ -270,9 +270,11 @@ pub fn Editor.go_pane(mut e: Editor, id: u64) {
     e.settle_pane()
     let to = e.pane_file(id)
     let r = e.bufs[e.at].rest(e.panes.on)
-    e.bufs[e.at].rests.push(r)
+    r.jumps = std.mem.replace(mut e.jumps, Jumps {})
+    e.bufs[e.at].rests.push(move r)
     e.git_turn(to)
-    let _ = e.bufs[to].wake(id)
+    let was = e.bufs[to].wake(id)
+    e.jumps = was.jumps.clone()
     e.panes.last = e.panes.on
     e.panes.on = id
 }
@@ -287,7 +289,8 @@ fn Editor.split_pane(mut e: Editor, beside: bool) -> bool {
     root.even()
     e.settle_pane()
     let r = e.bufs[e.at].rest(e.panes.on)
-    e.bufs[e.at].rests.push(r)
+    r.jumps = e.jumps.clone()
+    e.bufs[e.at].rests.push(move r)
     e.panes = Panes { root: move root, on: id, last: e.panes.on, next: id + 1, w: e.panes.w, h: e.panes.h }
     true
 }
@@ -423,7 +426,7 @@ fn draw_resting(mut g: terminal.Grid, mut e: Editor, id: u64, p: Box, hue: u32, 
     e.bufs[i].know_states(e.langs, e.bufs[i].top + area.h)
     if i != home { e.bufs[i].check(false, false); e.git_compare() }
     let b: view Buffer = e.bufs[i]
-    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, find: if e.search.on { e.search.q.clone() } else { "" }, here: Pos { r: FAR, c: 0 }, curly: e.curly }, t)
+    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, found: if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: Pos { r: FAR, c: 0 }, curly: e.curly }, t)
     draw_marks(mut g, e, area, t)
     draw_pane_name(mut g, e, i, p, false, hue, t)
     e.bufs[i].lull(was)

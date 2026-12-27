@@ -156,8 +156,7 @@ fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         "0" => e.shell.left = 0,
         "y" => {
             if n == 0 { e.say("Nothing to copy yet", Tone.Plain); return }
-            e.reg = std.text.join(e.shell.lines, "\n")
-            e.reg_line = true
+            e.yank(std.text.join(e.shell.lines, "\n"), true)
             e.say(if n == 1 { "1 line copied" } else { "$n lines copied" }, Tone.Plain)
         },
         "r" => {

@@ -288,8 +288,10 @@ fn seen_from(dir: str, full: str) -> str { if dir != "/" && is_inside(full, dir)
 fn Editor.file_value(e: Editor, i: u64, path: str) -> lua.Value {
     let b: view Buffer = e.bufs[i]
     let out: Vec<(str, lua.Value)> = [("path", word(path)), ("language", word(e.langs.name(b.lang))), ("version", word("b${b.ver}")), ("row", number(b.cur.r + 1)), ("col", number(b.cur.c + 1))]
-    if i == e.at && (e.mode == Mode.Visual || e.mode == Mode.Lines) {
+    if i == e.at && e.selecting() {
         let s = e.selected()
+        // A plugin knows no rectangles.
+        if s.block { s = Span { a: Pos { r: s.a.r, c: 0 }, z: Pos { r: s.z.r, c: 0 }, line: true } }
         let end = if s.line { b.lines[s.z.r].len() } else { s.z.c }
         out.push(("selected", table([("row", number(s.a.r + 1)), ("col", number(s.a.c + 1)), ("end_row", number(s.z.r + 1)), ("end_col", number(end + 1)), ("text", word(b.text_of(s)))])))
     }
@@ -352,7 +354,7 @@ fn Editor.call_plugin(mut e: Editor, p: u64, kind: str, what: lua.Value, at_dir:
 pub fn Editor.run_plugin(mut e: Editor, p: u64, run: str) needs { std.sys.Fs } {
     let path = e.bufs[e.at].path.clone()
     e.call_plugin(p, "run", word(run), "", path, .Nil)
-    if e.mode == Mode.Visual || e.mode == Mode.Lines { e.mode = Mode.Normal }
+    if e.selecting() { e.mode = Mode.Normal }
 }
 
 /// Tells the plugins about a file, as soon as `settle` gets to it.

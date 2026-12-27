@@ -183,7 +183,7 @@ pub fn Editor.git_open_log(mut e: Editor, file: bool) {
     if file {
         let .Some(name) = e.git_old_name() else { e.say("This file has no name yet", Tone.Plain); return }
         past.path = name
-        if e.mode == Mode.Visual || e.mode == Mode.Lines {
+        if e.selecting() {
             let s = e.selected()
             let (a, z) = (FAR, 0u64)
             e.git_marks()
@@ -469,8 +469,7 @@ fn Diff.scroll(mut d: Diff, k: str) -> bool {
 
 fn Editor.git_copy_id(mut e: Editor, id: str) {
     if no_blob(id) { e.say("This is not in a commit yet", Tone.Plain); return }
-    e.reg = id.clone()
-    e.reg_line = false
+    e.yank(id.clone(), false)
     e.say("${short_id(id)} copied. p puts the whole id in", Tone.Plain)
 }
 

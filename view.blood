@@ -76,6 +76,7 @@ pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
         .Insert => ("INSERT", Ink.Green),
         .Visual => ("VISUAL", Ink.Mauve),
         .Lines => ("V-LINE", Ink.Mauve),
+        .Block => ("V-BLOCK", Ink.Mauve),
     }
 }
 
@@ -111,6 +112,9 @@ fn Editor.menu_hints(e: Editor, typed: str) -> Hints {
     Hints { title: if typed.is_empty() { "Space" } else { "Space $typed" }, head, items, groups, panel: true }
 }
 
+const PAIRS_TO_FIND: [(str, str); 9] = [("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), (")", "parentheses"), ("]", "square brackets"), ("}", "curly brackets"), (">", "angle brackets"), ("t", "HTML tag"), ("( [ {", "with the spaces inside")]
+const PAIRS_TO_PUT: [(str, str); 9] = [("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), (")", "parentheses"), ("]", "square brackets"), ("}", "curly brackets"), (">", "angle brackets"), ("<", "HTML tag"), ("( [ {", "with spaces inside")]
+
 fn op_name(op: str) -> str { match op { "d" => "Delete", "c" => "Change", "y" => "Copy", ">" => "Indent", "<" => "Outdent", _ => "" } }
 
 fn Editor.hint_info(e: Editor) -> Hints {
@@ -145,14 +149,16 @@ fn Editor.hint_info(e: Editor) -> Hints {
     let shown: Vec<str> = []
     for k in e.keys { shown.push(if k == " " { "Space" } else { k.clone() }) }
     let title = std.text.join(shown, " ")
-    let name = op_name(e.op)
+    // `ys` waits for a motion too.
+    let ys = e.op == "y" && e.keys.contains("s")
+    let name = if ys { "Surround" } else { op_name(e.op) }
     match e.ask {
         .Nothing => (),
         .Menu => return e.menu_hints(if e.keys[e.keys.len() - 1] == " " { "" } else { e.keys[e.keys.len() - 1].clone() }),
         .Operator => return Hints { title, head: "$name…", panel: true, items: [
-            (e.op.clone(), "this line"), ("i", "inside…"), ("a", "around…"), ("w", "next word"), ("b", "word back"), ("e", "end of word"),
+            (if ys { "s" } else { e.op.clone() }, "this line"), ("i", "inside…"), ("a", "around…"), ("w", "next word"), ("b", "word back"), ("e", "end of word"),
             ("0", "line start"), ("$$", "line end"), ("}", "next paragraph"), ("{", "paragraph back"), ("gg", "file start"), ("G", "file end"),
-            ("f", "to a character"), ("%", "matching bracket"), ("n", "next match")] },
+            ("f", "to a character"), ("%", "matching bracket"), ("n", "next match"), if (e.op == "y" || e.op == "c" || e.op == "d") && !ys { ("s", "surround") } else { ("'", "line of a mark") }] },
         .Object => return Hints { title, head: "${if name.is_empty() { "Select" } else { name }} ${if e.around { "around" } else { "inside" }}…", panel: true, items: [
             ("w", "word"), ("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), ("(", "parentheses"), ("[", "square brackets"), ("{", "curly brackets"), ("p", "paragraph")] },
         .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses"), ("c", "comment")] } else { [("g", "first line")] } },
@@ -163,12 +169,27 @@ fn Editor.hint_info(e: Editor) -> Hints {
             for m in e.menu_items("w") { items.push((m.key.clone(), m.label.clone())) }
             return Hints { title: title.replace("C-w", "Ctrl w"), head: "Pane…", items, panel: true }
         },
+        .Mark => {
+            let items: Vec<(str, str)> = [("'", "before the last jump")]
+            for (k, x) in e.mark_items() { items.push((k.clone(), shorten(x.title[3..x.title.len()].clone(), 24))) }
+            return Hints { title, head: "Go to mark…", items, panel: true }
+        },
+        .SetMark => return Hints { title, head: "Set a mark…", items: [("a to z", "in this file"), ("A to Z", "to come back from any file")] },
+        .Pair => return Hints { title, head: "${if e.op == "c" { "Change" } else { "Delete" }} what is around…", panel: true, items: PAIRS_TO_FIND.to_vec() },
+        .With => return Hints { title, head: "Surround with…", panel: true, items: PAIRS_TO_PUT.to_vec() },
+        .Tag => {
+            let from = e.keys.len()
+            while from > 1 && e.keys[from - 1] != "<" { from -= 1 }
+            if from == 0 || e.keys[from - 1] != "<" { from = (e.keys.find_index({ k => k == "t" }) ?? 0) + 1 }
+            return Hints { title: typed_tag(e.keys, from - 1).0, head: "Tag, with attributes if you like", items: [(">", "done"), ("Backspace", "delete"), ("Esc", "cancel")] }
+        },
         .Scroll => return Hints { title, head: "Scroll cursor line to…", items: [("z", "middle"), ("t", "top"), ("b", "bottom")] },
         .Char => return Hints { title, head: "Jump to…", items: [("any key", "the character")] },
         .Replace => return Hints { title, head: "Replace with…", items: [("any key", "the character")] },
         .Count => return Hints { title: title.replace(" ", ""), head: "times…", items: [("j", "down"), ("k", "up"), ("w", "word"), ("d", "delete"), ("y", "copy"), ("G", "go to line")] },
     }
-    if e.mode != Mode.Normal { return Hints { items: [("d", "delete"), ("c", "change"), ("y", "copy"), ("> <", "indent"), ("i a", "select inside, around"), ("o", "other end"), ("Esc", "cancel")] } }
+    if e.mode == Mode.Block { return Hints { items: [("I A", "type before, after"), ("c", "change"), ("d", "delete"), ("y", "copy"), ("$$", "to the line ends"), ("o", "other corner"), ("S", "surround"), ("Esc", "cancel")] } }
+    if e.mode != Mode.Normal { return Hints { items: [("d", "delete"), ("c", "change"), ("y", "copy"), ("> <", "indent"), ("i a", "select inside, around"), ("o", "other end"), ("S", "surround"), ("Esc", "cancel")] } }
     if e.asking is .Some(_) { return Hints { items: [("Enter", "yes, start it"), ("n", "never here"), ("Esc", "not now")] } }
     if e.has_details() {
         let items: Vec<(str, str)> = [("Esc", "close"), ("y", "copy")]
@@ -270,7 +291,8 @@ struct Look {
     row: u64 = FAR,
     numbers: Numbers,
     hue: Ink = Ink.Dim,
-    find: str = "",
+    /// Matches of the search by their line, from the top.
+    found: Vec<(u64, Hit)> = [],
     /// The match to stand out.
     here: Pos,
     marked: Option<Span> = .None,
@@ -288,6 +310,7 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
     let lang = b.lang
     let segs: Vec<Seg> = []
     let tw = area.w - std.num.min(area.w, gw)
+    let hit: u64 = 0
     for i in 0..area.h {
         let r = k.top + i
         if r >= b.lines.len() { break }
@@ -315,10 +338,9 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
         let _ = highlight(x0, s, lang, b.state_at(r), mut segs)
         // The marked part of this line; one cell past the end stands for the line break.
         let (ma, mz) = match k.marked {
-            .Some(m) => if r < m.a.r || r > m.z.r { (FAR, FAR) } else { (if m.line || r > m.a.r { 0u64 } else { m.a.c }, if m.line || r < m.z.r { s.len() + 1 } else { m.z.c }) },
+            .Some(m) => if r < m.a.r || r > m.z.r { (FAR, FAR) } else if m.block { cols_in(s, m.lo, m.hi) } else { (if m.line || r > m.a.r { 0u64 } else { m.a.c }, if m.line || r < m.z.r { s.len() + 1 } else { m.z.c }) },
             .None => (FAR, FAR),
         }
-        let fa = find_in(s, k.find, 0)
         let c: u64 = 0
         let x: u64 = 0
         let seg: u64 = 0
@@ -331,9 +353,9 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
             let w = cells(code, x)
             let fg = t.of(segs[seg].ink)
             let bg = ground
-            while fa != FAR && c >= fa + k.find.len() { fa = find_in(s, k.find, fa + k.find.len()) }
-            if fa != FAR && c >= fa {
-                if k.here == (Pos { r, c: fa }) { bg = t.of(Ink.Peach); fg = t.crust } else { bg = mix(t.base, t.of(Ink.Yellow), 35) }
+            while hit < k.found.len() && (k.found[hit].0 < r || (k.found[hit].0 == r && c >= k.found[hit].1.z)) { hit += 1 }
+            if hit < k.found.len() && k.found[hit].0 == r && c >= k.found[hit].1.a {
+                if k.here == (Pos { r, c: k.found[hit].1.a }) { bg = t.of(Ink.Peach); fg = t.crust } else { bg = mix(t.base, t.of(Ink.Yellow), 35) }
             }
             if c >= ma && c < mz { bg = k.mark }
             if x >= k.left && x + w <= k.left + tw {
@@ -362,7 +384,7 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
                 let _ = put(mut g, l, put(mut g, l, from, p.level.mark(), t.of(p.level.ink())) + 1, shorten(first_line(p.msg), area.x + area.w - from - 3), t.of(p.level.ink()))
             }
         }
-        if mz > s.len() && mz != FAR && x >= k.left && x < k.left + tw { fill(mut g, area.x + gw + x - k.left, y, 1, 1, k.mark) }
+        if mz > s.len() && mz != FAR && ma != mz && x >= k.left && x < k.left + tw { fill(mut g, area.x + gw + x - k.left, y, 1, 1, k.mark) }
     }
 }
 
@@ -524,10 +546,8 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
         else if !s.busy.is_empty() { let _ = try right.insert(0, (shorten("${s.spec.name}: ${s.busy[s.busy.len() - 1].1}", 40), Ink.Sky)) }
     }
     if e.search.on && !e.search.q.is_empty() {
-        let n = e.hits.len()
-        let i = e.hits.find_index({ p => p == b.cur }) ?? FAR
-        let text = if n == 0 { "no match" } else if i == FAR { if n == 1 { "1 match" } else { "$n matches" } } else { "${i + 1} of $n matches" }
-        let _ = try right.insert(0, (text, if n == 0 { Ink.Red } else { Ink.Yellow }))
+        let text = e.hits_note()
+        if !text.is_empty() { let ink = if text == "no match" { Ink.Red } else { Ink.Yellow }; let _ = try right.insert(0, (move text, ink)) }
     }
     let w: u64 = 0
     for (s, _) in right { w += s.str_width() + 3 }
@@ -637,6 +657,7 @@ fn draw_start(mut g: terminal.Grid, h: u64, t: Theme) {
 fn Editor.is_fresh(e: Editor) -> bool { e.is_fresh_text() && e.mode != Mode.Insert }
 
 pub fn draw(mut e: Editor, mut g: terminal.Grid) {
+    e.hold_anchor()
     let w = g.cols
     let h = g.rows
     if w < 24 || h < 4 { terminal.clear(mut g); return }
@@ -668,13 +689,13 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let bw = e.blame_w(area.w)
     e.bufs[i].follow(area.w - bw, area.h, e.mode == Mode.Insert, e.set)
     e.bufs[i].know_states(e.langs, std.num.max(e.bufs[i].top + area.h, e.bufs[i].cur.r + 1))
-    if e.search.on && !e.search.q.is_empty() { e.count_hits() }
+    if e.search.on && !e.search.q.is_empty() { if e.mode == Mode.Insert { e.read_search() } else { e.count_hits() } }
     e.git_marks()
     let b: view Buffer = e.bufs[i]
-    let visual = (e.mode == Mode.Visual || e.mode == Mode.Lines) && !e.git_on()
+    let visual = e.selecting() && !e.git_on()
     let k = Look {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
-        find: if e.search.on { e.search.q.clone() } else { "" }, here: b.cur,
+        found: if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: b.cur,
         marked: if visual { .Some(e.selected()) } else { e.flash },
         say: e.mode == Mode.Normal && e.over is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
@@ -772,8 +793,9 @@ fn draw_preview(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, line: Opt
     let row = line ?? 0
     let most = b.lines.len() - std.num.min(b.lines.len(), area.h)
     let top = std.num.min(row - std.num.min(row, area.h / 2), most)
+    let found = b.found(Pattern.of(Search { q: find.clone(), plain: true }), top, area.h)
     let c = if row < b.lines.len() { find_in(b.lines[row], find, 0) } else { FAR }
-    draw_text(mut g, x0, b, area, Look { top, numbers: if numbers == Numbers.Relative { Numbers.Absolute } else { numbers }, row: if line is .Some(_) { row } else { FAR }, find: find.clone(), here: Pos { r: row, c } }, t)
+    draw_text(mut g, x0, b, area, Look { top, numbers: if numbers == Numbers.Relative { Numbers.Absolute } else { numbers }, row: if line is .Some(_) { row } else { FAR }, found, here: Pos { r: row, c } }, t)
 }
 
 fn draw_shell(mut g: terminal.Grid, mut s: Shell, area: Box, t: Theme) {

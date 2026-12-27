@@ -7,7 +7,10 @@ pub enum Cmd {
     /// The file on screen, the pane with the keys (or the editor if it is the only one), or the editor.
     Close, CloseForce, Leave, LeaveForce, Quit, QuitForce,
     /// The definitions or the uses of what is under the cursor, and the way back.
-    Places { find: Find }, Back,
+    Places { find: Find },
+    /// Back to before the last `n` jumps, or forward again.
+    Hop { forward: bool, n: u64 },
+    Marks, Mark { k: str, line: bool },
     Rename, Fixes, Outline,
     ServerStart, ServerStop, ServerLog,
     Files, Grep, Commands, Buffers, Problems, Tree, Edit { path: str },
@@ -40,7 +43,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 96] = [
+pub const COMMANDS: [Command; 102] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -92,7 +95,9 @@ pub const COMMANDS: [Command; 96] = [
     Command { title: "Rename in all files", cmd: Cmd.Rename, keys: "Space l n", menu: "ln", hint: "rename" },
     Command { title: "Quick fixes for this place", cmd: Cmd.Fixes, keys: "Space l f", menu: "lf", hint: "quick fixes" },
     Command { title: "What is in this file", cmd: Cmd.Outline, keys: "Space l o", menu: "lo", hint: "what is in this file" },
-    Command { title: "Go back to before the jump", cmd: Cmd.Back, keys: "Ctrl o" },
+    Command { title: "Go back to before the jump", cmd: Cmd.Hop { forward: false, n: 1 }, keys: "Ctrl o" },
+    Command { title: "Go forward again after going back", cmd: Cmd.Hop { forward: true, n: 1 }, keys: "Ctrl i" },
+    Command { title: "Marks", cmd: Cmd.Marks, ex: "marks", keys: "'" },
     Command { title: "Start the language server, or start it again", cmd: Cmd.ServerStart, keys: "Space l s", menu: "ls", hint: "start or restart" },
     Command { title: "Stop the language server", cmd: Cmd.ServerStop, keys: "Space l x", menu: "lx", hint: "stop" },
     Command { title: "Show the language server's log", cmd: Cmd.ServerLog, keys: "Space l g", menu: "lg", hint: "log" },
@@ -137,6 +142,10 @@ pub const COMMANDS: [Command; 96] = [
     Command { title: "Half a page down", cmd: Cmd.Press { key: "C-d" }, keys: "Ctrl d" },
     Command { title: "Half a page up", cmd: Cmd.Press { key: "C-u" }, keys: "Ctrl u" },
     Command { title: "Select text", cmd: Cmd.Keys { keys: "v" }, keys: "v" },
+    Command { title: "Select a block of columns", cmd: Cmd.Press { key: "C-v" }, keys: "Ctrl v" },
+    Command { title: "Put quotes around the word", cmd: Cmd.Keys { keys: "ysiw\"" }, keys: "y s i w \"" },
+    Command { title: "Take the quotes around this away", cmd: Cmd.Keys { keys: "ds\"" }, keys: "d s \"" },
+    Command { title: "Change double quotes to single ones", cmd: Cmd.Keys { keys: "cs\"'" }, keys: "c s \" '" },
 ]
 
 pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
@@ -186,7 +195,9 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Rename => e.ask_rename(),
         .Fixes => e.ask_fixes(),
         .Outline => e.ask_outline(),
-        .Back => e.go_back(),
+        .Hop { forward, n } => e.go_jump(forward, n),
+        .Marks => e.list_marks(),
+        .Mark { k, line } => e.go_mark(k, line),
         .ServerStart => e.start_servers(),
         .ServerStop => e.stop_servers(),
         .ServerLog => e.show_log(),
@@ -201,10 +212,11 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .GitPull => e.git_pull("", false),
         .GitPush => e.git_push(),
         .Switch { name, how } => e.git_switch(name, how),
-        .Edit { path } => { let _ = e.open_place(path) },
+        .Edit { path } => { e.leave_mark(); let _ = e.open_place(path) },
         .Turn { next } => {
             let n = e.bufs.len()
             if n == 1 { e.say("Only one file is open", Tone.Plain); return }
+            e.leave_mark()
             e.at = if next { (e.at + 1) % n } else { (e.at + n - 1) % n }
         },
         .Pane { k, n } => e.pane(k, n),
@@ -219,7 +231,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Plugin { p, run } => e.run_plugin(p, run),
         .Keys { keys } => for c in keys.chars() { e.key(std.text.from_scalar(c.to_u64().to_u32())) },
         .Press { key } => e.key(key),
-        .Line { n } => { let g = e.bufs[i].motion("G", n, false); if g is .Some(to) { e.go(Pos { r: to.r, c: to.c }) } },
+        .Line { n } => { e.leave_mark(); let g = e.bufs[i].motion("G", n, false); if g is .Some(to) { e.go(Pos { r: to.r, c: to.c }) } },
         .Jump { path, r, c } => if e.open(path) {
             e.go(Pos { r, c })
             e.bufs[e.at].top = r - std.num.min(r, e.view_h / 2)
@@ -264,8 +276,8 @@ pub fn Editor.load(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs }
     for x in e.reports { if x.path == path { b.given.push(x.problem.clone()) } }
     e.tell(if stamp is .Some(_) { "open" } else { "create" }, path)
     // A nameless buffer nobody wrote in only fills the screen until there is a file.
-    if e.bufs.len() == 1 && e.is_fresh_text() { e.bufs[0] = move b; return .Some(0) }
-    e.bufs.push(move b)
+    if e.bufs.len() == 1 && e.is_fresh_text() { e.bufs[0] = move b } else { e.bufs.push(move b) }
+    e.take_marks(e.bufs.len() - 1)
     .Some(e.bufs.len() - 1)
 }
 
@@ -339,6 +351,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
 fn Editor.close(mut e: Editor, force: bool) {
     let i = e.at
     if e.bufs[i].dirty() && !force { e.part(Parting.File); return }
+    e.keep_marks(i)
     if e.other_files().is_empty() { e.only_pane() }
     else {
         while !e.bufs[i].rests.is_empty() { let id = e.bufs[i].rests[0].pane; e.drop_pane(id) }
@@ -495,7 +508,7 @@ fn Editor.toggle_comment(mut e: Editor) {
     let cut = mark.find(" ") ?? mark.len()
     let (open, close) = (mark[0..cut].clone(), mark[cut..mark.len()].trim())
     let r = e.bufs[i].cur.r
-    let s = if e.mode == Mode.Visual || e.mode == Mode.Lines { e.selected() } else { Span { a: Pos { r, c: 0 }, z: Pos { r, c: 0 } } }
+    let s = if e.selecting() { e.selected() } else { Span { a: Pos { r, c: 0 }, z: Pos { r, c: 0 } } }
     e.mode = Mode.Normal
     let ind = FAR
     let all = true
@@ -590,7 +603,7 @@ priv fn replace_in(m: regex.Matcher, s: str, put: str, every: bool) -> Option<st
 }
 
 pub fn compile(find: str) -> Option<regex.Matcher> {
-    try { .Some(regex.Matcher.compile(find, regex.CompileOptions {})?) } catch { regex.Refused { .. } => .None }
+    try { .Some(regex.Matcher.compile(find, regex.CompileOptions { budget: .Runtime })?) } catch { regex.Refused { .. } => .None }
 }
 
 fn Editor.substitute(mut e: Editor, all: bool, find: str, put: str, every: bool) {

@@ -1,0 +1,284 @@
+/// Search in the open file: what the text after `/` means, finding the next match, and counting
+/// all of them without slowing down a big file.
+namespace venule
+
+pub struct Search {
+    pub q: str = "",
+    pub back: bool = false,
+    pub on: bool = false,
+    /// `q` is text and not a pattern.
+    pub plain: bool = false,
+}
+
+/// What `Search.q` means. Plain text has no `re`, because finding it that way is as fast.
+pub struct Pattern {
+    /// The search this was made from.
+    pub key: str = "",
+    pub lit: str = "",
+    /// Upper and lower case are the same.
+    pub fold: bool = false,
+    /// `lit` has to be a whole word.
+    pub word: bool = false,
+    pub re: Option<regex.Matcher> = .None,
+}
+
+/// Bytes `a..z` of a line.
+@derive(Copy)
+pub struct Hit { pub a: u64, pub z: u64 }
+
+const NO_HIT: Hit = Hit { a: FAR, z: FAR }
+
+/// The matches in the file on screen, as far as they were counted.
+pub struct Hits {
+    pub list: Vec<Pos> = [],
+    /// The pattern, the file, and which state of its text.
+    pub key: str = "",
+    /// The pattern if it is plain text.
+    pub lit: str = "",
+    pub fold: bool = false,
+    pub file: str = "",
+    pub ver: u64 = 0,
+    /// False if there are more of them.
+    pub all: bool = false,
+}
+
+/// More matches than this are not counted, and counting stops after this time.
+const MOST_HITS: u64 = 50_000
+const COUNT_NS: u64 = 150_000_000
+
+/// The lines that changed since version `ver`, which had `n` lines: all but the first `top` and the last `low`.
+@derive(Copy)
+pub struct Touched { pub ver: u64, pub n: u64, pub top: u64, pub low: u64 }
+
+priv fn is_letter(x: u8) -> bool { (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || (x >= '0' && x <= '9') }
+
+priv fn is_special(x: u8) -> bool {
+    match x { '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => true, _ => false }
+}
+
+/// Reads a search. Without a capital it matches any case. `\<` and `\>` are the edges of a word,
+/// `\c` and `\C` ignore or match case, and `\V` in front takes the rest as text, all as in vim.
+/// Something that is not a valid pattern, such as `f(`, is taken as text too.
+pub fn Pattern.of(s: Search) -> Pattern {
+    let key = "${if s.plain { "t" } else { "p" }}${s.q}"
+    if s.plain || s.q.starts_with("\\V") {
+        let lit = if s.plain { s.q.clone() } else { s.q[2..s.q.len()].clone() }
+        return Pattern { key, fold: !has_capital(lit), lit }
+    }
+    let lit = std.bytes.Bytes.with_capacity(s.q.len())
+    let src = std.bytes.Bytes.with_capacity(s.q.len() + 8)
+    let fold: Option<bool> = .None
+    let capital = false
+    let special = false
+    // Where in `lit` there have to be edges of words.
+    let edges: Vec<u64> = []
+    let i: u64 = 0
+    while i < s.q.len() {
+        let x = s.q.byte(i)
+        let y: u8 = if i + 1 < s.q.len() { s.q.byte(i + 1) } else { 0 }
+        if x != '\\' {
+            special = special || is_special(x)
+            capital = capital || (x >= 'A' && x <= 'Z')
+            lit.push_byte(x)
+            src.push_byte(x)
+            i += 1
+            continue
+        }
+        i += 2
+        match y {
+            'c' => fold = .Some(true),
+            'C' => fold = .Some(false),
+            '<' | '>' | 'b' => { edges.push(lit.len()); src.push_str("\\b") },
+            _ => {
+                special = special || is_letter(y) || y >= 128 || y == 0
+                lit.push_byte(y)
+                src.push_byte(x)
+                if y != 0 { src.push_byte(y) }
+            },
+        }
+    }
+    let text = lit.to_str() ?? s.q.clone()
+    let any_case = fold ?? !(capital || (!special && has_capital(text)))
+    if !special {
+        if edges.is_empty() { return Pattern { key, lit: text, fold: any_case } }
+        if edges.len() == 2 && edges[0] == 0 && edges[1] == text.len() && !text.is_empty() { return Pattern { key, lit: text, fold: any_case, word: true } }
+    }
+    let re = compile("${if any_case { "(?i)" } else { "" }}${src.to_str() ?? ""}")
+    if re is .None { return Pattern { key, lit: s.q.clone(), fold: !has_capital(s.q) } }
+    Pattern { key, fold: any_case, re: move re }
+}
+
+fn Pattern.is_empty(p: Pattern) -> bool { p.re is .None && p.lit.is_empty() }
+
+/// The first match in `s` from `from`, which is 0 or what `next` said.
+fn Pattern.find(p: Pattern, s: str, from: u64) -> Hit {
+    if from > s.len() { return NO_HIT }
+    if p.re is .Some(m) {
+        let .Some(x) = m.find_bytes_at(s, from) else { return NO_HIT }
+        return Hit { a: x.lo, z: x.hi }
+    }
+    if p.lit.is_empty() { return NO_HIT }
+    let at = from
+    loop {
+        let a = if p.fold { std.text.find_fold_from(s, p.lit, at) ?? FAR } else { s.find_from(p.lit, at) ?? FAR }
+        if a == FAR { return NO_HIT }
+        let z = a + p.lit.len()
+        if !p.word || ((a == 0 || class_at(s, a - 1) != 1) && class_at(s, z) != 1) { return Hit { a, z } }
+        at = next_char(s, a)
+    }
+}
+
+/// Where to look for the match after `h`; past the end of `s` if there cannot be one.
+fn Pattern.next(p: Pattern, s: str, h: Hit) -> u64 {
+    let after = if h.a >= s.len() { s.len() + 1 } else { next_char(s, h.a) }
+    if p.re is .Some(_) { std.num.max(h.z, after) } else { after }
+}
+
+/// Where the cursor goes for `h`: one at the end of a line, as `$$` finds, is on the last character.
+fn seat(s: str, h: Hit) -> u64 { if h.a < s.len() { h.a } else { last_char(s) } }
+
+/// The match after `from`, or before it with `back`, going around the end of the file.
+pub fn Buffer.find_match(b: Buffer, p: Pattern, from: Pos, back: bool) -> Option<Pos> {
+    if p.is_empty() { return .None }
+    let n = b.lines.len()
+    for i in 0..n + 1 {
+        let r = if back { (from.r + n - i % n) % n } else { (from.r + i) % n }
+        let l: view str = b.lines[r]
+        let h = p.find(l, 0)
+        let best = FAR
+        while h.a != FAR {
+            let c = seat(l, h)
+            if back { if i > 0 || c < from.c { best = c } else { break } }
+            else if i > 0 || c > from.c { return .Some(Pos { r, c }) }
+            h = p.find(l, p.next(l, h))
+        }
+        if best != FAR { return .Some(Pos { r, c: best }) }
+    }
+    .None
+}
+
+/// The matches in the `h` lines from `top`, for drawing.
+fn Buffer.found(b: Buffer, p: Pattern, top: u64, h: u64) -> Vec<(u64, Hit)> {
+    let out: Vec<(u64, Hit)> = []
+    if p.is_empty() { return out }
+    for r in top..std.num.min(top + h, b.lines.len()) {
+        let x = p.find(b.lines[r], 0)
+        while x.a != FAR { out.push((r, x)); x = p.find(b.lines[r], p.next(b.lines[r], x)) }
+    }
+    out
+}
+
+/// Adds the matches in lines `a..z`. False if it had to stop before `z`.
+fn Buffer.tally(b: Buffer, p: Pattern, a: u64, z: u64, mut out: Vec<Pos>) -> bool {
+    let began = std.perf.now_ns()
+    for r in a..z {
+        let l: view str = b.lines[r]
+        let h = p.find(l, 0)
+        while h.a != FAR {
+            if out.len() >= MOST_HITS { return false }
+            out.push(Pos { r, c: seat(l, h) })
+            h = p.find(l, p.next(l, h))
+        }
+        if r % 1024 == 1023 && std.perf.now_ns() - began > COUNT_NS { return false }
+    }
+    true
+}
+
+/// Remembers that `del` lines from `at` are about to change, so that not all has to be searched again.
+fn Buffer.touch(mut b: Buffer, at: u64, del: u64) {
+    let n = b.lines.len()
+    let low = n - std.num.min(n, at + del)
+    let t = b.touched ?? Touched { ver: b.ver, n, top: at, low }
+    b.touched = .Some(Touched { ver: t.ver, n: t.n, top: std.num.min(t.top, at), low: std.num.min(t.low, low) })
+}
+
+/// Reads `search` again if it is another one now.
+pub fn Editor.read_search(mut e: Editor) {
+    let same = e.pat.key.len() == e.search.q.len() + 1 && e.pat.key.ends_with(e.search.q) && e.pat.key.starts_with("t") == e.search.plain
+    if !same { e.pat = Pattern.of(e.search) }
+}
+
+/// Brings `hits` up to date with the search and the text.
+pub fn Editor.count_hits(mut e: Editor) {
+    e.read_search()
+    let i = e.at
+    let b: view Buffer = e.bufs[i]
+    let file = "$i ${b.name()}"
+    let n = b.lines.len()
+    let same_file = e.hits.file == file
+    if same_file && e.hits.ver == b.ver && e.hits.key == e.pat.key { e.bufs[i].touched = .None; return }
+    let list: Vec<Pos> = []
+    let all = false
+    let known = same_file && e.hits.all
+    // More letters at the end of plain text can only leave out some of the lines.
+    let narrower = known && e.hits.ver == b.ver && e.pat.re is .None && !e.pat.word && !e.hits.lit.is_empty() && e.pat.lit.starts_with(e.hits.lit) && (e.hits.fold || !e.pat.fold)
+    if narrower {
+        all = true
+        let r = FAR
+        for x in e.hits.list { if x.r != r { r = x.r; all = all && b.tally(e.pat, r, r + 1, mut list) } }
+    } else if known && e.hits.key == e.pat.key && b.touched is .Some(t) && t.ver == e.hits.ver && t.top + t.low <= n && t.top + t.low <= t.n {
+        let k: u64 = 0
+        while k < e.hits.list.len() && e.hits.list[k].r < t.top { list.push(e.hits.list[k]); k += 1 }
+        all = b.tally(e.pat, t.top, n - t.low, mut list)
+        while k < e.hits.list.len() && e.hits.list[k].r < t.n - t.low { k += 1 }
+        while all && k < e.hits.list.len() { let x = e.hits.list[k]; list.push(Pos { r: x.r + n - t.n, c: x.c }); k += 1 }
+    } else { all = b.tally(e.pat, 0, n, mut list) }
+    let ver = b.ver
+    e.hits = Hits { list: move list, key: e.pat.key.clone(), lit: if e.pat.re is .None && !e.pat.word { e.pat.lit.clone() } else { "" }, fold: e.pat.fold, file, ver, all }
+    e.bufs[i].touched = .None
+}
+
+/// How many matches are before `p`.
+fn Hits.before(h: Hits, p: Pos) -> u64 {
+    let (a, z) = (0u64, h.list.len())
+    while a < z {
+        let m = (a + z) / 2
+        if before(h.list[m], p) { a = m + 1 } else { z = m }
+    }
+    a
+}
+
+/// The `n`th match from the cursor or, with `back`, the other way.
+fn Editor.next_hit(mut e: Editor, n: u64, back: bool) -> Option<Pos> {
+    e.read_search()
+    let p = e.bufs[e.at].cur
+    let many = e.hits.list.len()
+    if e.hits.all && e.hits.ver == e.bufs[e.at].ver && e.hits.key == e.pat.key && e.hits.file == "${e.at} ${e.bufs[e.at].name()}" {
+        if many == 0 { return .None }
+        let i = e.hits.before(p)
+        if back { return .Some(e.hits.list[(i + many - n % many) % many]) }
+        while i < many && e.hits.list[i] == p { i += 1 }
+        return .Some(e.hits.list[(i + n - 1) % many])
+    }
+    for _ in 0..n { p = e.bufs[e.at].find_match(e.pat, p, back)? }
+    .Some(p)
+}
+
+/// What the status line says about the search.
+fn Editor.hits_note(e: Editor) -> str {
+    let h: view Hits = e.hits
+    let n = h.list.len()
+    // While typing, the count waits.
+    if h.ver != e.bufs[e.at].ver || h.key != e.pat.key { return "" }
+    if n == 0 { return if h.all { "no match" } else { "" } }
+    let many = if h.all { "$n" } else { "$n+" }
+    let i = h.before(e.bufs[e.at].cur)
+    if i < n && h.list[i] == e.bufs[e.at].cur { "${i + 1} of $many matches" } else if n == 1 { "1 match" } else { "$many matches" }
+}
+
+// --- Plain text ---
+
+/// Lower-case searches match any case; one capital makes the search exact.
+pub fn find_in(s: str, q: str, from: u64) -> u64 {
+    if q.is_empty() || from > s.len() { return FAR }
+    if has_capital(q) { s.find_from(q, from) ?? FAR } else { std.text.find_fold_from(s, q, from) ?? FAR }
+}
+
+priv fn has_capital(q: str) -> bool {
+    for i in 0..q.len() {
+        let x = q.byte(i)
+        if x >= 128 { return q.lower() != q }
+        if x >= 'A' && x <= 'Z' { return true }
+    }
+    false
+}

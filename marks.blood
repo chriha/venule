@@ -1,0 +1,217 @@
+/// Marks and jumps: places set with `m`, and the way back through every jump with `Ctrl o` and
+/// forward with `Ctrl i`. Each pane has its own list of jumps.
+namespace venule
+
+/// A place in a file, by its path or else its title.
+pub struct Mark { pub path: str, pub title: str = "", pub at: Pos }
+
+pub struct Jumps {
+    pub list: Vec<Mark> = [],
+    /// Which of them the pane is at; one past the end when it has not gone back.
+    pub i: u64 = 0,
+}
+
+const MOST_JUMPS: u64 = 100
+
+fn is_low(k: str) -> bool { k.len() == 1 && k.byte(0) >= 'a' && k.byte(0) <= 'z' }
+fn is_high(k: str) -> bool { k.len() == 1 && k.byte(0) >= 'A' && k.byte(0) <= 'Z' }
+
+// --- Marks ---
+
+pub fn Buffer.mark(b: Buffer, k: str) -> Option<Pos> {
+    for (name, at) in b.marks { if name == k { return .Some(at) } }
+    .None
+}
+
+pub fn Buffer.set_mark(mut b: Buffer, k: str, at: Pos) {
+    b.marks.retain({ x => x.0 != k })
+    b.marks.push((k.clone(), at))
+}
+
+/// Marks stay on their lines, and go with them.
+fn Buffer.shift_marks(mut b: Buffer, at: u64, del: u64, put: u64) {
+    let i: u64 = 0
+    while i < b.marks.len() {
+        let (name, p) = b.marks[i].clone()
+        if p.r >= at + put && p.r < at + del && name != "'" { let _ = try b.marks.remove(i); continue }
+        b.marks[i] = (name, Pos { r: shifted_row(p.r, at, del, put), c: p.c })
+        i += 1
+    }
+}
+
+/// `ma` marks a place in this file, `mA` one to get back to from any file.
+fn Editor.set_mark(mut e: Editor, k: str) {
+    if !is_low(k) && !is_high(k) { e.say("A mark is a letter", Tone.Bad); return }
+    let at = e.bufs[e.at].cur
+    if is_high(k) {
+        if e.bufs[e.at].path.is_empty() { e.say("Save this file first, so that mark $k can lead back to it", Tone.Bad); return }
+        for j in 0..e.bufs.len() { e.bufs[j].marks.retain({ x => x.0 != k }) }
+        e.far_marks.retain({ x => x.0 != k })
+    }
+    e.bufs[e.at].set_mark(k, at)
+    e.say("Mark $k set. '$k goes back to it", Tone.Plain)
+}
+
+/// Marks with a capital stay when their file closes.
+fn Editor.keep_marks(mut e: Editor, i: u64) {
+    for (k, at) in e.bufs[i].marks { if is_high(k) { e.far_marks.push((k.clone(), Mark { path: e.bufs[i].path.clone(), at })) } }
+}
+
+/// The marks of a file that was just opened.
+fn Editor.take_marks(mut e: Editor, i: u64) {
+    let path = e.bufs[i].path.clone()
+    for (k, s) in e.far_marks {
+        if s.path == path { e.bufs[i].set_mark(k, Pos { r: std.num.min(s.at.r, e.bufs[i].last()), c: s.at.c }) }
+    }
+    e.far_marks.retain({ x => x.1.path != path })
+}
+
+/// Where mark `k` is, if it is in the file on screen.
+fn Editor.mark_here(e: Editor, k: str) -> Option<Pos> {
+    let b: view Buffer = e.bufs[e.at]
+    let name = if k == "`" { "'" } else { k }
+    let p = if name == "." { b.changed? } else { b.mark(name) ?? (if name == "'" { Pos { r: 0, c: 0 } } else { return .None }) }
+    let r = std.num.min(p.r, b.last())
+    .Some(Pos { r, c: b.lines[r].floor_char_boundary(std.num.min(p.c, last_char(b.lines[r]))) })
+}
+
+/// `'a` as a motion: to the line of the mark, or with a backtick to the mark itself.
+fn Editor.to_mark(mut e: Editor, line: bool, k: str) -> Option<Goal> {
+    if e.mark_here(k) is .Some(p) {
+        return .Some(if line { Goal { r: p.r, c: first_text(e.bufs[e.at].lines[p.r]), line: true } } else { Goal { r: p.r, c: p.c } })
+    }
+    e.say(if is_high(k) { "Mark $k is not in this file" } else { "Mark $k is not set" }, Tone.Bad)
+    .None
+}
+
+/// The file and place of a mark with a capital that is in another file.
+fn Editor.mark_away(e: Editor, k: str) -> Option<Mark> {
+    if !is_high(k) || e.bufs[e.at].mark(k) is .Some(_) { return .None }
+    for b in e.bufs { if b.mark(k) is .Some(at) { return .Some(Mark { path: b.path.clone(), at }) } }
+    for (name, s) in e.far_marks { if name == k { return .Some(s.clone()) } }
+    .None
+}
+
+fn Editor.go_mark(mut e: Editor, k: str, line: bool) needs { std.sys.Fs } {
+    let .Some(s) = e.mark_away(k) else {
+        if e.to_mark(line, k) is .Some(g) { e.leave_mark(); e.land(Pos { r: g.r, c: g.c }) }
+        return
+    }
+    e.leave_mark()
+    if !e.open(s.path) { return }
+    e.land(s.at)
+    if line { e.to_text_start() }
+}
+
+/// Every mark with its line, those of this file first.
+fn Editor.mark_items(e: Editor) -> Vec<(str, Item)> {
+    let out: Vec<(str, Item)> = []
+    for own in [true, false] {
+        for j in 0..e.bufs.len() {
+            if (j == e.at) != own { continue }
+            let b: view Buffer = e.bufs[j]
+            let names: Vec<str> = []
+            for (k, _) in b.marks { if is_high(k) || (own && k != "'") { names.push(k.clone()) } }
+            names.sort()
+            if own && b.changed is .Some(_) { names.push(".") }
+            for k in names {
+                let at = (if k == "." { b.changed } else { b.mark(k) }) ?? Pos { r: 0, c: 0 }
+                let r = std.num.min(at.r, b.last())
+                let text = b.lines[r].trim()
+                let what = if k == "." { "last change" } else if text.is_empty() { "empty line" } else { text }
+                out.push((k.clone(), Item { title: "$k  $what", path: b.path.clone(), line: .Some(r), cmd: Cmd.Mark { k: k.clone(), line: false } }))
+            }
+        }
+    }
+    for (k, s) in e.far_marks { out.push((k.clone(), Item { title: "$k  ${name_of(s.path)}", path: s.path.clone(), line: .Some(s.at.r), cmd: Cmd.Mark { k: k.clone(), line: false } })) }
+    out
+}
+
+fn Editor.list_marks(mut e: Editor) needs { std.sys.Fs } {
+    let list: Vec<Item> = []
+    for (_, x) in e.mark_items() { list.push(x.clone()) }
+    if list.is_empty() { e.say("No marks yet. ma sets mark a here", Tone.Plain); return }
+    e.places = move list
+    e.places_title = "Marks"
+    e.open_over(Kind.Places)
+}
+
+// --- Jumps ---
+
+fn Buffer.spot(b: Buffer) -> Mark { Mark { path: b.path.clone(), title: if b.path.is_empty() { b.title.clone() } else { "" }, at: b.cur } }
+
+fn Mark.is_in(s: Mark, b: Buffer) -> bool { s.path == b.path && (!s.path.is_empty() || s.title == b.title) }
+
+/// Brings the places to go back to up to date with changed lines.
+fn Editor.follow_edits(mut e: Editor) {
+    for j in 0..e.bufs.len() {
+        if e.bufs[j].moved.is_empty() { continue }
+        let list = std.mem.take(mut e.bufs[j].moved)
+        for (at, del, put) in list {
+            e.jumps.shift(e.bufs[j], at, del, put)
+            for k in 0..e.bufs.len() { for x in 0..e.bufs[k].rests.len() { let was = std.mem.replace(mut e.bufs[k].rests[x].jumps, Jumps {}); was.shift(e.bufs[j], at, del, put); e.bufs[k].rests[x].jumps = move was } }
+        }
+    }
+}
+
+fn Jumps.shift(mut j: Jumps, b: Buffer, at: u64, del: u64, put: u64) {
+    for i in 0..j.list.len() { if j.list[i].is_in(b) { let r = shifted_row(j.list[i].at.r, at, del, put); j.list[i].at.r = r } }
+}
+
+/// Puts `s` at the end. As in vim, a line is in the list once.
+fn Jumps.add(mut j: Jumps, move s: Mark) {
+    j.list.retain({ x => !(x.path == s.path && x.title == s.title && x.at.r == s.at.r) })
+    if j.list.len() >= MOST_JUMPS { let _ = try j.list.remove(0) }
+    j.list.push(move s)
+    j.i = j.list.len()
+}
+
+/// Remembers this place before a jump.
+pub fn Editor.leave_mark(mut e: Editor) {
+    if e.git_on() && e.git.view is .Commit { return }
+    let at = e.bufs[e.at].cur
+    e.bufs[e.at].set_mark("'", at)
+    if e.is_fresh_text() { return }
+    e.follow_edits()
+    let s = e.bufs[e.at].spot()
+    e.jumps.add(move s)
+}
+
+/// `n` jumps back, or forward again.
+pub fn Editor.go_jump(mut e: Editor, forward: bool, n: u64) needs { std.sys.Fs } {
+    e.follow_edits()
+    let none = if forward { "This is the newest place" } else { "No place to go back to" }
+    let to = e.jumps.i
+    if !forward && to >= e.jumps.list.len() {
+        // So that there is a way back to here.
+        let s = e.bufs[e.at].spot()
+        let known = e.jumps.list.len()
+        if known == 0 { e.say(none, Tone.Plain); return }
+        e.jumps.add(move s)
+        to = e.jumps.list.len() - 1
+    }
+    for _ in 0..std.num.max(n, 1) {
+        // A text that was closed and has no file is skipped.
+        loop {
+            if (if forward { to + 1 >= e.jumps.list.len() } else { to == 0 }) { e.say(none, Tone.Plain); return }
+            to = if forward { to + 1 } else { to - 1 }
+            let s: view Mark = e.jumps.list[to]
+            if !s.path.is_empty() || e.bufs.any({ b => s.is_in(b) }) { break }
+        }
+        e.jumps.i = to
+        let s = e.jumps.list[to].clone()
+        if s.path.is_empty() { if e.bufs.find_index({ b => s.is_in(b) }) is .Some(j) { e.at = j } }
+        else if !e.open(s.path) { return }
+        e.land(s.at)
+    }
+}
+
+/// Puts the cursor at `p`, in the middle of the screen if it was not on it.
+fn Editor.land(mut e: Editor, p: Pos) {
+    let i = e.at
+    e.go(p)
+    e.clamp()
+    e.set_want()
+    let r = e.bufs[i].cur.r
+    if r < e.bufs[i].top || r >= e.bufs[i].top + e.view_h { e.bufs[i].top = r - std.num.min(r, e.view_h / 2) }
+}
