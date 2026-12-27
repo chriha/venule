@@ -181,6 +181,7 @@ Macros.
 | `syntax.blood` | colours from the syntax files of plugins |
 | `plugin.blood`, `script.blood` | what plugins add, and running their Lua code |
 | `plugin_cli.blood` | `ven plugin`, and the tests of a plugin |
+| `review.blood` | a change that a plugin proposes, to accept or drop |
 | `across.blood` | changes in several files at once, and problems that programs report |
 | `folders.blood` | in which folders programs may start |
 | `lua/` | a copy of Blood's Lua, with line numbers in errors |
