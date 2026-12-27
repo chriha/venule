@@ -140,10 +140,18 @@ leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 ## Plugins
 
 ```sh
-ven plugin add chriha/venule-php    # PHP and Blade
+ven plugin add chriha/venule-php         # PHP and Blade
+ven plugin add chriha/venule-snippets    # snippets for PHP, JavaScript, Python and more
+ven plugin add chriha/venule-test        # runs Vitest, Jest, pytest, Go and Rust tests
 ```
 
 A plugin can add languages with their colours, a language server, a formatter and commands of its own, which show up in the `Space` menu and the command search like Venule's. [docs/plugins.md](docs/plugins.md) says how to set them up and how to write one.
+
+## Snippets
+
+Type a short word such as `fore`, press `Tab`, and it becomes a whole loop. `Tab` goes on to the next gap and `Shift Tab` back. They are in the list while you type, and `:snippets` shows all of them for the file on screen.
+
+Snippets come from plugins, or you write them: `:mysnippets` opens the file with yours for this language. [docs/plugins.md](docs/plugins.md#snippets) says what they can do.
 
 ## Not there yet
 
@@ -166,6 +174,7 @@ Macros.
 | `pickers.blood` | file, text and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `servers.blood` | what language servers are told and what they say |
+| `snippets.blood` | snippets and the gaps in them |
 | `names.blood` | completion, documentation and the places a server finds |
 | `server_edits.blood` | renaming, quick fixes, formatting and the list of what is in a file |
 | `serve.blood` | starting language servers and moving bytes |

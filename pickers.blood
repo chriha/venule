@@ -39,6 +39,8 @@ pub struct Over {
     pub plugin: str = "",
     pub dir: str = "",
     pub answer: u64 = 0,
+    /// The picks are snippets.
+    pub snips: bool = false,
 }
 
 /// One line at the bottom instead of a panel with a list.
@@ -325,6 +327,7 @@ fn Editor.query_changed(mut e: Editor) needs { std.sys.Fs } {
 pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
     let .Some(o) = e.over.take() else { return }
     if i >= o.items.len() { e.over = .Some(move o); return }
+    if o.snips { let word = o.items[i].title.clone(); e.pick_snippet(word); return }
     if o.kind == Kind.Pick {
         if o.items[i].cmd is .Line { n } { if o.plugin.is_empty() { e.take_fix(n - 1); return }; e.call_back(o.plugin, o.answer, o.dir, number(n)) }
         return

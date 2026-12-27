@@ -56,7 +56,10 @@ root = ["composer.json"]
 | `[[formatter]]` | `program`, `args`, `languages`, `config`. It gets the text as input and prints it formatted. `{file}` in `args` is the path. It is used if the project has one of the files in `config` |
 | `[[command]]` | `title`, `run` (a function in `main.lua`), `name` (for `:name`), `menu` (the keys after `Space`, such as `"at"`), `hint` (the label there), `languages` (none means everywhere) |
 | `[[on]]` | `event` (`open`, `save` or `create`), `languages`, `run` |
+| `[[snippets]]` | `file` (see [Snippets](#snippets)), `languages` |
 | `[[setting]]` | `name`, `default` |
+
+`languages` lists names of languages. Any other name is the ending of a file, so `"py"` or `".py"` means `*.py`, whether or not a plugin knows Python.
 
 The first `[[server]]` is used unless the settings name another one.
 
@@ -100,6 +103,28 @@ A rule starts with the text in `at`. The first rule that fits counts.
 | `alone` | not right after a letter, a digit or `_` |
 
 Colours are the names of Catppuccin: `text sub dim red peach yellow green teal sky blue mauve pink`. A file can build on another one with `base = "php.toml"`: contexts with the same name replace its own.
+
+## Snippets
+
+A snippet file has a table for each snippet, called like the word that brings it.
+
+```toml
+[fore]
+about = "foreach"
+text = '''
+foreach (${1:$items} as ${2:$item}) {
+    $0
+}'''
+```
+
+Type `fore` and press `Tab`. `Tab` goes from `$1` to `$2` and at last to `$0`, `Shift Tab` goes back. The text after a colon is there already, and the next key replaces it. A number that is there twice gets the same text in both places.
+
+- The indentation follows the file, whether the snippet has tabs or spaces.
+- `$TM_FILENAME` and `$TM_FILENAME_BASE` are the name of the file, with and without its ending.
+- Any other `$word` stays as it is. `\$`, `\}` and `\\` are the characters themselves.
+- Of `${1|one,two|}` only the first is used, and changes such as `${1/a/b/}` do not work.
+
+Your own go into `~/.config/venule/snippets`, in a file for each language, such as `php.toml`, `ts.toml` or `all.toml`. `:mysnippets` opens the one for the file on screen. Yours win over a plugin's with the same word.
 
 ## main.lua
 

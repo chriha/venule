@@ -382,7 +382,7 @@ pub fn Editor.settle(mut e: Editor) -> bool needs { std.sys.Fs } {
             e.quiet = true
             for p in 0..e.plugins.len() {
                 let runs: Vec<str> = []
-                for h in e.plugins[p].hooks { if h.event == x.name && (h.langs.is_empty() || h.langs.contains(lang)) { runs.push(h.run.clone()) } }
+                for h in e.plugins[p].hooks { if h.event == x.name && e.langs.covers(h.langs, lang, x.path) { runs.push(h.run.clone()) } }
                 for r in runs { any = true; e.call_plugin(p, "run", word(r), "", x.path, .Nil) }
             }
             e.quiet = false

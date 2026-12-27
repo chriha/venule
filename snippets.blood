@@ -1,0 +1,434 @@
+/// Snippets: a short word and Tab become a longer text, and Tab goes on to the next gap in it.
+/// They come from plugins and from the `snippets` folder beside the settings.
+namespace venule
+
+pub struct Snippet {
+    pub word: str, pub about: str = "", pub text: str,
+    /// The languages and file endings it is for; none means all.
+    pub langs: Vec<str> = [],
+}
+
+/// A place to write in. Those with the same `n` hold the same text, and 0 is where it ends.
+struct Gap {
+    n: u64, a: Pos, z: Pos,
+    /// The gap around this one, by its place in the list.
+    up: u64 = FAR,
+}
+
+/// The snippet being filled in.
+pub struct Snip {
+    /// The file, and the gaps in the order of the text.
+    at: u64, gaps: Vec<Gap>,
+    on: u64 = 0,
+    /// Nothing was typed in this gap yet, so its text goes with the first key.
+    fresh: bool = true,
+    /// What stands around the gap: the line before it, the bytes after it, and the lines from its
+    /// end to the end of the file. That is how it is found again after a key.
+    left: str = "", right: u64 = 0, below: u64 = 0,
+    text: str = "",
+}
+
+/// Marks a whole snippet among the keys that `.` repeats.
+const WHOLE: str = "\u{1}"
+
+const NEW_SNIPPETS: str = "# Your snippets for this language. Type the word and press Tab.
+# Tab goes from $$1 to $$2 and on to $$0. Text after a colon is already there: $${1:name}
+
+[todo]
+about = \"a note for later\"
+text = \"TODO: $$0\"
+"
+
+// --- Reading them ---
+
+/// The snippets in a file: a table for each, called like the word that brings it.
+pub fn read_snippets(text: str, langs: Vec<str>) -> Result<Vec<Snippet>, str> {
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return .Err("line $line: $msg") }
+    let out: Vec<Snippet> = []
+    let .Table(entries) = doc else { return .Ok(out) }
+    for x in entries {
+        let body = x.value.get_str("text") ?? ""
+        if body.is_empty() { return .Err("${x.key} has no text") }
+        if x.key.contains(" ") { return .Err("“${x.key}” has a space in it") }
+        out.push(Snippet { word: x.key.clone(), about: x.value.get_str("about") ?? "", text: if body.ends_with("\n") { body[0..body.len() - 1].clone() } else { body }, langs: langs.clone() })
+    }
+    .Ok(out)
+}
+
+/// Where your own snippets are, a file for each language.
+fn snippets_dir(config: str) -> str { if config.is_empty() { "" } else { "${dir_of(config)}/snippets" } }
+
+/// Adds your own snippets. Answers what is wrong with the first file that is.
+fn Editor.load_own_snippets(mut e: Editor) -> str needs { std.sys.Fs } {
+    let dir = snippets_dir(e.config)
+    if dir.is_empty() { return "" }
+    let wrong = ""
+    for x in std.sys.Fs.list(dir) ?? [] {
+        if !x.name.ends_with(".toml") { continue }
+        let name = x.name[0..x.name.len() - 5].clone()
+        match read_snippets(std.sys.Fs.read_text("$dir/${x.name}") ?? "", if name == "all" { [] } else { [move name] }) {
+            .Ok(list) => { for s in list { e.snippets.push(s.clone()) } },
+            .Err(m) => if wrong.is_empty() { wrong = "$dir/${x.name}: $m" },
+        }
+    }
+    wrong
+}
+
+/// Opens your own snippets for the language here, or a new file for them.
+fn Editor.open_snippets(mut e: Editor) needs { std.sys.Fs } {
+    let dir = snippets_dir(e.config)
+    if dir.is_empty() { e.say("No home folder, so there is no place for snippets", Tone.Bad); return }
+    let lang = e.block().lang
+    let file = name_of(e.bufs[e.at].path)
+    let dot = file.rfind(".") ?? FAR
+    let name = if lang != Lang.Text { e.langs.name(lang) } else if dot != FAR && dot + 1 < file.len() { file[dot + 1..file.len()].clone() } else { "all" }
+    let path = "$dir/$name.toml"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let known = e.bufs.any({ b => b.path == path })
+    if !e.open(path) || known || e.bufs[e.at].stamp is .Some(_) { return }
+    e.bufs[e.at] = Buffer.from_text(path, NEW_SNIPPETS)
+    e.say("Save with :w to use them", Tone.Plain)
+}
+
+/// The snippets for the text around the cursor. Your own win over a plugin's with the same word.
+fn Editor.snippets_here(e: Editor) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if e.snippets.is_empty() { return out }
+    let lang = e.block().lang
+    let i = e.snippets.len()
+    while i > 0 {
+        i -= 1
+        let word: view str = e.snippets[i].word
+        if e.langs.covers(e.snippets[i].langs, lang, e.bufs[e.at].path) && !out.any({ j => e.snippets[j].word == word }) { out.push(i) }
+    }
+    out.reverse()
+    out
+}
+
+/// The word before column `c` starts here if a snippet may follow: not in `x.for` or `$$for`.
+fn starts_alone(l: str, c: u64) -> bool {
+    if c == 0 { return true }
+    let x = l.byte(c - 1)
+    !(class_at(l, c - 1) == 1 || x == '.' || x == '$' || l[0..c].ends_with("->") || l[0..c].ends_with("::"))
+}
+
+/// The snippet whose word ends at the cursor, the longest one.
+fn Editor.snippet_before(e: Editor) -> Option<u64> {
+    let l: view str = e.bufs[e.at].line()
+    let c = e.bufs[e.at].cur.c
+    let best: Option<u64> = .None
+    let long: u64 = 0
+    for i in e.snippets_here() {
+        let w: view str = e.snippets[i].word
+        if w.len() <= long || !l[0..c].ends_with(w) || (class_at(w, 0) == 1 && !starts_alone(l, c - w.len())) { continue }
+        best = .Some(i)
+        long = w.len()
+    }
+    best
+}
+
+/// The snippets that start with what is typed between `start` and `c`, for the list of names.
+fn Editor.snippet_names(e: Editor, start: u64, c: u64) -> Vec<Name> {
+    let out: Vec<Name> = []
+    let l: view str = e.bufs[e.at].line()
+    if e.snippets.is_empty() || c == start || e.rows is .Some(_) || e.snip is .Some(_) || !starts_alone(l, start) { return out }
+    let typed = l[start..c].lower()
+    for i in e.snippets_here() {
+        let s: view Snippet = e.snippets[i]
+        if !s.word.lower().starts_with(typed) { continue }
+        out.push(Name { label: s.word.clone(), kind: "snippet", detail: s.about.clone(), filter: s.word.clone(), order: s.word.clone(), put: s.text.clone(), from: start, to: c, grows: true })
+    }
+    out
+}
+
+/// Lists the snippets that fit where no server lists names.
+fn Editor.offer_snippets(mut e: Editor, k: str) {
+    e.names = .None
+    if e.snippets.is_empty() || !(is_text(k) || k == "BS") { return }
+    let cur = e.bufs[e.at].cur
+    let l: view str = e.bufs[e.at].line()
+    let start = cur.c
+    while start > 0 && class_at(l, start - 1) == 1 { start -= 1 }
+    // One letter says too little.
+    if cur.c < start + 2 { return }
+    let all = e.snippet_names(start, cur.c)
+    if all.is_empty() { return }
+    e.names = .Some(Names { all, r: cur.r, start, asked: cur.c, partial: false, server: FAR })
+    e.fit_names()
+}
+
+fn Editor.list_snippets(mut e: Editor) needs { std.sys.Fs } {
+    e.know_block()
+    let picks: Vec<(str, str)> = []
+    for i in e.snippets_here() { picks.push((e.snippets[i].word.clone(), e.snippets[i].about.clone())) }
+    if picks.is_empty() { e.say("There are no snippets for this file. :mysnippets is the place for your own", Tone.Plain); return }
+    e.shell.on = false
+    e.over = .Some(Over { kind: Kind.Pick, title: "Snippets", picks, snips: true })
+    e.refresh()
+}
+
+/// Puts in the one called `word`, picked from the list.
+fn Editor.pick_snippet(mut e: Editor, word: str) {
+    for i in e.snippets_here() {
+        if e.snippets[i].word != word { continue }
+        let text = e.snippets[i].text.clone()
+        e.start_insert()
+        let cur = e.bufs[e.at].cur
+        e.grow(text, cur, cur)
+        return
+    }
+}
+
+// --- What a snippet says ---
+
+/// The text of a snippet, and its gaps as bytes in it: number, start, end, the gap around it.
+pub struct Body { pub text: str, pub gaps: Vec<(u64, u64, u64, u64)> }
+
+/// `file` stands for `$$TM_FILENAME`. Any other `$$word` stays as it is, since PHP and shells are full of them.
+pub fn read_body(s: str, file: str) -> Body {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let gaps: Vec<(u64, u64, u64, u64)> = []
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == '\\' && i + 1 < s.len() && (s.byte(i + 1) == '$' || s.byte(i + 1) == '}' || s.byte(i + 1) == '\\') { out.push_byte(s.byte(i + 1)); i += 2; continue }
+        if x == '}' && !open.is_empty() {
+            let g = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            let (n, a, _, up) = gaps[g]
+            gaps[g] = (n, a, out.len(), up)
+            i += 1
+            continue
+        }
+        if x != '$' { out.push_byte(x); i += 1; continue }
+        let curly = i + 1 < s.len() && s.byte(i + 1) == '{'
+        let from = i + (if curly { 2 } else { 1 })
+        let z = from
+        while is_digit(s, z) && z < from + 6 { z += 1 }
+        let up = if open.is_empty() { FAR } else { open[open.len() - 1] }
+        if z > from {
+            let gap = (std.num.parse_u64(s[from..z]) ?? 0, out.len(), out.len(), up)
+            if !curly { gaps.push(gap); i = z; continue }
+            let next = if z < s.len() { s.byte(z) } else { ' ' }
+            if next == '}' { gaps.push(gap); i = z + 1; continue }
+            if next == ':' { open.push(gaps.len()); gaps.push(gap); i = z + 1; continue }
+            let end = if next == '|' { s.find_from("|}", z + 1) ?? FAR } else { FAR }
+            if end != FAR {
+                // Of several choices the first.
+                out.push_str(s[z + 1..std.num.min(end, s.find_from(",", z + 1) ?? end)])
+                gaps.push((gap.0, gap.1, out.len(), up))
+                i = end + 2
+                continue
+            }
+        } else {
+            let known = false
+            for (name, value) in [("TM_FILENAME_BASE", stem_of(file)), ("TM_FILENAME", name_of(file))] {
+                let whole = if curly { "$name}" } else { name }
+                if !s[from..s.len()].starts_with(whole) || (!curly && class_at(s, from + name.len()) == 1) { continue }
+                out.push_str(value)
+                i = from + whole.len()
+                known = true
+                break
+            }
+            if known { continue }
+        }
+        out.push_byte(x)
+        i += 1
+    }
+    for g in open { let (n, a, _, up) = gaps[g]; gaps[g] = (n, a, out.len(), up) }
+    Body { text: out.to_str() ?? "", gaps }
+}
+
+fn stem_of(path: str) -> str { let n = name_of(path); let dot = n.find_from(".", 1) ?? n.len(); n[0..dot].clone() }
+
+/// The lines of a snippet with the indentation of the file: `ind` before each but the first, and
+/// `unit` for every step.
+fn fit_lines(text: str, ind: str, unit: str) -> str {
+    let lines = text.split("\n")
+    let own = guess_unit(lines)
+    for i in 0..lines.len() {
+        let l = lines[i].clone()
+        let steps: u64 = 0
+        while l[steps * own.len()..l.len()].starts_with(own) { steps += 1 }
+        let rest = l[steps * own.len()..l.len()]
+        lines[i] = "${if i > 0 && !l.is_empty() { ind } else { "" }}${std.text.repeat(unit, steps)}$rest"
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Where byte `i` of `text` is, once it is put in at `at`.
+fn place_in(text: str, i: u64, at: Pos) -> Pos {
+    let r = at.r
+    let from: u64 = 0
+    for j in 0..i { if text.byte(j) == 10 { r += 1; from = j + 1 } }
+    Pos { r, c: if r == at.r { at.c + i } else { i - from } }
+}
+
+// --- Filling it in ---
+
+/// Where `p` is after the text that ended at `old` ends at `new`.
+fn pushed(p: Pos, old: Pos, new: Pos) -> Pos {
+    if before(p, old) { p } else if p.r == old.r { Pos { r: new.r, c: p.c + new.c - old.c } } else { Pos { r: p.r + new.r - old.r, c: p.c } }
+}
+
+/// Whether gap `k` lies inside of gap `j`.
+fn Snip.holds(s: Snip, j: u64, k: u64) -> bool {
+    let up = s.gaps[k].up
+    while up != FAR { if up == j { return true }; up = s.gaps[up].up }
+    false
+}
+
+/// Gap `k` got another text and now ends at `new`.
+fn Snip.resized(mut s: Snip, k: u64, new: Pos) {
+    let old = s.gaps[k].z
+    s.gaps[k].z = new
+    for j in 0..s.gaps.len() {
+        if j == k { continue }
+        // The ones inside went with the old text.
+        if s.holds(k, j) { s.gaps[j].n = FAR; s.gaps[j].a = new; s.gaps[j].z = new; continue }
+        let z = pushed(s.gaps[j].z, old, new)
+        if s.holds(j, k) { s.gaps[j].z = z }
+        else if j > k { let a = pushed(s.gaps[j].a, old, new); s.gaps[j].a = a; s.gaps[j].z = z }
+    }
+}
+
+fn Buffer.between(b: Buffer, a: Pos, z: Pos) -> str { b.text_of(Span { a, z }) }
+
+/// Gives the other gaps with the number of gap `k` the same text.
+fn Editor.fill_alike(mut e: Editor, mut s: Snip, k: u64) {
+    let i = s.at
+    let text = e.bufs[i].between(s.gaps[k].a, s.gaps[k].z)
+    for j in 0..s.gaps.len() {
+        if j == k || s.gaps[j].n != s.gaps[k].n || s.holds(j, k) || s.holds(k, j) { continue }
+        let g = s.gaps[j]
+        if e.bufs[i].between(g.a, g.z) == text { continue }
+        e.bufs[i].replace(g.a, g.z, text)
+        let new = place_in(text, text.len(), g.a)
+        if j < k { let cur = pushed(e.bufs[i].cur, g.z, new); e.bufs[i].cur = cur }
+        s.resized(j, new)
+    }
+}
+
+/// Puts the snippet `text` in place of everything from `a` to `z`, and goes to its first gap.
+fn Editor.grow(mut e: Editor, text: str, a: Pos, z: Pos) {
+    let i = e.at
+    let l: view str = e.bufs[i].lines[a.r]
+    let ind = l[0..std.num.min(indent_of(l), a.c)].clone()
+    let body = read_body(fit_lines(text, ind, e.bufs[i].unit), e.bufs[i].path)
+    e.bufs[i].replace(a, z, body.text)
+    let end = place_in(body.text, body.text.len(), a)
+    e.go(end)
+    e.names = .None
+    let s = Snip { at: i, gaps: [] }
+    for (n, from, to, up) in body.gaps { s.gaps.push(Gap { n, a: place_in(body.text, from, a), z: place_in(body.text, to, a), up }) }
+    if !s.gaps.any({ g => g.n == 0 }) { s.gaps.push(Gap { n: 0, a: end, z: end }) }
+    for k in 0..s.gaps.len() {
+        // Only the first one with a text gives it to the others.
+        let n = s.gaps[k].n
+        if n == FAR || s.gaps[k].a == s.gaps[k].z { continue }
+        let first = true
+        for j in 0..k { if s.gaps[j].n == n && s.gaps[j].a != s.gaps[j].z { first = false } }
+        if first { e.fill_alike(mut s, k) }
+    }
+    e.next_gap(move s, 0, false)
+    e.set_want()
+}
+
+/// Goes to the gap with the number after `n`, or before it. The one with 0 is the end.
+fn Editor.next_gap(mut e: Editor, move s: Snip, n: u64, back: bool) {
+    let to = if back { 0 } else { FAR }
+    for g in s.gaps {
+        if g.n == 0 || g.n == FAR { continue }
+        if back { if g.n < n && g.n > to { to = g.n } } else if g.n > n && g.n < to { to = g.n }
+    }
+    if back && to == 0 { to = n }
+    if to == FAR { to = 0 }
+    let k = s.gaps.find_index({ g => g.n == to }) ?? 0
+    e.go(s.gaps[k].z)
+    e.set_want()
+    if to == 0 { e.snip = .None; return }
+    s.on = k
+    s.fresh = s.gaps[k].a != s.gaps[k].z
+    e.look_around(move s)
+}
+
+/// Notes what stands around the gap the cursor is in.
+fn Editor.look_around(mut e: Editor, move s: Snip) {
+    let b: view Buffer = e.bufs[s.at]
+    let g = s.gaps[s.on]
+    s.left = b.lines[g.a.r][0..g.a.c].clone()
+    s.right = b.lines[g.z.r].len() - g.z.c
+    s.below = b.lines.len() - g.z.r
+    s.text = b.between(g.a, g.z)
+    e.snip = .Some(move s)
+}
+
+/// Finds the gap again after a key, and brings the others up to date. A cursor outside of it, or a
+/// change around it, ends the snippet.
+fn Editor.follow_snip(mut e: Editor) {
+    let .Some(s) = e.snip.take() else { return }
+    let i = e.at
+    if i != s.at { return }
+    let typing = e.mode == Mode.Insert
+    // Keys that may turn out to leave insert mode are not text yet.
+    if typing && e.leaving > 0 { e.snip = .Some(move s); return }
+    let a = s.gaps[s.on].a
+    let n = e.bufs[i].lines.len()
+    if n < s.below + a.r || a.r >= n || !e.bufs[i].lines[a.r].starts_with(s.left) { return }
+    let r = n - s.below
+    if e.bufs[i].lines[r].len() < s.right { return }
+    let z = Pos { r, c: e.bufs[i].lines[r].len() - s.right }
+    let cur = e.bufs[i].cur
+    if before(z, a) || !e.bufs[i].lines[r].is_char_boundary(z.c) || (typing && (before(cur, a) || before(z, cur))) { return }
+    let k = s.on
+    if e.bufs[i].between(a, z) != s.text {
+        s.resized(k, z)
+        e.fill_alike(mut s, k)
+    }
+    if typing { e.look_around(move s) }
+}
+
+/// `n` lines were added above row `r`, by a name that brought its import along.
+fn Editor.lower_snip(mut e: Editor, n: u64) {
+    let .Some(s) = e.snip.take() else { return }
+    for k in 0..s.gaps.len() { s.gaps[k].a.r += n; s.gaps[k].z.r += n }
+    e.snip = .Some(move s)
+}
+
+/// What a key means for snippets. True if that is all it does.
+fn Editor.snip_key(mut e: Editor, k: str) -> bool {
+    if k.starts_with(WHOLE) && k.len() > 1 { let cur = e.bufs[e.at].cur; e.grow(k[1..k.len()], cur, cur); return true }
+    if k == "Tab" || k == "S-Tab" {
+        e.follow_snip()
+        if e.snip.take() is .Some(s) { let n = s.gaps[s.on].n; e.next_gap(move s, n, k == "S-Tab"); return true }
+        if k == "S-Tab" || e.rows is .Some(_) { return false }
+        let .Some(i) = e.snippet_before() else { return false }
+        let cur = e.bufs[e.at].cur
+        let text = e.snippets[i].text.clone()
+        let word = e.snippets[i].word.len()
+        e.grow(text, Pos { r: cur.r, c: cur.c - word }, cur)
+        return true
+    }
+    let .Some(s) = e.snip.take() else { return false }
+    let first = s.fresh
+    let g = s.gaps[s.on]
+    s.fresh = false
+    let here = e.at == s.at && first
+    e.snip = .Some(move s)
+    let cuts = k == "BS" || k == "Del" || k == "C-w" || k == "C-u"
+    if !here || !(cuts || k == "Enter" || is_text(k)) { return false }
+    let i = e.at
+    e.bufs[i].replace(g.a, g.z, "")
+    e.go(g.a)
+    e.set_want()
+    if g.a.r != g.z.r { e.leaving = 0 }
+    cuts
+}
+
+/// The text that the next key replaces, to be shown as selected.
+pub fn Editor.snip_span(e: Editor) -> Option<Span> {
+    let .Some(s) = e.snip else { return .None }
+    if e.mode != Mode.Insert || !s.fresh || s.at != e.at { return .None }
+    .Some(Span { a: s.gaps[s.on].a, z: s.gaps[s.on].z })
+}
