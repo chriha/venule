@@ -236,7 +236,7 @@ pub fn Editor.wants_panel(e: Editor) -> bool { e.set.hints && !e.panel && e.over
 pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     let most = h - std.num.min(h, 10)
     if e.parting != Parting.No { return std.num.min(e.parting_rows(w).len() + 2, most) }
-    if e.over is .Some(o) { return if o.kind.is_line() { 0 } else { std.num.min(17, most) } }
+    if e.over is .Some(o) { if !o.kind.is_line() { return std.num.min(17, most) }; return if e.info_shows() { std.num.min(e.info_rows(), most) } else { 0 } }
     if e.panel && e.set.hints {
         let info = e.hint_info()
         if info.panel { let (_, _, rows) = hint_columns(info.items, w - 2); return std.num.min(rows + 2, most) }
@@ -247,7 +247,7 @@ pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     if e.asking is .Some(q) { return std.num.min(question_rows(q, w).len() + 2, most) }
     if e.has_details() { return std.num.min(std.num.min(e.detail_rows(w).len() + 2, 17), most) }
     // As high as the output, up to a bit more than half the screen.
-    if e.shell.on { std.num.min(std.num.min(std.num.max(e.shell.count(), 1) + 1, std.num.max(17, h * 55 / 100)), most) } else { 0 }
+    if e.shell.on { std.num.min(std.num.min(std.num.max(e.shell.count(), 1) + 1, std.num.max(17, h * 55 / 100)), most) } else if e.info_shows() { std.num.min(e.info_rows(), most) } else { 0 }
 }
 
 /// The open problem and the documentation under it, in lines for a screen `w` wide.
@@ -741,7 +741,8 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let git_note = ""
     if git { let (name, note) = e.git_title(); titled = name; git_note = note }
     if reviewing { if e.review is .Some(r) { titled = r.title.clone(); hue = t.of(Ink.Peach) } }
-    let plain = e.over is .None && !git && !reviewing && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
+    let info_on = e.info_shows()
+    let plain = e.over is .None && !info_on && !git && !reviewing && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let rows: Vec<(str, Ink)> = if !plain { [] } else if e.parting != Parting.No { e.parting_rows(w) } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
     if plain {
         if e.parting != Parting.No { titled = e.parting_title() }
@@ -749,12 +750,15 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         else if e.detail is .Some(p) { titled = p.level.name(); hue = t.of(p.level.ink()) }
         else { titled = "Documentation" }
     }
+    let mode_hue = hue
+    if info_on { titled = "Debug and system info"; hue = t.of(Ink.Teal) }
     if ph > 0 {
         fill(mut g, 0, y, w, ph, t.mantle)
         let edge = Line { y, end: w, bg: t.mantle }
         let _ = put(mut g, edge, 0, std.text.repeat("▔", w), hue)
         let _ = put(mut g, edge, 2, " $titled ", hue, Face.Bold)
         if git && !git_note.is_empty() { let _ = put(mut g, edge, w - std.num.min(w, git_note.str_width() + 4), " $git_note ", hue, Face.Bold) }
+        if info_on { let note = " ${e.keys_for("system_info")} closes it "; let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 2), note, t.of(Ink.Sub)) }
         if reviewing { if e.review is .Some(r) {
             let note = " +${r.add} −${r.del} "
             let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 2), note, hue, Face.Bold)
@@ -793,6 +797,8 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
                 let x = cap(mut g, l, 1 + j / rows * cw, key, t) + 1
                 let _ = put(mut g, l, x, label, t.of(Ink.Sub))
             }
+        } else if info_on {
+            if ph > 1 { draw_info(mut g, e, Box.at(0, y + 1, w, ph - 1), hue, t) }
         } else if reviewing {
             e.shell_h = ph
             if ph > 1 { if e.review is .Some(r) { draw_review(mut g, e, r, Box.at(0, y + 1, w, ph - 1), t) } }
@@ -810,7 +816,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
             }
             if e.about_top + ph - 1 < rows.len() { let _ = put(mut g, Line { y: y + ph - 1, end: w, bg: t.mantle }, w - 2, "↓", t.of(Ink.Dim)) }
         } else if ph > 1 { draw_tree(mut g, e, Box.at(0, y + 1, w, ph - 1), hue, t) }
-        if e.set.hints || e.over is .Some(_) { draw_hints(mut g, e, info, h - 2, hue, t) } else { fill(mut g, 0, h - 2, w, 1, t.mantle) }
+        if e.set.hints || e.over is .Some(_) { draw_hints(mut g, e, info, h - 2, if info_on { mode_hue } else { hue }, t) } else { fill(mut g, 0, h - 2, w, 1, t.mantle) }
     }
     draw_status(mut g, e, h - 1, t)
 }
