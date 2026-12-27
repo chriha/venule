@@ -1,0 +1,101 @@
+namespace venule
+
+fn pair(a: str, b: str) -> (Buffer, Buffer) { (Buffer.from_text("x.md", a), Buffer.from_text("x.md", b)) }
+
+/// Takes the lines named in `olds` and `news`, counted from 0.
+fn some(a: str, b: str, olds: Vec<u64>, news: Vec<u64>) -> str {
+    let (x, y) = pair(a, b)
+    let p = Picks.none(x, y)
+    for i in olds { p.old[i] = true }
+    for i in news { p.new[i] = true }
+    compose(x, y, hunks_of(x, y), p)
+}
+
+test "changes and their lines" {
+    let (a, b) = pair("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n")
+    let h = hunks_of(a, b)
+    assert h == [Hunk { a: 1, an: 1, b: 1, bn: 1 }, Hunk { a: 4, an: 0, b: 4, bn: 1 }]
+    let (add, change, del) = tally(h)
+    assert add == 1 && change == 1 && del == 0
+    assert moved(h, 0) == Option.Some(0)
+    assert moved(h, 1) == Option.None
+    assert moved([Hunk { a: 1, an: 2, b: 1, bn: 0 }], 3) == Option.Some(1)
+}
+
+test "far into a long file" {
+    let t = ""
+    for i in 0..500 { t.push("$i\n") }
+    let (a, b) = pair(t, t.replace("\n250\n", "\n250\nnew\n").replace("\n400\n", "\n"))
+    assert hunks_of(a, b) == [Hunk { a: 251, an: 0, b: 251, bn: 1 }, Hunk { a: 400, an: 1, b: 401, bn: 0 }]
+}
+
+test "an empty file has no lines" {
+    let (a, b) = pair("", "x\n")
+    assert hunks_of(a, b) == [Hunk { a: 0, an: 0, b: 0, bn: 1 }]
+    assert hunks_of(b, a) == [Hunk { a: 0, an: 1, b: 0, bn: 0 }]
+    assert some("", "x\ny\n", [], [1]) == "y\n"
+    assert some("x\n", "", [0], []) == ""
+}
+
+test "part of a change" {
+    assert some("a\nb\n", "A\nB\n", [0], [0]) == "A\nb\n"
+    assert some("a\nb\n", "A\nB\n", [1], [1]) == "a\nB\n"
+    assert some("a\nb\n", "A\nB\n", [], [0]) == "a\nA\nb\n"
+    assert some("a\nb\nc\n", "c\n", [1], []) == "a\nc\n"
+    assert some("a\n", "a\nb\nc\n", [], [1]) == "a\nb\n"
+}
+
+test "line endings stay" {
+    assert some("a\r\nb\r\n", "a\r\nB\r\n", [1], [1]) == "a\r\nB\r\n"
+    assert some("a\nb", "a\nB\n", [1], [1]) == "a\nB\n"
+    assert some("a\nb", "A\nb", [0], [0]) == "A\nb"
+    let mixed = "a\r\nb\n"
+    assert !is_even(Buffer.from_text("", mixed), mixed)
+}
+
+test "any part, and the rest of it" (seed: u64) {
+    // Random texts of few different lines, so that changes touch each other.
+    let x = seed * 2654435 + 17
+    for _ in 0..40 {
+        let sides: Vec<str> = []
+        for _ in 0..2 {
+            let t = ""
+            x = (x * 1103 + 12345) % 1000003
+            for _ in 0..x % 9 { x = (x * 1103 + 12345) % 1000003; t = "$t${x / 7 % 4}\n" }
+            sides.push(t)
+        }
+        let (a, b) = pair(sides[0], sides[1])
+        let h = hunks_of(a, b)
+        let p = Picks.none(a, b)
+        assert compose(a, b, h, p) == sides[0]
+        let all = p.others(h)
+        assert all.all_of(h)
+        assert compose(a, b, h, all) == sides[1]
+        // Taking a part and then what is left of it ends at the new text.
+        for i in 0..h.len() { if i % 2 == 0 { p.take(h[i]) } }
+        let half = Buffer.from_text("x.md", compose(a, b, h, p))
+        let rest = hunks_of(half, b)
+        assert compose(half, b, rest, Picks.none(half, b).others(rest)) == sides[1]
+    }
+}
+
+test "the changed middle of a line" {
+    let (a, b) = hot_parts("port: 8080 # x", "port: 9090 # x")
+    assert a == (6u64, 9u64) && b == (6u64, 9u64)
+    let (a, _) = hot_parts("abc", "xyz")
+    assert a == (0u64, 0u64)
+    let (a, b) = hot_parts("größe: 1", "grüße: 1")
+    assert a == (2u64, 4u64) && b == (2u64, 4u64)
+}
+
+test "rows" {
+    let (a, b) = pair("# T\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", "# T\n1\n2\n3\n4\nfive\n6\n7\n8\n9\n")
+    let h = hunks_of(a, b)
+    let r = rows_of(mut a, mut b, h)
+    assert r.len() == 9
+    assert r[0].side is .Head && r[0].text == "T"
+    assert r[4].side is .Old && r[4].text == "5" && r[5].side is .New && r[5].text == "five"
+    let p = rows_from_patch("diff --git a/x.md b/x.md\nindex 1..2 100644\n--- a/x.md\n+++ b/x.md\n@@ -3,2 +3,2 @@ # T\n 2\n-3\n+4\n\\ No newline at end of file\n")
+    assert p.len() == 5
+    assert p[0].text == "x.md" && p[1].text == "# T" && p[3].side is .Old && p[3].a == 3 && p[4].b == 3
+}

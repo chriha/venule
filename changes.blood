@@ -1,0 +1,242 @@
+/// What differs between two states of a file, and texts that take only part of the difference.
+/// Nothing here knows about git or the screen.
+namespace venule
+
+/// Lines `a..a + an` of the old text became lines `b..b + bn` of the new one.
+@derive(Copy, Eq, Show)
+pub struct Hunk { pub a: u64, pub an: u64, pub b: u64, pub bn: u64 }
+
+pub enum Side { Head, File, Both, Old, New }
+
+/// One row of a difference as the panels show it.
+pub struct Row {
+    pub side: Side,
+    /// The line in the old and in the new text.
+    pub a: u64 = 0,
+    pub b: u64 = 0,
+    pub text: str = "",
+    /// The part that changed, if the line was not replaced altogether.
+    pub hot: u64 = 0,
+    pub hot_end: u64 = 0,
+    pub lang: Lang = Lang.Text,
+    pub state: u32 = 0,
+}
+
+const CONTEXT: u64 = 3
+const MAX_ROWS: u64 = 20_000
+
+/// The lines of `b`, of which an empty file has none.
+pub fn Buffer.count(b: Buffer) -> u64 { if b.empty && b.lines.len() == 1 && b.lines[0].is_empty() { 0 } else { b.lines.len() } }
+
+priv fn joined(b: Buffer, from: u64, to: u64) -> std.bytes.Bytes {
+    let size: u64 = 0
+    for i in from..to { size += b.lines[i].len() + 1 }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for i in from..to { out.push_str(b.lines[i]); out.push_byte(10) }
+    out
+}
+
+/// The same lines around a change that the comparison gets to see, so that it can choose the
+/// better of two places for a repeated line.
+const AROUND: u64 = 100
+
+pub fn hunks_of(old: Buffer, new: Buffer) -> Vec<Hunk> {
+    // This runs with every key in a long file, so what is the same at both ends stays out of it.
+    let (n, m) = (old.count(), new.count())
+    let most = std.num.min(n, m)
+    let head: u64 = 0
+    while head < most && old.lines[head] == new.lines[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < most - head && old.lines[n - 1 - tail] == new.lines[m - 1 - tail] { tail += 1 }
+    if head == n && head == m { return [] }
+    head -= std.num.min(head, AROUND)
+    tail -= std.num.min(tail, AROUND)
+    let x = joined(old, head, n - tail)
+    let y = joined(new, head, m - tail)
+    let out: Vec<Hunk> = []
+    for d in diff.diff_lines(x.view_of(), y.view_of()) {
+        if d.op is .Equal { continue }
+        let (a, b) = (head + d.a_start, head + d.b_start)
+        let k = out.len()
+        if k > 0 && out[k - 1].a + out[k - 1].an == a && out[k - 1].b + out[k - 1].bn == b {
+            out[k - 1].an += d.a_len
+            out[k - 1].bn += d.b_len
+        } else { out.push(Hunk { a, an: d.a_len, b, bn: d.b_len }) }
+    }
+    out
+}
+
+/// Lines added, changed and deleted.
+pub fn tally(hunks: Vec<Hunk>) -> (u64, u64, u64) {
+    let (add, change, del) = (0u64, 0u64, 0u64)
+    for h in hunks {
+        let both = std.num.min(h.an, h.bn)
+        add += h.bn - both
+        change += both
+        del += h.an - both
+    }
+    (add, change, del)
+}
+
+/// Which lines of a difference are meant: the old ones that go and the new ones that come.
+pub struct Picks { pub old: Vec<bool>, pub new: Vec<bool> }
+
+pub fn Picks.none(old: Buffer, new: Buffer) -> Picks {
+    let p = Picks { old: [], new: [] }
+    for _ in 0..old.count() { p.old.push(false) }
+    for _ in 0..new.count() { p.new.push(false) }
+    p
+}
+
+pub fn Picks.take(mut p: Picks, h: Hunk) {
+    for i in h.a..h.a + h.an { p.old[i] = true }
+    for i in h.b..h.b + h.bn { p.new[i] = true }
+}
+
+/// Everything in `hunks` that is not picked.
+pub fn Picks.others(p: Picks, hunks: Vec<Hunk>) -> Picks {
+    let out = Picks { old: [], new: [] }
+    for _ in p.old { out.old.push(false) }
+    for _ in p.new { out.new.push(false) }
+    for h in hunks {
+        for i in h.a..h.a + h.an { out.old[i] = !p.old[i] }
+        for i in h.b..h.b + h.bn { out.new[i] = !p.new[i] }
+    }
+    out
+}
+
+pub fn Picks.all_of(p: Picks, hunks: Vec<Hunk>) -> bool {
+    for h in hunks {
+        for i in h.a..h.a + h.an { if !p.old[i] { return false } }
+        for i in h.b..h.b + h.bn { if !p.new[i] { return false } }
+    }
+    true
+}
+
+/// What the lines of one hunk are when only the picked part of it happens. A new line goes where
+/// the old line it stands for was.
+pub fn part_of(old: Buffer, new: Buffer, h: Hunk, p: Picks) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..std.num.max(h.an, h.bn) {
+        if i < h.an && !p.old[h.a + i] { out.push(old.lines[h.a + i].clone()) }
+        if i < h.bn && p.new[h.b + i] { out.push(new.lines[h.b + i].clone()) }
+    }
+    out
+}
+
+/// `old` with the picked part of the way to `new`. Line endings stay those of `old`.
+pub fn compose(old: Buffer, new: Buffer, hunks: Vec<Hunk>, p: Picks) -> str {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    let ends_new = old.count() == 0
+    for h in hunks {
+        while at < h.a { lines.push(old.lines[at].clone()); at += 1 }
+        let part = part_of(old, new, h, p)
+        if h.a + h.an == old.count() && h.bn > 0 && p.new[h.b + h.bn - 1] { ends_new = true }
+        lines.append_move(move part)
+        at = h.a + h.an
+    }
+    while at < old.count() { lines.push(old.lines[at].clone()); at += 1 }
+    if lines.is_empty() { return "" }
+    let b = Buffer { path: "", lines, crlf: if old.count() == 0 { new.crlf } else { old.crlf }, final_newline: if ends_new { new.final_newline } else { old.final_newline } }
+    b.to_text()
+}
+
+/// Whether writing the text back gives the same bytes, which mixed line endings would not.
+pub fn is_even(b: Buffer, text: str) -> bool { b.to_text() == text }
+
+/// Where line `r` of the old text is in the new one, unless it changed.
+pub fn moved(hunks: Vec<Hunk>, r: u64) -> Option<u64> {
+    let out = r
+    for h in hunks {
+        if r < h.a { break }
+        if r < h.a + h.an { return .None }
+        out = h.b + h.bn + (r - h.a - h.an)
+    }
+    .Some(out)
+}
+
+/// The bytes in the middle of `x` and of `y` that differ, or nothing if most of them do.
+pub fn hot_parts(x: str, y: str) -> ((u64, u64), (u64, u64)) {
+    let most = std.num.min(x.len(), y.len())
+    let a: u64 = 0
+    while a < most && x.byte(a) == y.byte(a) { a += 1 }
+    a = x.floor_char_boundary(a)
+    let z: u64 = 0
+    while z < most - a && x.byte(x.len() - 1 - z) == y.byte(y.len() - 1 - z) { z += 1 }
+    while z > 0 && !x.is_char_boundary(x.len() - z) { z -= 1 }
+    if a + z < most * 2 / 5 { return ((0, 0), (0, 0)) }
+    ((a, x.len() - z), (a, y.len() - z))
+}
+
+/// The changes with a few lines around each, and a row above that says where they are.
+pub fn rows_of(mut old: Buffer, mut new: Buffer, hunks: Vec<Hunk>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let lang = lang_of(new.path)
+    old.know_states(old.lines.len())
+    new.know_states(new.lines.len())
+    let next: u64 = 0
+    for i in 0..hunks.len() {
+        if out.len() > MAX_ROWS { break }
+        let h = hunks[i]
+        let from = std.num.max(next, h.b - std.num.min(h.b, CONTEXT))
+        if i == 0 || from > next {
+            // The names around the first changed line say more than its number.
+            new.cur = Pos { r: std.num.min(h.b, new.last()), c: 0 }
+            out.push(Row { side: .Head, a: h.a, b: h.b, text: std.text.join(new.crumbs(), " › ") })
+        }
+        for r in from..h.b { out.push(Row { side: .Both, a: r + h.a - h.b, b: r, text: new.lines[r].clone(), lang, state: new.state_at(r) }) }
+        let both = std.num.min(h.an, h.bn)
+        for k in 0..h.an {
+            let r = h.a + k
+            let ((hot, hot_end), _) = if k < both { hot_parts(old.lines[r], new.lines[h.b + k]) } else { ((0u64, 0u64), (0u64, 0u64)) }
+            out.push(Row { side: .Old, a: r, b: h.b, text: old.lines[r].clone(), hot, hot_end, lang, state: old.state_at(r) })
+        }
+        for k in 0..h.bn {
+            let r = h.b + k
+            let (_, (hot, hot_end)) = if k < both { hot_parts(old.lines[h.a + k], new.lines[r]) } else { ((0u64, 0u64), (0u64, 0u64)) }
+            out.push(Row { side: .New, a: h.a + h.an, b: r, text: new.lines[r].clone(), hot, hot_end, lang, state: new.state_at(r) })
+        }
+        let stop = std.num.min(h.b + h.bn + CONTEXT, new.count())
+        if i + 1 < hunks.len() { stop = std.num.min(stop, hunks[i + 1].b) }
+        for r in h.b + h.bn..stop { out.push(Row { side: .Both, a: r + h.a + h.an - h.b - h.bn, b: r, text: new.lines[r].clone(), lang, state: new.state_at(r) }) }
+        next = stop
+    }
+    out
+}
+
+/// Rows out of what `git diff` prints, for looking only.
+pub fn rows_from_patch(text: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let lang = Lang.Text
+    let (a, b) = (0u64, 0u64)
+    let head = true
+    for l in text.split("\n") {
+        if out.len() > MAX_ROWS { break }
+        if l.starts_with("diff --git ") {
+            // The name after `b/`; the exact one follows for anything but odd cases.
+            let i = l.rfind(" b/") ?? 0
+            out.push(Row { side: .File, text: l[std.num.min(i + 3, l.len())..l.len()].clone() })
+            lang = lang_of(out[out.len() - 1].text)
+            head = true
+        } else if l.starts_with("@@ ") {
+            let words = l.split(" ")
+            a = start_of(words[1])
+            b = start_of(words[2])
+            let i = l.find_from("@@", 2) ?? 0
+            out.push(Row { side: .Head, a, b, text: l[std.num.min(i + 2, l.len())..l.len()].trim() })
+            head = false
+        } else if head {
+            if l.starts_with("Binary files ") { out.push(Row { side: .Head, text: "not text" }) }
+        } else if l.starts_with("+") { out.push(Row { side: .New, a, b, text: l[1..l.len()].clone(), lang }); b += 1 }
+        else if l.starts_with("-") { out.push(Row { side: .Old, a, b, text: l[1..l.len()].clone(), lang }); a += 1 }
+        else if l.starts_with(" ") { out.push(Row { side: .Both, a, b, text: l[1..l.len()].clone(), lang }); a += 1; b += 1 }
+    }
+    out
+}
+
+/// The line, counted from 0, in the `-12,3` or `+12` of a hunk's head.
+priv fn start_of(s: str) -> u64 {
+    let n = std.text.parse_u64(s[1..s.len()].clone().split(",")[0]) ?? 0
+    n - std.num.min(n, 1)
+}

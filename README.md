@@ -52,6 +52,20 @@ Venule checks JSON, TOML and YAML itself while you edit. A line with an error ge
 
 The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
 
+## Git
+
+In a git repository Venule marks the lines you changed beside their numbers: green for new ones, yellow for changed ones, and a red line where some were deleted. Paler marks are staged already. The status line shows the counts, the branch, and how many commits are waiting to be pushed (`↑`) or pulled (`↓`).
+
+| Keys | What they do |
+| --- | --- |
+| `]h [h` | next, previous change |
+| `Space g d` | show the change under the cursor with its old lines |
+| `Space g s`, `Space g x` | stage or discard it, or only the selected lines |
+| `Space g g` | every changed file. `s` stages or takes back, `S` stages all, `l` picks single changes and lines, `x` discards, `u` undoes a discard |
+| `Space g c`, `Space g C` | write a commit message, or change the last commit. `Enter` in normal mode commits, `Esc` keeps the text for later |
+
+A discard in the open file is an edit like any other, so `u` brings the lines back. In the status panel the discarded text is stored in the repository first. Venule runs the `git` you have installed, in the background, so your hooks, filters and signing work as they do in the shell. History, blame, switching branches, pulling and pushing are not in yet; `:! git push` works.
+
 ## Shell commands
 
 `:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, unless they have unsaved changes. Programs that ask questions do not work here, because they get no input.
@@ -83,9 +97,12 @@ Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting
 | `pickers.blood` | file, text and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `shell.blood` | shell commands and the panel with their output |
+| `git.blood` | what is known about the repository, and what git gets asked |
+| `git_panel.blood` | keys and looks of the git panels, and the marks |
+| `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
 | `theme.blood`, `view.blood` | Catppuccin, and drawing the screen |
-| `main.blood` | the terminal, and starting shell commands |
+| `main.blood` | the terminal, and starting shell commands and git |
 
 Run the tests with `blood test`.
