@@ -19,7 +19,7 @@ pub fn main() -> u8 {
 fn start() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
     let e = Editor.new(Buffer.from_text("", ""))
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
-    let _ = e.load_settings()
+    if e.load_settings() { e.load_plugins() } else { let bad = e.msg.clone(); e.load_plugins(); e.say(bad, Tone.Bad) }
     let trouble = e.msg.clone()
     let line: u64 = 0
     let folder = ""

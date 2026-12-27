@@ -101,7 +101,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         },
         Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
-        Kind.Commands => { o.total = COMMANDS.len; o.items = e.find_commands(o.q) },
+        Kind.Commands => { o.total = COMMANDS.len + e.extra.len(); o.items = e.find_commands(o.q) },
     }
     o.sel = 0
     o.top = 0
@@ -222,26 +222,26 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     }
     let exact = FAR
     let titles: Vec<str> = []
-    for i in 0..COMMANDS.len {
+    for i in 0..COMMANDS.len + e.extra.len() {
         // One that makes no sense here is left out, unless its name is typed: then it explains.
-        let fits = e.has(COMMANDS[i])
-        titles.push(if fits { COMMANDS[i].title.clone() } else { "" })
+        let c = e.command(i)
+        let fits = e.has_command(i)
+        titles.push(if fits { c.title.clone() } else { "" })
         if q.is_empty() || (exact != FAR && !fits) { continue }
-        if COMMANDS[i].ex == q || (q == "x" && COMMANDS[i].ex == "wq") || (COMMANDS[i].cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
+        if c.ex == q || (q == "x" && c.ex == "wq") || (c.cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
     }
-    if exact != FAR { out.push(command_item(exact, [])) }
+    if exact != FAR { out.push(command_item(e.command(exact), [])) }
     let m = fuzzy.Matcher.new(.Smart)
     let ranked = rank(mut m, q, titles)
-    for i in ranked { if i != exact && !titles[i].is_empty() { out.push(command_item(i, matched(mut m, q, titles[i]))) } }
+    for i in ranked { if i != exact && !titles[i].is_empty() { out.push(command_item(e.command(i), matched(mut m, q, titles[i]))) } }
     // Names that start with the query, for `:th` and the like.
-    for i in 0..COMMANDS.len {
-        if i != exact && !q.is_empty() && !titles[i].is_empty() && COMMANDS[i].ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(i, [])) }
+    for i in 0..COMMANDS.len + e.extra.len() {
+        if i != exact && !q.is_empty() && !titles[i].is_empty() && e.command(i).ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(e.command(i), [])) }
     }
     out
 }
 
-priv fn command_item(i: u64, move pos: Vec<u64>) -> Item {
-    let c = COMMANDS[i]
+priv fn command_item(c: Command, move pos: Vec<u64>) -> Item {
     Item { title: c.title.clone(), note: if c.ex.is_empty() { "" } else { ":${c.ex}" }, keys: c.keys.clone(), pos, cmd: c.cmd.clone() }
 }
 
@@ -258,8 +258,8 @@ fn Editor.load_preview(mut e: Editor) needs { std.sys.Fs } {
 
 /// `path` as it would open, for a preview.
 fn Editor.peek(e: Editor, path: str) -> Buffer needs { std.sys.Fs } {
-    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return Buffer.from_text(path, e.bufs[i].to_text()) }
-    Buffer.from_text(path, read_small(path))
+    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return e.langs.buffer(path, e.bufs[i].to_text()) }
+    e.langs.buffer(path, read_small(path))
 }
 
 fn Editor.over_type(mut e: Editor, s: str) needs { std.sys.Fs } {

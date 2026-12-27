@@ -13,6 +13,7 @@ pub struct Step { pub edits: Vec<Edit>, pub before: Pos, pub ver: u64 }
 
 pub struct Buffer {
     pub path: str,
+    pub lang: Lang = Lang.Text,
     pub lines: Vec<str>,
     pub cur: Pos = Pos { r: 0, c: 0 },
     /// The display column that `j` and `k` try to keep.
@@ -58,7 +59,7 @@ pub fn Buffer.from_text(path: str, text: str) -> Buffer {
     }
     if lines.is_empty() { lines.push("") }
     let unit = guess_unit(lines)
-    Buffer { path: path.clone(), lines, crlf, unit, empty: text.is_empty(), final_newline: text.is_empty() || text.ends_with("\n") }
+    Buffer { path: path.clone(), lang: lang_of(path), lines, crlf, unit, empty: text.is_empty(), final_newline: text.is_empty() || text.ends_with("\n") }
 }
 
 /// A tab if the first indented line starts with one, else its spaces (2 to 8).

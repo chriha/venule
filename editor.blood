@@ -71,6 +71,11 @@ pub struct Editor {
     /// Rows its panel had when it was last drawn.
     pub shell_h: u64 = 17,
     pub root: str = "",
+    pub langs: Langs = Langs {},
+    pub plugins: Vec<Plugin> = [],
+    /// Commands and language servers from plugins.
+    pub extra: Vec<Extra> = [],
+    pub specs: Vec<ServerSpec> = [],
     pub files: Vec<str> = [],
     pub texts: Vec<str> = [],
     pub quit: bool = false,
@@ -157,7 +162,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     e.drop_keys()
     let .Some(todo) = move act else {
         if was_normal { e.rec_on = false }
-        if typed == " a" { e.say("No actions for ${e.block().lang.name()} yet", Tone.Plain); return }
+        if typed == " a" { e.say("No actions for ${e.langs.name(e.block().lang)} yet", Tone.Plain); return }
         if typed.starts_with(" g") && !e.git_here() { e.say("This file is not in a git repository", Tone.Plain); return }
         e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
         return
@@ -737,9 +742,13 @@ fn Editor.indent_after(e: Editor, r: u64) -> str {
     let ind = l[0..indent_of(l)].clone()
     let t = l.trim_end()
     let deeper = t.ends_with("{") || t.ends_with("[") || t.ends_with("(")
-        || (lang_of(b.path) is Lang.Yaml && (t.ends_with(":") || t.ends_with(": |") || t.ends_with(": >")))
+        || (b.lang is .Yaml && (t.ends_with(":") || t.ends_with(": |") || t.ends_with(": >")))
+        || (if e.langs.def(b.lang) is .Some(d) { d.indent_end.any({ x => t.ends_with(x) }) || d.indent_start.any({ x => starts_word(t[indent_of(t)..t.len()], x) }) } else { false })
     if deeper { "$ind${b.unit}" } else { ind }
 }
+
+/// `@if` starts `@if (x)` but not `@iffy`.
+fn starts_word(s: str, w: str) -> bool { s.starts_with(w) && class_at(s, w.len()) != 1 }
 
 /// Follows `set.leave` as it is typed. With its last key the characters go again, as if they had
 /// never been typed, and insert mode ends.

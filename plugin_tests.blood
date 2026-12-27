@@ -1,0 +1,162 @@
+namespace venule
+
+const PHPISH: str = r#"
+bare = "code"
+[[context]]
+name = "page"
+rules = [{ at = "<?", enter = "code", ink = "mauve" }]
+[[context]]
+name = "code"
+numbers = "peach"
+calls = "blue"
+types = "yellow"
+marks = "sub"
+rules = [
+  { at = "?>", leave = true, ink = "mauve" },
+  { at = "/*", enter = "comment", ink = "dim" },
+  { at = "//", line = true, stop = "?>", ink = "dim" },
+  { at = "<<<", text = "long", raw = "long", ink = "mauve" },
+  { at = "\"", enter = "text", ink = "green" },
+  { at = "$", word = true, ink = "red" },
+  { at = "@if", args = "args", ink = "teal" },
+]
+words = { mauve = "return function" }
+[[context]]
+name = "comment"
+ink = "dim"
+end = "*/"
+[[context]]
+name = "text"
+ink = "green"
+end = "\""
+escape = '\'
+rules = [{ at = "$", word = true, ink = "red" }]
+[[context]]
+name = "long"
+ink = "green"
+label = true
+[[context]]
+name = "args"
+ink = "sky"
+end = ")"
+rules = [{ at = "(", enter = "args", ink = "sky" }]
+"#
+
+const MANIFEST: str = r#"
+name = "demo"
+version = "1"
+api = 1
+programs = ["php"]
+[[language]]
+name = "code"
+files = ["*.code"]
+syntax = "s.toml"
+indent_start = ["@if"]
+[[language]]
+name = "page"
+files = ["*.page.code"]
+[[server]]
+name = "one"
+program = "one-ls"
+languages = { code = "php" }
+root = [".git"]
+settings = { a = { b = 1 } }
+[[server]]
+name = "two"
+program = "two-ls"
+languages = { code = "php" }
+[[command]]
+title = "Run the test here"
+menu = "at"
+hint = "run test"
+languages = ["code"]
+run = "test_here"
+[[command]]
+title = "Clashes"
+menu = "/"
+run = "clash"
+[[setting]]
+name = "runner"
+default = "auto"
+"#
+
+fn with_plugin(config: str) -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("/c/plugins/demo")
+    let _ = try std.sys.write_text("/c/plugins/demo/plugin.toml", MANIFEST)
+    let _ = try std.sys.write_text("/c/plugins/demo/s.toml", PHPISH)
+    let _ = try std.sys.write_text("/c/config.toml", config)
+    let _ = try std.sys.write_text("/x.code", "a\n")
+    let _ = try std.sys.write_text("/x.page.code", "a\n")
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.config = "/c/config.toml"
+    let _ = e.load_settings()
+    e.load_plugins()
+    e
+}
+
+fn shown(x: Syntax, text: str) -> str {
+    let out: Vec<str> = []
+    let state: u32 = 0
+    for l in text.split("\n") {
+        let segs: Vec<Seg> = []
+        state = x.colour(l, state, mut segs)
+        let from: u64 = 0
+        for s in segs { let part = l[from..s.to].trim(); if !part.is_empty() { out.push("$part:${ink_name(s.ink)}") }; from = s.to }
+        assert from == l.len()
+    }
+    std.text.join(out, " ")
+}
+
+test "colours from a syntax file" {
+    let .Ok(x) = read_syntax([PHPISH]) else { assert false; return }
+    assert shown(x, "hi <? return 1.5 ?> hi") == "hi:text <?:mauve return:mauve 1.5:peach ?>:mauve hi:text"
+    assert shown(x, "<? /* a\nb */ c() // d ?> e") == "<?:mauve /* a:dim b */:dim c:blue ():sub // d:dim ?>:mauve e:text"
+    assert shown(x, "<? \"a $$b \\\" c\"") == "<?:mauve \"a:green $$b:red \\\":pink c\":green"
+    assert shown(x, "<? <<<EOT\nreturn EOTX\n  EOT; $$a") == "<?:mauve <<<EOT:mauve return EOTX:green EOT:mauve ;:sub $$a:red"
+    assert shown(x, "<? @if (a(b) c) D @iffy") == "<?:mauve @if:teal (:dim a(b) c):sky D:yellow @:sub iffy:text"
+}
+
+test "a broken syntax file says what is wrong" {
+    assert read_syntax(["[[context]]\nname = \"a\"\nink = \"pinkish\""]) is .Err("there is no colour called pinkish")
+    assert read_syntax(["[[context]]\nname = \"a\"\nrules = [{ at = \"x\", enter = \"b\" }]"]) is .Err("there is no context called b")
+}
+
+test "a plugin adds languages, commands and servers" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("")
+        assert e.msg == "Plugin demo: Space / for “Clashes” is taken by “Search in all files”"
+        assert e.open("/x.code")
+        assert e.langs.name(e.bufs[e.at].lang) == "code"
+        assert e.menu_items("a").len() == 1 && e.menu_items("a")[0].label == "run test"
+        assert e.find_commands("test here")[0].keys == "Space a t"
+        assert e.specs.len() == 1 && e.specs[0].name == "one" && e.specs[0].settings == "{\"a\":{\"b\":1}}"
+        assert e.open("/x.page.code")
+        assert e.langs.name(e.bufs[e.at].lang) == "page" && e.menu_items("a").is_empty()
+    }
+}
+
+test "the settings file changes a plugin" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("[plugins.demo]\nserver = \"two\"\nrunner = \"x\"\nkeys = { test_here = \"ar\", clash = \"\" }\nservers = { two = { program = \"/opt/two\" } }\n")
+        assert e.msg == ""
+        assert e.open("/x.code") && e.menu_items("a")[0].key == "r"
+        assert e.specs[0].program == "/opt/two"
+        assert e.plugins[0].settings[0].1 is .Str("x")
+        assert with_plugin("[plugins.demo]\nserver = \"off\"\nkeys = { clash = \"\" }").specs.is_empty()
+        assert with_plugin("[plugins.demo]\nenabled = false").plugins.is_empty()
+    }
+}
+
+test "code blocks and indentation use a plugin's language" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("")
+        let segs: Vec<Seg> = []
+        let state = highlight(e.langs, "```code", Lang.Markdown, 0, mut segs)
+        segs.clear()
+        let _ = highlight(e.langs, "return 1", Lang.Markdown, state, mut segs)
+        assert segs[0].ink == Ink.Mauve
+        assert e.open("/x.code")
+        for k in typed("S@if (x)<Enter>y<Esc>") { e.key(k) }
+        assert e.bufs[e.at].lines[1] == "  y"
+    }
+}

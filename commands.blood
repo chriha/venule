@@ -9,6 +9,8 @@ pub enum Cmd {
     /// The next or the previous open file.
     Turn { next: bool },
     Settings, NoHighlight, Format,
+    /// A function in a plugin, which is a place in `Editor.plugins`.
+    Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output,
     GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
     /// Presses keys, for commands that already are keys.
@@ -93,6 +95,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             let old = e.bufs[i].path.clone()
             let stamp = e.bufs[i].stamp
             e.bufs[i].path = path.clone()
+            e.bufs[i].lang = e.langs.of(path)
+            e.bufs[i].states.clear()
             e.bufs[i].stamp = .None
             if !e.save(i, false) { e.bufs[i].path = move old; e.bufs[i].stamp = stamp }
         },
@@ -147,6 +151,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.shell.on = true },
         .NoHighlight => e.search.on = false,
         .Format => e.format(),
+        .Plugin { p, run } => e.run_plugin(p, run),
         .Keys { keys } => for c in keys.chars() { e.key(std.text.from_scalar(c.to_u64().to_u32())) },
         .Press { key } => e.key(key),
         .Line { n } => { let g = e.bufs[i].motion("G", n, false); if g is .Some(to) { e.go(Pos { r: to.r, c: to.c }) } },
@@ -177,7 +182,7 @@ pub fn Editor.open(mut e: Editor, path: str) -> bool needs { std.sys.Fs } {
             std.sys.IoError { kind, .. } => { e.say("Cannot open $path: $kind", Tone.Bad); return false },
         }
     }
-    let b = Buffer.from_text(path, text)
+    let b = e.langs.buffer(path, text)
     b.stamp = stamp
     // A nameless buffer nobody wrote in only fills the screen until there is a file.
     if e.bufs.len() == 1 && e.bufs[0].path.is_empty() && !e.bufs[0].dirty() { e.bufs[0] = move b; e.at = 0 }
@@ -243,7 +248,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
         if bad == 0 { e.say("Saved $path", Tone.Good) } else { e.say("Saved $path, $bad ${if bad == 1 { "error" } else { "errors" }}", Tone.Plain) }
         return true
     }
-    if e.load_settings() { e.say("Settings saved and in use", Tone.Good) }
+    if e.load_settings() { e.say("Settings saved and in use", Tone.Good); e.load_plugins() }
     true
 }
 
@@ -272,6 +277,15 @@ pub fn Editor.has(e: Editor, c: Command) -> bool {
     c.only == Lang.Text || c.only == e.block().lang
 }
 
+/// Command `i`, counting Venule's own first and then the ones from plugins.
+pub fn Editor.command(e: Editor, i: u64) -> Command { if i < COMMANDS.len { COMMANDS[i].clone() } else { e.extra[i - COMMANDS.len].cmd.clone() } }
+
+pub fn Editor.has_command(e: Editor, i: u64) -> bool {
+    if i < COMMANDS.len { return e.has(COMMANDS[i]) }
+    let x: view Extra = e.extra[i - COMMANDS.len]
+    x.langs.is_empty() || x.langs.contains(e.block().lang)
+}
+
 /// What can follow `typed` in the menu, groups first.
 pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
     let out: Vec<MenuItem> = []
@@ -279,11 +293,16 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
     if typed.is_empty() {
         for (key, name) in GROUPS {
             if e.menu_items(key).is_empty() { continue }
-            out.push(MenuItem { key: key.clone(), label: if key == "a" { "${kind.name()} actions" } else { name.clone() }, group: true })
+            out.push(MenuItem { key: key.clone(), label: if key == "a" { "${e.langs.name(kind)} actions" } else { name.clone() }, group: true })
         }
     }
     for c in COMMANDS {
         if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has(c) { continue }
+        out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
+    }
+    for i in 0..e.extra.len() {
+        let c: view Command = e.extra[i].cmd
+        if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has_command(COMMANDS.len + i) { continue }
         out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
     }
     out
@@ -291,6 +310,7 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
 
 pub fn Editor.menu_command(e: Editor, typed: str) -> Option<Cmd> {
     for c in COMMANDS { if c.menu == typed && !typed.is_empty() && e.has(c) { return .Some(c.cmd.clone()) } }
+    for i in 0..e.extra.len() { if e.extra[i].cmd.menu == typed && !typed.is_empty() && e.has_command(COMMANDS.len + i) { return .Some(e.extra[i].cmd.cmd.clone()) } }
     .None
 }
 
@@ -301,14 +321,14 @@ pub fn Editor.menu_command(e: Editor, typed: str) -> Option<Cmd> {
 pub struct Block { pub lang: Lang, pub a: u64, pub z: u64 }
 
 /// Makes sure `block` knows what the lines above the cursor opened.
-pub fn Editor.know_block(mut e: Editor) { let r = e.bufs[e.at].cur.r; e.bufs[e.at].know_states(r + 2) }
+pub fn Editor.know_block(mut e: Editor) { let r = e.bufs[e.at].cur.r; e.bufs[e.at].know_states(e.langs, r + 2) }
 
 /// The block the cursor is in.
 pub fn Editor.block(e: Editor) -> Block {
     let b: view Buffer = e.bufs[e.at]
     let n = b.lines.len()
     let r = b.cur.r
-    let lang = lang_of(b.path)
+    let lang = b.lang
     let whole = Block { lang, a: 0, z: n }
     if lang != Lang.Markdown { return whole }
     let a = r

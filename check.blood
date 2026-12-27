@@ -204,7 +204,7 @@ pub fn Buffer.check(mut b: Buffer, typing: bool, idle: bool) {
     if b.waits && !idle { b.problems.clear(); return }
     if b.big && !idle { b.problems.clear(); b.waits = true; return }
     b.waits = false
-    let lang = lang_of(b.path)
+    let lang = b.lang
     let size: u64 = 0
     if lang == Lang.Json || lang == Lang.Toml || lang == Lang.Yaml { for l in b.lines { size += l.len() + 1 } }
     b.big = size > QUICK && size <= MOST

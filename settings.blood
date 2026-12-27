@@ -13,6 +13,8 @@ pub struct Settings {
     pub hints: bool = true,
     /// Keys that leave insert mode when typed quickly, as Esc does. Empty for none.
     pub leave: str = "jj",
+    /// The tables under `[plugins.name]`.
+    pub plugins: Vec<Choice> = [],
 }
 
 const NEW_SETTINGS: str = "# Venule settings. They apply as soon as you save this file.
@@ -61,6 +63,7 @@ pub fn read_settings(text: str) -> (Settings, str) {
                 "center_cursor" => if x.value is .Bool(v) { s.center = v; "" } else { "true or false" },
                 "key_hints" => if x.value is .Bool(v) { s.hints = v; "" } else { "true or false" },
                 "leave_insert" => if word != "?" && (word.is_empty() || next_char(word, 0) < word.len()) && !word.contains(" ") { s.leave = word; "" } else { "at least two characters, or empty" },
+                "plugins" => if x.value is .Table(list) { for p in list { s.plugins.push(Choice { name: p.key.clone(), body: p.value.clone() }) }; "" } else { "tables like [plugins.name]" },
                 _ => "?",
             }
             if bad.is_empty() || !wrong.is_empty() { continue }

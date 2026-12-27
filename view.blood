@@ -104,7 +104,7 @@ fn Editor.menu_hints(e: Editor, typed: str) -> Hints {
     let up = e.menu_items("")
     for m in up { if m.group && m.key == typed { head = "${m.label[0..1].upper()}${m.label[1..m.label.len()]}" } }
     if typed == "g" && !e.git_here() { head = "This file is not in a git repository" }
-    if typed == "a" { head = "Actions for ${e.block().lang.name()}" }
+    if typed == "a" { head = "Actions for ${e.langs.name(e.block().lang)}" }
     Hints { title: if typed.is_empty() { "Space" } else { "Space $typed" }, head, items, groups, panel: true }
 }
 
@@ -238,9 +238,9 @@ struct Look {
     curly: bool = true,
 }
 
-fn draw_text(mut g: terminal.Grid, b: Buffer, area: Box, k: Look, t: Theme) {
+fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: Theme) {
     let gw = gutter(b, k.numbers)
-    let lang = lang_of(b.path)
+    let lang = b.lang
     let segs: Vec<Seg> = []
     let tw = area.w - std.num.min(area.w, gw)
     for i in 0..area.h {
@@ -260,7 +260,7 @@ fn draw_text(mut g: terminal.Grid, b: Buffer, area: Box, k: Look, t: Theme) {
         for p in b.problems { if p.a.r == r { wrong.push((p.a.c, p.z.c, p.level)) } }
         for want in [Level.Warn, Level.Bad] { if wrong.any({ p => p.2 == want }) { let _ = put(mut g, Line { y, end: area.x + 1, bg: ground }, area.x, want.mark(), t.of(want.ink())) } }
         segs.clear()
-        let _ = highlight(s, lang, b.state_at(r), mut segs)
+        let _ = highlight(x0, s, lang, b.state_at(r), mut segs)
         // The marked part of this line; one cell past the end stands for the line break.
         let (ma, mz) = match k.marked {
             .Some(m) => if r < m.a.r || r > m.z.r { (FAR, FAR) } else { (if m.line || r > m.a.r { 0u64 } else { m.a.c }, if m.line || r < m.z.r { s.len() + 1 } else { m.z.c }) },
@@ -455,8 +455,8 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
     let (name, ink) = e.mode_name()
     fill(mut g, 0, y, g.cols, 1, t.crust)
     let x = put(mut g, Line { y, end: g.cols, bg: t.of(ink) }, 0, " $name ", t.crust, Face.Bold) + 1
-    let lang = lang_of(b.path)
-    let right: Vec<(str, Ink)> = [("${b.cur.r + 1}:${display_col(b.line(), b.cur.c) + 1}", Ink.Text), (lang.name(), lang.ink())]
+    let lang = b.lang
+    let right: Vec<(str, Ink)> = [("${b.cur.r + 1}:${display_col(b.line(), b.cur.c) + 1}", Ink.Text), (e.langs.name(lang), e.langs.ink(lang))]
     let (bad, warn) = b.problem_count()
     if warn > 0 { let _ = try right.insert(0, ("▲ $warn", Ink.Yellow)) }
     if bad > 0 { let _ = try right.insert(0, ("● $bad", Ink.Red)) }
@@ -537,7 +537,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     e.view_h = y
     let i = e.at
     e.bufs[i].follow(w, y, e.mode == Mode.Insert, e.set)
-    e.bufs[i].know_states(std.num.max(e.bufs[i].top + y, e.bufs[i].cur.r + 1))
+    e.bufs[i].know_states(e.langs, std.num.max(e.bufs[i].top + y, e.bufs[i].cur.r + 1))
     if e.search.on && !e.search.q.is_empty() { e.count_hits() }
     e.check(false)
     e.git_marks()
@@ -551,7 +551,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
-    if fresh { draw_start(mut g, y, t) } else { draw_text(mut g, b, Box.at(0, 0, w, y), k, t); draw_marks(mut g, e, y, t) }
+    if fresh { draw_start(mut g, y, t) } else { draw_text(mut g, e.langs, b, Box.at(0, 0, w, y), k, t); draw_marks(mut g, e, y, t) }
     let cx = gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
     terminal.set_cursor(mut g, std.num.min(cx, w - 1), b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && !e.git_on() && !fresh)
 
@@ -585,8 +585,8 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         if ph > 1 { draw_list(mut g, e, o, Box.at(0, y + 1, lw, ph - 1), hue, t) }
         if lw < w && ph > 1 && o.sel < o.items.len() {
             let line = o.items[o.sel].line
-            if o.preview is .Some(_) { o.preview = o.preview.take().map({ move p => p.ready(line ?? 0, ph) }) }
-            if o.preview is .Some(p) { draw_preview(mut g, p, Box.at(lw, y + 1, w - lw, ph - 1), line, if o.kind == Kind.Grep { o.q } else { "" }, e.set.numbers, t) }
+            if o.preview is .Some(_) { o.preview = o.preview.take().map({ move p => p.ready(e.langs, line ?? 0, ph) }) }
+            if o.preview is .Some(p) { draw_preview(mut g, e.langs, p, Box.at(lw, y + 1, w - lw, ph - 1), line, if o.kind == Kind.Grep { o.q } else { "" }, e.set.numbers, t) }
         }
         draw_prompt(mut g, o, h - 2, hue, t)
         e.over = .Some(move o)
@@ -617,15 +617,15 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
 }
 
 /// Makes sure the colours around `row` are right before a preview shows it.
-fn Buffer.ready(move b: Buffer, row: u64, h: u64) -> Buffer { b.know_states(row + h); b }
+fn Buffer.ready(move b: Buffer, x: Langs, row: u64, h: u64) -> Buffer { b.know_states(x, row + h); b }
 
-fn draw_preview(mut g: terminal.Grid, b: Buffer, area: Box, line: Option<u64>, find: str, numbers: Numbers, t: Theme) {
+fn draw_preview(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, line: Option<u64>, find: str, numbers: Numbers, t: Theme) {
     fill(mut g, area.x, area.y, area.w, area.h, t.base)
     let row = line ?? 0
     let most = b.lines.len() - std.num.min(b.lines.len(), area.h)
     let top = std.num.min(row - std.num.min(row, area.h / 2), most)
     let c = if row < b.lines.len() { find_in(b.lines[row], find, 0) } else { FAR }
-    draw_text(mut g, b, area, Look { top, numbers: if numbers == Numbers.Relative { Numbers.Absolute } else { numbers }, row: if line is .Some(_) { row } else { FAR }, find: find.clone(), here: Pos { r: row, c } }, t)
+    draw_text(mut g, x0, b, area, Look { top, numbers: if numbers == Numbers.Relative { Numbers.Absolute } else { numbers }, row: if line is .Some(_) { row } else { FAR }, find: find.clone(), here: Pos { r: row, c } }, t)
 }
 
 fn draw_shell(mut g: terminal.Grid, mut s: Shell, area: Box, t: Theme) {
@@ -662,7 +662,7 @@ fn draw_tree(mut g: terminal.Grid, e: Editor, area: Box, hue: u32, t: Theme) {
     draw_kids(mut g, e.tree.here, e.tree.at, Box.at(x, area.y, cw, area.h), true, hue, t)
     x += cw
     let side = Box.at(x, area.y, area.w - x, area.h)
-    if e.tree.preview is .Some(p) { draw_preview(mut g, p, side, .None, "", e.set.numbers, t) }
+    if e.tree.preview is .Some(p) { draw_preview(mut g, e.langs, p, side, .None, "", e.set.numbers, t) }
     else { draw_kids(mut g, e.tree.inside, "", Box.at(x, area.y, cw, area.h), false, hue, t) }
 }
 

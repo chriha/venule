@@ -1,0 +1,202 @@
+/// Plugins: a folder each in `plugins`, beside the settings file. `plugin.toml` says what one
+/// adds, and reading it is all that happens at the start.
+namespace venule
+
+/// The version of what plugins can use.
+pub const API: i64 = 1
+
+/// How the connection to a language server is described. `langs` holds Venule's name of a language
+/// and the one the server knows it by; `options` and `settings` are JSON.
+pub struct ServerSpec {
+    pub name: str, pub program: str, pub args: Vec<str>, pub langs: Vec<(str, str)>, pub root: Vec<str>,
+    pub options: str, pub settings: str, pub install: str,
+}
+
+/// A program that takes text and prints it formatted.
+pub struct Formatter { pub program: str, pub args: Vec<str>, pub langs: Vec<Lang>, pub config: Vec<str> }
+
+/// A command from a plugin. It exists where the cursor is in one of `langs`, or everywhere.
+pub struct Extra { pub cmd: Command, pub langs: Vec<Lang> }
+
+/// A function to call when something happens to a file.
+pub struct Hook { pub event: str, pub langs: Vec<Lang>, pub run: str }
+
+pub struct Plugin {
+    pub name: str, pub dir: str,
+    pub version: str = "",
+    pub about: str = "",
+    pub programs: Vec<str> = [],
+    pub hooks: Vec<Hook> = [],
+    pub formatters: Vec<Formatter> = [],
+    /// Its own settings with their values.
+    pub settings: Vec<(str, toml.Value)> = [],
+}
+
+/// What `[plugins.name]` in the settings file says about one plugin.
+pub struct Choice { pub name: str, pub body: toml.Value }
+
+fn texts(v: toml.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in v.get_array(key) ?? [] { if x is .Str(s) { out.push(s.clone()) } }
+    out
+}
+
+/// A path inside the plugin's folder, or nothing if it leads out of it.
+fn inside(dir: str, path: str) -> Option<str> {
+    if path.is_empty() || path.starts_with("/") || path.split("/").contains("..") { return .None }
+    .Some("$dir/$path")
+}
+
+/// Where plugins are, next to the settings file. Empty without one.
+pub fn plugins_dir(config: str) -> str { if config.is_empty() { "" } else { "${dir_of(config)}/plugins" } }
+
+/// Reads the manifest of every plugin again. What is wrong with one is reported and does not keep
+/// the others from working.
+pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
+    e.langs = Langs {}
+    e.plugins = []
+    e.extra = []
+    e.specs = []
+    let dir = plugins_dir(e.config)
+    let names: Vec<str> = []
+    if !dir.is_empty() { for x in std.sys.Fs.list(dir) ?? [] { if (std.sys.Fs.exists("$dir/${x.name}/plugin.toml") ?? false) { names.push(x.name.clone()) } } }
+    names.sort()
+    let wrong = ""
+    for n in names {
+        let text = std.sys.Fs.read_text("$dir/$n/plugin.toml") ?? ""
+        let trouble = e.add_plugin("$dir/$n", text)
+        if !trouble.is_empty() && wrong.is_empty() { wrong = "Plugin $n: $trouble" }
+    }
+    for i in 0..e.bufs.len() {
+        let lang = e.langs.of(e.bufs[i].path)
+        if lang != e.bufs[i].lang { e.bufs[i].lang = lang }
+        e.bufs[i].states.clear()
+    }
+    if !wrong.is_empty() { e.say(wrong, Tone.Bad) }
+}
+
+/// Takes in one manifest. Answers what is wrong with it, or nothing.
+fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.Fs } {
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return "plugin.toml line $line: $msg" }
+    let name = doc.get_str("name") ?? ""
+    if name.is_empty() { return "plugin.toml has no name" }
+    if e.plugins.any({ p => p.name == name }) { return "there is another plugin called $name" }
+    let api = doc.get_int("api") ?? 0
+    if api != API { return if api > API { "it needs a newer Venule" } else { "plugin.toml has to say api = $API" } }
+    let choice = toml.Value.Table { entries: [] }
+    for c in e.set.plugins { if c.name == name { choice = c.body.clone() } }
+    if (choice.get_bool("enabled") ?? true) == false { return "" }
+    let wrong = ""
+
+    for v in doc.get_array("language") ?? [] {
+        let own = v.get_str("name") ?? ""
+        if own.is_empty() { wrong = "a language needs a name"; continue }
+        let d = LangDef { name: own, comment: v.get_str("comment") ?? "", indent_end: texts(v, "indent_end"), indent_start: texts(v, "indent_start") }
+        for f in texts(v, "files") { d.files.push(if f.starts_with("*") { f[1..f.len()].clone() } else { f.clone() }) }
+        d.ink = ink_named(v.get_str("ink") ?? "") ?? Ink.Blue
+        let file = v.get_str("syntax") ?? ""
+        if !file.is_empty() {
+            match load_syntax(dir, file) { .Ok(s) => d.syntax = move s, .Err(m) => wrong = "$file: $m" }
+        }
+        e.langs.list.push(move d)
+    }
+
+    let p = Plugin { name, dir: dir.clone(), version: doc.get_str("version") ?? "", about: doc.get_str("about") ?? "", programs: texts(doc, "programs") }
+    for v in doc.get_array("setting") ?? [] {
+        let key = v.get_str("name") ?? ""
+        p.settings.push((key.clone(), choice.get(key) ?? (v.get("default") ?? toml.Value.Str { v: "" })))
+    }
+    for v in doc.get_array("on") ?? [] {
+        let event = v.get_str("event") ?? ""
+        if event != "open" && event != "save" && event != "create" { wrong = "there is no event called $event"; continue }
+        p.hooks.push(Hook { event, langs: e.langs_in(v), run: v.get_str("run") ?? "" })
+    }
+    for v in doc.get_array("formatter") ?? [] {
+        p.formatters.push(Formatter { program: v.get_str("program") ?? "", args: texts(v, "args"), langs: e.langs_in(v), config: texts(v, "config") })
+    }
+
+    let keys = choice.get_table("keys") ?? toml.Value.Table { entries: [] }
+    let at = e.plugins.len()
+    for v in doc.get_array("command") ?? [] {
+        let run = v.get_str("run") ?? ""
+        let title = v.get_str("title") ?? ""
+        if run.is_empty() || title.is_empty() { wrong = "a command needs a title and `run`"; continue }
+        let menu = keys.get_str(run) ?? (v.get_str("menu") ?? "")
+        let langs = e.langs_in(v)
+        let trouble = e.menu_trouble(menu, langs)
+        if !trouble.is_empty() { wrong = "Space ${spaced(menu)} for “$title” $trouble"; menu = "" }
+        let cmd = Command { title, cmd: Cmd.Plugin { p: at, run }, ex: v.get_str("name") ?? "", keys: if menu.is_empty() { "" } else { "Space ${spaced(menu)}" }, menu, hint: v.get_str("hint") ?? "" }
+        if cmd.hint.is_empty() { cmd.hint = cmd.title.lower() }
+        e.extra.push(Extra { cmd: move cmd, langs: move langs })
+    }
+
+    // The first server, or the one the settings name.
+    let want = choice.get_str("server") ?? ""
+    let servers = doc.get_array("server") ?? []
+    let found = false
+    for v in servers {
+        let own = v.get_str("name") ?? ""
+        if found || want == "off" || (!want.is_empty() && own != want) { continue }
+        found = true
+        let mine = (choice.get_table("servers") ?? toml.Value.Table { entries: [] }).get_table(own) ?? toml.Value.Table { entries: [] }
+        let s = ServerSpec {
+            name: own, program: mine.get_str("program") ?? (v.get_str("program") ?? ""), args: if mine.get("args") is .Some(_) { texts(mine, "args") } else { texts(v, "args") },
+            langs: [], root: texts(v, "root"), options: as_json(mine, v, "options"), settings: as_json(mine, v, "settings"), install: v.get_str("install") ?? "",
+        }
+        if v.get_table("languages") is .Some(.Table(list)) { for x in list { if x.value is .Str(id) { s.langs.push((x.key.clone(), id.clone())) } } }
+        if s.program.is_empty() { wrong = "server ${s.name} has no program" } else { e.specs.push(move s) }
+    }
+    if !found && !want.is_empty() && want != "off" { wrong = "it has no server called $want" }
+    e.plugins.push(move p)
+    wrong
+}
+
+fn as_json(mine: toml.Value, v: toml.Value, key: str) -> str {
+    if mine.get_table(key) is .Some(t) { return toml.encode_json(t, false) }
+    if v.get_table(key) is .Some(t) { toml.encode_json(t, false) } else { "{}" }
+}
+
+fn spaced(menu: str) -> str {
+    let out: Vec<str> = []
+    for c in menu.chars() { out.push(std.text.from_scalar(c.to_u64().to_u32())) }
+    std.text.join(out, " ")
+}
+
+/// The languages an entry is for; none means all.
+fn Editor.langs_in(e: Editor, v: toml.Value) -> Vec<Lang> {
+    let out: Vec<Lang> = []
+    for n in texts(v, "languages") { let l = e.langs.named(n); if l != Lang.Text { out.push(l) } }
+    out
+}
+
+/// Why `menu` cannot be the keys of a command from a plugin. Venule's own keys always win.
+fn Editor.menu_trouble(e: Editor, menu: str, langs: Vec<Lang>) -> str {
+    if menu.is_empty() { return "" }
+    if menu.len() > 2 { return "is too long" }
+    let group = menu[0..1]
+    if menu.len() == 2 && !GROUPS.any({ g => g.0 == group }) { return "starts with a key that is no group" }
+    if menu.len() == 1 && GROUPS.any({ g => g.0 == group }) { return "is a group" }
+    for c in COMMANDS { if c.menu == menu && (c.only == Lang.Text || langs.is_empty() || langs.contains(c.only)) { return "is taken by “${c.title}”" } }
+    for x in e.extra {
+        if x.cmd.menu == menu && (x.langs.is_empty() || langs.is_empty() || x.langs.any({ l => langs.contains(l) })) { return "is taken by “${x.cmd.title}”" }
+    }
+    ""
+}
+
+fn load_syntax(dir: str, file: str) -> Result<Syntax, str> needs { std.sys.Fs } {
+    let texts: Vec<str> = []
+    let next = file.clone()
+    while !next.is_empty() {
+        if texts.len() > 4 { return .Err("too many files build on each other") }
+        let .Some(path) = inside(dir, next) else { return .Err("it is not in the plugin's folder") }
+        let read: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(text) = move read else { return .Err("cannot read $next") }
+        let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return .Err("line $line: $msg") }
+        let base = doc.get_str("base") ?? ""
+        next = if base.is_empty() { "" } else { "${dir_of(file)}/$base" }
+        let _ = try texts.insert(0, text)
+    }
+    read_syntax(texts)
+}
+
+pub fn Editor.run_plugin(mut e: Editor, p: u64, run: str) { e.say("${e.plugins[p].name}: $run", Tone.Plain) }

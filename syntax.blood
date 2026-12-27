@@ -1,0 +1,270 @@
+/// Colours for languages that plugins add. A syntax file is a table of contexts, such as code,
+/// a string or a comment, each with its words and the texts that lead into another context.
+/// Venule reads it once; no plugin code runs while the screen is drawn.
+namespace venule
+
+pub struct Syntax {
+    pub contexts: Vec<Context> = [],
+    /// The state in which text without its opening tag starts, as in a code block in Markdown.
+    pub bare: u32 = 0,
+}
+
+pub struct Context {
+    name: str,
+    ink: Ink = Ink.Text,
+    face: Face = Face.Plain,
+    /// The text that ends it, and a character that protects the one after it.
+    end: str = "",
+    end_ink: Ink = Ink.Text,
+    escape: str = "",
+    /// It ends with the line.
+    line: bool = false,
+    /// It ends at a line that starts with the word it was opened with.
+    label: bool = false,
+    /// Whether words are looked at one by one, and the colours of the common kinds.
+    code: bool = false,
+    numbers: Ink = Ink.Text,
+    calls: Ink = Ink.Text,
+    types: Ink = Ink.Text,
+    marks: Ink = Ink.Text,
+    any_case: bool = false,
+    words: Map<str, Ink>,
+    rules: Vec<Rule> = [],
+    /// Whether a rule, `end` or `escape` starts with this byte.
+    first: Vec<bool> = [],
+}
+
+struct Rule {
+    at: str,
+    ink: Ink = Ink.Text,
+    face: Face = Face.Plain,
+    /// A context to go into, by number. `args` is entered only if a `(` follows.
+    enter: u64 = FAR,
+    args: u64 = FAR,
+    /// Contexts for `<<<NAME` and `<<<'NAME'`.
+    text: u64 = FAR,
+    raw: u64 = FAR,
+    leave: bool = false,
+    /// It takes the word after it along, and does not count without one.
+    word: bool = false,
+    /// It takes the rest of the line along, up to `stop`.
+    line: bool = false,
+    stop: str = "",
+    /// Only as the first thing on a line.
+    first: bool = false,
+}
+
+/// Contexts have to fit the state of a line: three of them, in five bits each.
+const MAX_CONTEXTS: u64 = 31
+
+pub fn ink_named(s: str) -> Option<Ink> {
+    .Some(match s {
+        "text" => Ink.Text, "sub" => Ink.Sub, "dim" => Ink.Dim, "red" => Ink.Red, "peach" => Ink.Peach, "yellow" => Ink.Yellow,
+        "green" => Ink.Green, "teal" => Ink.Teal, "sky" => Ink.Sky, "blue" => Ink.Blue, "mauve" => Ink.Mauve, "pink" => Ink.Pink,
+        _ => return .None,
+    })
+}
+
+fn read_ink(v: toml.Value, key: str, other: Ink, mut wrong: str) -> Ink {
+    let .Some(s) = v.get_str(key) else { return other }
+    let .Some(i) = ink_named(s) else { if wrong.is_empty() { wrong = "there is no colour called $s" }; return other }
+    i
+}
+
+fn read_face(v: toml.Value) -> Face {
+    match v.get_str("face") ?? "" { "bold" => Face.Bold, "italic" => Face.Italic, "underline" => Face.Under, _ => Face.Plain }
+}
+
+/// The syntax in `texts`, which are the files it builds on and then the file itself. A context
+/// with the name of an earlier one replaces it, and the first context of the last file comes first.
+pub fn read_syntax(texts: Vec<str>) -> Result<Syntax, str> {
+    let raw: Vec<toml.Value> = []
+    let bare = ""
+    for i in 0..texts.len() {
+        let doc = try { toml.parse(texts[i])? } catch { toml.Error { line, msg, .. } => return .Err("line $line: $msg") }
+        if doc.get_str("bare") is .Some(b) { bare = b }
+        let own = doc.get_array("context") ?? []
+        for j in 0..own.len() {
+            let name = own[j].get_str("name") ?? ""
+            if name.is_empty() { return .Err("a context needs a name") }
+            if raw.find_index({ r => (r.get_str("name") ?? "") == name }) is .Some(k) { let _ = try raw.remove(k) }
+            if j == 0 { let _ = try raw.insert(0, own[j].clone()) } else { raw.push(own[j].clone()) }
+        }
+    }
+    if raw.is_empty() { return .Err("it has no contexts") }
+    if raw.len() > MAX_CONTEXTS { return .Err("it has more than $MAX_CONTEXTS contexts") }
+    let names = raw.map({ r => r.get_str("name") ?? "" })
+    let wrong = ""
+    let out = Syntax {}
+    for r in raw { out.contexts.push(read_context(r, names, mut wrong)) }
+    if !bare.is_empty() { let i = named(names, bare, mut wrong); if i != FAR { out.bare = i.to_u32() } }
+    if wrong.is_empty() { .Ok(move out) } else { .Err(wrong) }
+}
+
+fn named(names: Vec<str>, name: str, mut wrong: str) -> u64 {
+    if name.is_empty() { return FAR }
+    let i = names.find_index({ n => n == name }) ?? FAR
+    if i == FAR && wrong.is_empty() { wrong = "there is no context called $name" }
+    i
+}
+
+fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
+    let ink = read_ink(v, "ink", Ink.Text, mut wrong)
+    let c = Context { name: v.get_str("name") ?? "", ink, face: read_face(v), words: Map.new<str, Ink>() }
+    c.end = v.get_str("end") ?? ""
+    c.end_ink = read_ink(v, "end_ink", ink, mut wrong)
+    c.escape = v.get_str("escape") ?? ""
+    c.line = v.get_bool("line") ?? false
+    c.label = v.get_bool("label") ?? false
+    c.any_case = v.get_bool("any_case") ?? false
+    c.numbers = read_ink(v, "numbers", ink, mut wrong)
+    c.calls = read_ink(v, "calls", ink, mut wrong)
+    c.types = read_ink(v, "types", ink, mut wrong)
+    c.marks = read_ink(v, "marks", ink, mut wrong)
+    if v.get_table("words") is .Some(.Table(kinds)) {
+        for k in kinds {
+            let .Some(i) = ink_named(k.key) else { if wrong.is_empty() { wrong = "there is no colour called ${k.key}" }; continue }
+            if k.value is .Str(list) { for w in list.replace("\n", " ").split(" ") { if !w.is_empty() { c.words.insert(if c.any_case { w.lower() } else { w.clone() }, i) } } }
+        }
+    }
+    c.code = c.words.len() > 0 || c.numbers != ink || c.calls != ink || c.types != ink
+    c.first = Vec.filled(256, false)
+    for r in v.get_array("rules") ?? [] {
+        let at = r.get_str("at") ?? ""
+        if at.is_empty() { if wrong.is_empty() { wrong = "a rule needs `at`" }; continue }
+        let enter = named(names, r.get_str("enter") ?? "", mut wrong)
+        let args = named(names, r.get_str("args") ?? "", mut wrong)
+        let text = named(names, r.get_str("text") ?? "", mut wrong)
+        let raw = named(names, r.get_str("raw") ?? "", mut wrong)
+        c.first[at.byte(0).to_u64()] = true
+        c.rules.push(Rule {
+            at, ink: read_ink(r, "ink", ink, mut wrong), face: read_face(r), enter, args, text, raw,
+            leave: r.get_bool("leave") ?? false, word: r.get_bool("word") ?? false, line: r.get_bool("line") ?? false,
+            stop: r.get_str("stop") ?? "", first: r.get_bool("first") ?? false,
+        })
+    }
+    if !c.end.is_empty() { c.first[c.end.byte(0).to_u64()] = true }
+    if !c.escape.is_empty() { c.first[c.escape.byte(0).to_u64()] = true }
+    c
+}
+
+/// A number for the word that ends a long string, never 0.
+fn label_mark(s: str) -> u32 {
+    let h: u32 = 7
+    for i in 0..s.len() { h = (h * 31 + s.byte(i).to_u32()) & 0xffff }
+    if h == 0 { 1 } else { h }
+}
+
+/// Whether only `;`, `,` and `)` follow.
+fn is_tail(s: str, from: u64) -> bool {
+    for i in from..s.len() { let b = s.byte(i); if b != ';' && b != ',' && b != ')' && b != ' ' { return false } }
+    true
+}
+
+fn word_stop(s: str, from: u64) -> u64 {
+    let j = from
+    while j < s.len() && class_at(s, j) == 1 { j += 1 }
+    j
+}
+
+fn paint(to: u64, ink: Ink, face: Face, start: u64, mut out: Vec<Seg>) {
+    let n = out.len()
+    if n > start && out[n - 1].ink == ink && out[n - 1].face == face { out[n - 1].to = to; return }
+    out.push(Seg { to, ink, face })
+}
+
+/// Colours one line. The state is up to three contexts below the first, and in the upper half
+/// the mark of the word that ends the innermost one.
+pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    let start = out.len()
+    let label = state >> 16
+    let stack: Vec<u64> = [0]
+    for shift in [0u32, 5, 10] {
+        let k = ((state >> shift) & 31).to_u64()
+        if k != 0 && k < x.contexts.len() { stack.push(k) }
+    }
+    let i: u64 = 0
+    let edge = indent_of(s)
+    if x.contexts[stack[stack.len() - 1]].label && stack.len() > 1 {
+        let z = word_stop(s, edge)
+        // Without the word, as in Markdown, a line with nothing else than a word ends it.
+        if z > edge && (if label == 0 { is_tail(s, z) } else { label_mark(s[edge..z]) == label }) {
+            paint(z, Ink.Mauve, Face.Plain, start, mut out)
+            stack.truncate(stack.len() - 1)
+            i = z
+        }
+    }
+    while i < s.len() {
+        let c: view Context = x.contexts[stack[stack.len() - 1]]
+        let b = s.byte(i)
+        if c.first[b.to_u64()] {
+            if !c.end.is_empty() && s[i..s.len()].starts_with(c.end) {
+                i += c.end.len()
+                paint(i, c.end_ink, c.face, start, mut out)
+                if stack.len() > 1 { stack.truncate(stack.len() - 1) }
+                continue
+            }
+            if !c.escape.is_empty() && s[i..s.len()].starts_with(c.escape) {
+                i = next_char(s, std.num.min(i + c.escape.len(), s.len() - 1))
+                paint(i, Ink.Pink, c.face, start, mut out)
+                continue
+            }
+            let to = FAR
+            let next = FAR
+            let leave = false
+            for r in c.rules {
+                if !s[i..s.len()].starts_with(r.at) || (r.first && i != edge) { continue }
+                let z = i + r.at.len()
+                // `@if` is not the start of `@iffy`.
+                if !r.word && class_at(r.at, r.at.len() - 1) == 1 && class_at(s, z) == 1 { continue }
+                if r.word { let w = word_stop(s, z); if w == z { continue }; z = w }
+                if r.line { z = if r.stop.is_empty() { s.len() } else { s.find_from(r.stop, z) ?? s.len() } }
+                if r.text != FAR {
+                    let a = z
+                    while a < s.len() && (s.byte(a) == 32 || s.byte(a) == '\'' || s.byte(a) == '"') { a += 1 }
+                    let w = word_stop(s, a)
+                    if w == a { continue }
+                    next = if r.raw != FAR && s[z..a].contains("'") { r.raw } else { r.text }
+                    label = label_mark(s[a..w])
+                    z = s.len()
+                }
+                if r.enter != FAR { next = r.enter }
+                paint(z, r.ink, r.face, start, mut out)
+                if r.args != FAR {
+                    let a = z
+                    while a < s.len() && s.byte(a) == 32 { a += 1 }
+                    if a < s.len() && s.byte(a) == '(' { z = a + 1; paint(z, Ink.Dim, Face.Plain, start, mut out); next = r.args }
+                }
+                to = z
+                leave = r.leave
+                break
+            }
+            if to != FAR {
+                i = to
+                if leave && stack.len() > 1 { stack.truncate(stack.len() - 1) }
+                if next != FAR && stack.len() < 40 { stack.push(next) }
+                continue
+            }
+        }
+        let kind = class_at(s, i)
+        if kind == 1 && c.code {
+            let z = word_stop(s, i)
+            let w = s[i..z].clone()
+            let ink = c.ink
+            if is_digit(s, i) {
+                while z < s.len() && ((s.byte(z) == '.' && is_digit(s, z + 1)) || class_at(s, z) == 1) { z += 1 }
+                ink = c.numbers
+            } else if c.words.lookup(if c.any_case { w.lower() } else { w }) is .Some(k) { ink = k }
+            else if b >= 'A' && b <= 'Z' { ink = c.types }
+            else if z < s.len() && s.byte(z) == '(' { ink = c.calls }
+            i = z
+            paint(i, ink, c.face, start, mut out)
+        } else if kind == 1 { i = word_stop(s, i); paint(i, c.ink, c.face, start, mut out) }
+        else { i = next_char(s, i); paint(i, if kind == 0 { c.ink } else { c.marks }, c.face, start, mut out) }
+    }
+    while stack.len() > 1 && x.contexts[stack[stack.len() - 1]].line { stack.truncate(stack.len() - 1) }
+    let n = std.num.min(stack.len(), 4)
+    let next: u32 = 0
+    for k in 1..n { next |= stack[k].to_u32() << (5 * (k.to_u32() - 1)) }
+    if n > 1 && x.contexts[stack[n - 1]].label { next | (label << 16) } else { next }
+}
