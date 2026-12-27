@@ -116,7 +116,20 @@ fn Links.listen(mut l: Links, mut e: Editor) -> bool needs { std.sys.Process, st
         }
         if over { l.drop(mut e, i); news = true } else { i += 1 }
     }
+    settle(l.queue)
     news
+}
+
+/// On macOS a queue somebody waits on counts as ready until it is asked what happened, even when
+/// everything has been read by then. Without this the editor would never sleep again.
+fn settle(queue: i32) needs { std.os.Libc } {
+    if queue < 0 { return }
+    if std.os.target() is .MacOs {
+        provide { std.os.KqueueSys } {
+            let seen = std.os.Kevent64.zero()
+            let _ = try std.os.KqueueSys.kevent64_one(queue, std.os.Kevent64.zero(), 0, mut seen, 1, 0, .Some(std.os.Timespec { sec: 0, nsec: 0 }))
+        }
+    }
 }
 
 /// Lets go of link `i`, whose server has ended or has to.
