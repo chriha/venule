@@ -80,6 +80,12 @@ The search in all files leaves out what `.gitignore` lists, binary files and fil
 
 **Sessions.** `ven` without a file name opens the files and panes that were open when you last quit it in this folder. An editor started with a file name leaves that alone, and `Space f r` brings the session in there. `sessions = false` turns it off. Pins and sessions are in `~/.local/state/venule` (or under `$XDG_STATE_HOME`).
 
+## Files that change on disk
+
+When another program changes a file you have open, Venule asks whether to load it again. `Enter` loads it, and `n` keeps what you see. If you had unsaved changes, `u` brings them back after loading. With several changed files the question lists all of them, and `s` loads only the ones without unsaved changes.
+
+Venule looks every two seconds, and at once when you come back to its window. It waits with the question until you are in normal mode and your keys rest. After a no it asks again only when you come back to the window and the file has changed once more. Until then `:w` refuses to save over the other version, `:w!` does it anyway, and `:e!` loads the file.
+
 ## Panes
 
 `Ctrl w` works as in vim, and `Space w` opens the same keys as a menu.
@@ -143,7 +149,7 @@ Git cannot ask for a password from inside Venule, so use a key agent or a creden
 
 ## Shell commands
 
-`:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, unless they have unsaved changes. Programs that ask questions do not work here, because they get no input.
+`:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, and Venule asks first if they have unsaved changes. Programs that ask questions do not work here, because they get no input.
 
 ## Debug and system info
 
@@ -237,6 +243,7 @@ Macros.
 | `server_edits.blood` | renaming, quick fixes, formatting and the list of what is in a file |
 | `serve.blood` | starting language servers and moving bytes |
 | `folders.blood` | which folders may start programs |
+| `disk.blood` | files that another program changed |
 | `shell.blood` | shell commands and the panel with their output |
 | `info.blood` | the panel with debug and system info |
 | `usage.blood` | what the system knows about running programs |

@@ -6,6 +6,9 @@ const VERSION: str = "0.1.0"
 const PAUSE_NS: u64 = 250_000_000
 /// How long the keys have to rest before a big file is checked.
 const CHECK_NS: u64 = 150_000_000
+/// How often to look whether open files changed on disk, and how long the keys have to rest first.
+const DISK_NS: u64 = 2_000_000_000
+const REST_NS: u64 = 1_000_000_000
 
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
 ven               open what was open here the last time, or find a file
@@ -82,6 +85,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let dirty = true
     let pause: u64 = 0
     let check: u64 = 0
+    // Only while someone is here, as far as the terminal tells.
+    let here = true
+    let look = std.perf.now_ns() + DISK_NS
     // This one shows the code for a wavy line as something else.
     e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
     e.info.term = std.sys.Env.var("TERM_PROGRAM") ?? (std.sys.Env.var("TERM") ?? "")
@@ -167,6 +173,8 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = std.perf.now_ns() + 15_000_000
             if until == 0 || soon < until { until = soon }
         }
+        let looks = here && e.bufs.any({ b => !b.path.is_empty() })
+        if looks && (until == 0 || look < until) { until = look }
         // The search goes on right after a look at the keys.
         if e.grep.busy { until = 1 }
         let buf: [u8; 4096] = [0u8; 4096]
@@ -195,6 +203,12 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if far is .Some(_) { let (left, over) = follow_far(move far, mut e); far = move left; dirty = dirty || over }
         if !work.is_empty() || !e.stops.is_empty() { dirty = follow_work(mut work, mut e) || dirty }
         if !away.is_empty() { dirty = follow_trips(mut away, mut e) || dirty }
+        if looks && n == 0 && std.perf.now_ns() >= look {
+            let now = std.perf.now_ns()
+            // An answer has to be meant as one, so the question does not come between two keys.
+            if now < e.clock + REST_NS { look = e.clock + REST_NS }
+            else { dirty = e.look_at_disk(std.sys.Clock.wall().ns) || dirty; look = now + DISK_NS }
+        }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -217,7 +231,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Paste { span } => { let text = std.text.from_utf8_lossy(rx.view_range(span.off.to_u64(), (span.off + span.len).to_u64())); e.paste_text(text) },
                 .Mode { mode, value } => { terminal.encoder_on_mode(mut enc, mode.to_u64(), value.to_u64()); continue },
-                .Focus { gained } => { if !gained { continue }; clip.fresh = 0; e.git_look() },
+                .Focus { gained } => { here = gained; if !gained { continue }; clip.fresh = 0; e.git_look(); e.back = true; look = 1 },
                 .Truecolor => { enc.depth = terminal.ColorDepth.Truecolor; terminal.redraw(mut g, mut enc) },
                 _ => continue,
             }

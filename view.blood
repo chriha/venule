@@ -123,6 +123,10 @@ fn Editor.hint_info(e: Editor) -> Hints { e.refit(e.plain_hints()) }
 
 /// The hints as they are without shortcuts from the settings, except for the Space menu.
 fn Editor.plain_hints(e: Editor) -> Hints {
+    if e.parting == Parting.Reload {
+        let mixed = e.reload_mixed()
+        return Hints { items: if mixed { [("Enter", "load all"), ("s", "skip those with unsaved changes"), ("n", "keep what is here")] } else { [("Enter", "load again"), ("n", "keep what is here")] } }
+    }
     if e.parting != Parting.No { return Hints { items: [("Enter", "save"), ("n", "do not save"), ("Esc", "go back")] } }
     if e.over is .Some(o) {
         return match o.kind {
@@ -893,6 +897,7 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         let named = e.pane_boxes(w, edge).len() > 1
         let bw = e.blame_w(p.w)
         e.over = .None
+        if e.parting == Parting.Reload { e.keep_texts() }
         e.parting = Parting.No
         e.tree.on = false
         e.shell.on = false

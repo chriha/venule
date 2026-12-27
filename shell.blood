@@ -107,31 +107,6 @@ pub fn Editor.shell_done(mut e: Editor, end: str, good: bool) needs { std.sys.Fs
     if !e.shell.on { e.say("“${e.shell.line}”: $end. ${e.keys_for("shell_output")} shows the output", if good { Tone.Good } else { Tone.Bad }) }
 }
 
-fn Editor.reload(mut e: Editor) needs { std.sys.Fs } {
-    for i in 0..e.bufs.len() {
-        if e.bufs[i].dirty() || e.bufs[i].path.is_empty() { continue }
-        let path = e.bufs[i].path.clone()
-        let now = stamp_of(path)
-        if now is .None || now == e.bufs[i].stamp { continue }
-        let read: Option<str> = try std.sys.Fs.read_text(path)
-        let .Some(text) = move read else { continue }
-        let new = Buffer.from_text(path, text)
-        let cur = e.bufs[i].cur
-        let n = e.bufs[i].lines.len()
-        if new.lines.len() != n || e.bufs[i].to_text() != text {
-            e.bufs[i].begin()
-            e.bufs[i].splice(0, n, new.lines.clone())
-        }
-        e.bufs[i].crlf = new.crlf
-        e.bufs[i].final_newline = new.final_newline
-        e.bufs[i].empty = new.empty
-        e.bufs[i].cur = cur
-        e.bufs[i].clamp(false)
-        e.bufs[i].stamp = now
-        e.bufs[i].saved = e.bufs[i].ver
-    }
-}
-
 /// Whether the panel shows a text from a plugin instead of what a command printed.
 pub fn Shell.is_text(s: Shell) -> bool { !s.running && s.end.is_empty() }
 
