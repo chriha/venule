@@ -19,6 +19,8 @@ pub struct Name {
     pub more: Vec<(Pos, Pos, str)> = [],
     /// The server's own words, to ask for the rest.
     pub raw: str = "",
+    /// `put` is a snippet of ours, with gaps to fill in.
+    pub grows: bool = false,
 }
 
 pub struct Names {
@@ -113,7 +115,7 @@ fn Editor.after_typing(mut e: Editor, k: str) needs { std.sys.Fs } {
     let cur = e.bufs[i].cur
     let typed = is_text(k)
     if e.sign is .Some(s) { if s.r != cur.r { e.sign = .None } }
-    if e.bufs[i].serves.is_empty() { return }
+    if e.bufs[i].serves.is_empty() { e.offer_snippets(k); return }
     if e.server_that({ s => s.signature }) is .Some(j) {
         let hit = typed && e.servers[j].sign_triggers.contains(k)
         if hit || (e.sign is .Some(_) && (typed || k == "BS")) { e.ask_signature(j) }
@@ -126,7 +128,7 @@ fn Editor.after_typing(mut e: Editor, k: str) needs { std.sys.Fs } {
         e.fit_names()
         if e.names is .Some(n) { again = n.partial && in_word }
     }
-    let .Some(j) = e.server_that({ s => s.names }) else { return }
+    let .Some(j) = e.server_that({ s => s.names }) else { e.offer_snippets(k); return }
     let hit = typed && e.servers[j].triggers.contains(k) && class_at(k, 0) != 1
     if hit || (again && in_word && typed) { e.ask_names(j, if hit { k } else { "" }) }
 }
@@ -390,6 +392,7 @@ fn Editor.hear_names(mut e: Editor, k: u64, r: u64, c: u64, v: std.json.Value) {
         let raw = if extra && more.is_empty() { x.encode() } else { "" }
         all.push(Name { label: label.trim(), kind: kind_name(num_at(x, "kind")), detail: detail.split("\n")[0].clone(), filter, order: if order.is_empty() { label.clone() } else { order }, put, from: std.num.min(from, c), to: std.num.max(to, c), more, raw })
     }
+    for x in e.snippet_names(start, c) { all.push(x.clone()) }
     if all.is_empty() { e.names = .None; return }
     e.names = .Some(Names { all, r, start, asked: c, partial, server: k })
     e.fit_names()
@@ -429,6 +432,8 @@ fn Editor.fit_names(mut e: Editor) {
         let from = n.all[i].from
         let typed = if from < n.start && cur.c >= from { l[from..cur.c].clone() } else { word.clone() }
         let s = std.num.max(fits(n.all[i].filter, typed), if from < n.start { fits(n.all[i].filter, word) } else { 0 })
+        // Tab after the word of a snippet always means the snippet.
+        if n.all[i].grows && word == n.all[i].filter { s = 6 }
         if s > 0 { found.push((s, i)) }
     }
     if found.is_empty() { return }
@@ -452,7 +457,8 @@ fn Editor.names_key(mut e: Editor, k: str) -> bool needs { std.sys.Fs } {
     match k {
         "Down" | "C-n" => { n.sel = (n.sel + 1) % many; n.moved = true; e.names = .Some(move n); true },
         "Up" | "C-p" => { n.sel = (n.sel + many - 1) % many; n.moved = true; e.names = .Some(move n); true },
-        "Tab" => { e.take_name(n); true },
+        // In a snippet Tab goes on, unless a name was chosen.
+        "Tab" => if e.snip is .Some(_) && !n.moved { false } else { e.take_name(n); true },
         "Enter" => if n.moved { e.take_name(n); true } else { false },
         "C-e" => true,
         _ => { e.names = .Some(move n); false },
@@ -467,6 +473,11 @@ fn Editor.take_name(mut e: Editor, n: Names) needs { std.sys.Fs } {
     // What was typed since the server was asked goes too.
     let to = std.num.min(x.to + cur.c - std.num.min(cur.c, n.asked), l.len())
     to = std.num.max(to, cur.c)
+    if x.grows {
+        if e.rec_on { for _ in l[x.from..cur.c].chars() { e.rec.push("BS") }; e.rec.push("$WHOLE${x.put}") }
+        e.grow(x.put, Pos { r: cur.r, c: x.from }, cur)
+        return
+    }
     let put = x.put.split("\n")
     // More lines keep the indentation of this one.
     let ind = l[0..indent_of(l)].clone()
@@ -500,8 +511,9 @@ fn Editor.edit_above(mut e: Editor, more: Vec<(Pos, Pos, str)>) {
         let cur = e.bufs[i].cur
         if z.r > cur.r || (z.r == cur.r && z.c > 0) { continue }
         let n = e.bufs[i].lines.len()
-        e.bufs[i].replace(a, z, text)
+        e.swap(a, z, text)
         e.go(Pos { r: cur.r + e.bufs[i].lines.len() - n, c: cur.c })
+        e.lower_snip(e.bufs[i].lines.len() - n)
     }
 }
 

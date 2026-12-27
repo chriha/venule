@@ -484,7 +484,7 @@ fn key_name(code: u32, mods: u8) -> str {
     if code == terminal.KEY_ENTER { return "Enter" }
     if code == terminal.KEY_ESCAPE { return "Esc" }
     if code == terminal.KEY_BACKSPACE { return if ctrl { "C-w" } else { "BS" } }
-    if code == terminal.KEY_TAB { return "Tab" }
+    if code == terminal.KEY_TAB { return if (mods & terminal.MOD_SHIFT) != 0 { "S-Tab" } else { "Tab" } }
     if code == terminal.KEY_DELETE { return "Del" }
     if code == terminal.KEY_LEFT { return "Left" }
     if code == terminal.KEY_RIGHT { return "Right" }

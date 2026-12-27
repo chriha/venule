@@ -143,7 +143,8 @@ fn Editor.hint_info(e: Editor) -> Hints {
         return Hints { items }
     }
     if e.git_on() { return e.git_hints() }
-    if e.names is .Some(_) { return Hints { items: [("Tab", "take it"), ("↑ ↓", "choose"), ("Esc", "back to normal")] } }
+    if e.names is .Some(n) { return Hints { items: [("Tab", if e.snip is .Some(_) && !n.moved { "next gap" } else { "take it" }), ("↑ ↓", "choose"), ("Esc", "back to normal")] } }
+    if e.mode == Mode.Insert && e.snip is .Some(_) { return Hints { items: [("Tab", "next gap"), ("Shift Tab", "previous"), ("Esc", "back to normal")] } }
     if e.mode == Mode.Insert {
         let items: Vec<(str, str)> = [("Esc", "back to normal"), ("Ctrl w", "delete word"), ("Tab", "indent")]
         if !e.set.leave.is_empty() { let _ = try items.insert(1, (e.set.leave.clone(), "the same")) }
@@ -488,7 +489,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
         .Problems => "type part of a message or a file name",
         .Past => "type text that came or went",
         .Places => "type part of a line or a file name",
-        .Pick => if o.plugin.is_empty() { "type part of a fix" } else { "type part of a name" },
+        .Pick => if o.snips { "type part of a word" } else if o.plugin.is_empty() { "type part of a fix" } else { "type part of a name" },
         _ => "type a command, or :w  :42  :%s/old/new/g  :! ls",
     }
     if o.q.is_empty() { let _ = put(mut g, l, x + 1, ask, t.of(Ink.Dim)) }
@@ -711,7 +712,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let k = Look {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
         found: if pale { e.label_hits(e.panes.on) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: if e.next_label() is .Some(l) { if l.pane == e.panes.on { l.at } else { b.cur } } else { b.cur }, pale,
-        marked: if visual { .Some(e.selected()) } else { e.flash },
+        marked: if visual { .Some(e.selected()) } else { if e.snip_span() is .Some(s) { .Some(s) } else { e.flash } },
         say: e.mode == Mode.Normal && e.over is .None && e.review is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }

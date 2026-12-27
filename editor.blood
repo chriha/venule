@@ -42,6 +42,9 @@ pub struct Editor {
     pub closers: Vec<Closer> = [],
     /// The lines that follow what is typed after a block selection.
     pub rows: Option<Rows> = .None,
+    /// Every snippet, yours last, and the one being filled in.
+    pub snippets: Vec<Snippet> = [],
+    pub snip: Option<Snip> = .None,
     pub search: Search = Search {},
     /// What `search` means, and its matches in the file.
     pub pat: Pattern = Pattern {},
@@ -206,6 +209,7 @@ fn Editor.hold_anchor(mut e: Editor) {
 fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.over is .None && e.mode != Mode.Insert { e.say("", Tone.Plain) }
     e.flash = .None
+    if e.mode != Mode.Insert { e.snip = .None }
     if e.parting != Parting.No { e.parting_key(k); return }
     if e.over is .Some(_) { e.over_key(k); return }
     if e.tree.on { e.tree_key(k); return }
@@ -215,7 +219,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.asking is .Some(_) && !replay && e.question_key(k) { return }
     if e.has_details() && e.detail_key(k) { return }
     if e.mode == Mode.Insert {
-        if !replay && e.names_key(k) { e.leaving = 0; e.sync_rows(); return }
+        if !replay && e.names_key(k) { e.leaving = 0; e.sync_rows(); e.follow_snip(); return }
         if e.rec_on && !replay { e.rec.push(k.clone()) }
         if replay || !e.leaves(k) { e.insert_key(k) }
         if e.mode == Mode.Normal && !replay { e.keep_change() }
@@ -896,11 +900,13 @@ pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
         e.drop_keys()
         e.bufs[e.at].begin()
     }
+    if e.snip_span() is .Some(s) { e.bufs[e.at].replace(s.a, s.z, ""); cur = s.a }
     let end = e.insert_text(cur, clean)
     e.go(end)
     e.clamp()
     e.set_want()
     e.sync_rows()
+    e.follow_snip()
 }
 
 // --- Insert mode ---
@@ -953,7 +959,10 @@ fn Editor.leaves(mut e: Editor, k: str) -> bool {
     true
 }
 
-fn Editor.insert_key(mut e: Editor, k: str) { e.type_key(k); e.sync_rows() }
+fn Editor.insert_key(mut e: Editor, k: str) {
+    if !e.snip_key(k) { e.type_key(k); e.sync_rows() }
+    e.follow_snip()
+}
 
 fn Editor.type_key(mut e: Editor, k: str) {
     let i = e.at

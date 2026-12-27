@@ -8,11 +8,11 @@ pub const API: i64 = 1
 /// A program that takes text and prints it formatted.
 pub struct Formatter { pub program: str, pub args: Vec<str>, pub langs: Vec<Lang>, pub config: Vec<str> }
 
-/// A command from a plugin. It exists where the cursor is in one of `langs`, or everywhere.
-pub struct Extra { pub cmd: Command, pub langs: Vec<Lang> }
+/// A command from a plugin. It exists where the cursor is in one of `langs`, or everywhere (see `Langs.covers`).
+pub struct Extra { pub cmd: Command, pub langs: Vec<str> }
 
 /// A function to call when something happens to a file.
-pub struct Hook { pub event: str, pub langs: Vec<Lang>, pub run: str }
+pub struct Hook { pub event: str, pub langs: Vec<str>, pub run: str }
 
 pub struct Plugin {
     pub name: str, pub dir: str,
@@ -53,6 +53,7 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     e.langs = Langs {}
     e.plugins = []
     e.extra = []
+    e.snippets = []
     e.specs = []
     e.tasks = []
     e.backs = []
@@ -67,6 +68,8 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
         let trouble = e.add_plugin("$dir/$n", text)
         if !trouble.is_empty() && wrong.is_empty() { wrong = "Plugin $n: $trouble" }
     }
+    let bad = e.load_own_snippets()
+    if wrong.is_empty() { wrong = move bad }
     for i in 0..e.bufs.len() {
         let lang = e.langs.of(e.bufs[i].path)
         if lang != e.bufs[i].lang { e.bufs[i].lang = lang }
@@ -110,15 +113,23 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
     for v in doc.get_array("on") ?? [] {
         let event = v.get_str("event") ?? ""
         if event != "open" && event != "save" && event != "create" { wrong = "there is no event called $event"; continue }
-        p.hooks.push(Hook { event, langs: e.langs_in(v), run: v.get_str("run") ?? "" })
+        p.hooks.push(Hook { event, langs: texts(v, "languages"), run: v.get_str("run") ?? "" })
     }
     for v in doc.get_array("formatter") ?? [] {
         let f = Formatter { program: v.get_str("program") ?? "", args: texts(v, "args"), langs: e.langs_in(v), config: texts(v, "config") }
         for l in f.langs {
             let title = "Format ${e.langs.name(l)}"
-            if e.menu_trouble("af", [l]).is_empty() { e.extra.push(Extra { cmd: Command { title, cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" }, langs: [l] }) }
+            let own: Vec<str> = [e.langs.name(l)]
+            if e.menu_trouble("af", own).is_empty() { e.extra.push(Extra { cmd: Command { title, cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" }, langs: own }) }
         }
         p.formatters.push(move f)
+    }
+
+    for v in doc.get_array("snippets") ?? [] {
+        let file = v.get_str("file") ?? ""
+        let read: Option<str> = if inside(dir, file) is .Some(path) { try std.sys.Fs.read_text(path) } else { .None }
+        let .Some(text) = move read else { wrong = "cannot read “$file” for snippets"; continue }
+        match read_snippets(text, texts(v, "languages")) { .Ok(list) => { for s in list { e.snippets.push(s.clone()) } }, .Err(m) => wrong = "$file: $m" }
     }
 
     let keys = choice.get_table("keys") ?? toml.Value.Table { entries: [] }
@@ -128,7 +139,7 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
         let title = v.get_str("title") ?? ""
         if run.is_empty() || title.is_empty() { wrong = "a command needs a title and `run`"; continue }
         let menu = keys.get_str(run) ?? (v.get_str("menu") ?? "")
-        let langs = e.langs_in(v)
+        let langs = texts(v, "languages")
         let trouble = e.menu_trouble(menu, langs)
         if !trouble.is_empty() { wrong = "Space ${spaced(menu)} for “$title” $trouble"; menu = "" }
         let cmd = Command { title, cmd: Cmd.Plugin { p: at, run }, ex: v.get_str("name") ?? "", keys: if menu.is_empty() { "" } else { "Space ${spaced(menu)}" }, menu, hint: v.get_str("hint") ?? "" }
@@ -176,15 +187,15 @@ fn Editor.langs_in(e: Editor, v: toml.Value) -> Vec<Lang> {
 }
 
 /// Why `menu` cannot be the keys of a command from a plugin. Venule's own keys always win.
-fn Editor.menu_trouble(e: Editor, menu: str, langs: Vec<Lang>) -> str {
+fn Editor.menu_trouble(e: Editor, menu: str, langs: Vec<str>) -> str {
     if menu.is_empty() { return "" }
     if menu.len() > 2 { return "is too long" }
     let group = menu[0..1]
     if menu.len() == 2 && !GROUPS.any({ g => g.0 == group }) { return "starts with a key that is no group" }
     if menu.len() == 1 && GROUPS.any({ g => g.0 == group }) { return "is a group" }
-    for c in COMMANDS { if c.menu == menu && !(c.cmd is .Format && c.only == Lang.Text) && (c.only == Lang.Text || langs.is_empty() || langs.contains(c.only)) { return "is taken by “${c.title}”" } }
+    for c in COMMANDS { if c.menu == menu && !(c.cmd is .Format && c.only == Lang.Text) && (c.only == Lang.Text || e.langs.overlap(langs, [c.only.name()])) { return "is taken by “${c.title}”" } }
     for x in e.extra {
-        if x.cmd.menu == menu && (x.langs.is_empty() || langs.is_empty() || x.langs.any({ l => langs.contains(l) })) { return "is taken by “${x.cmd.title}”" }
+        if x.cmd.menu == menu && e.langs.overlap(x.langs, langs) { return "is taken by “${x.cmd.title}”" }
     }
     ""
 }
