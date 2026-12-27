@@ -6,7 +6,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum View { None, Change, Status, Commit, Trouble }
+pub enum View { None, Change, Status, Commit, Trouble, Log, Show, Blame, Clash }
 
 /// One run of git. Reads have a `name`, so that the same one is not asked for twice.
 pub struct Run { pub name: str = "", pub dir: str, pub args: Vec<str>, pub input: str = "", pub then: Then }
@@ -32,6 +32,22 @@ pub enum Then {
     Kept { spot: Spot, mode: u16, text: Option<str> },
     Back { file: str, mode: u16 },
     Committed { amend: bool, title: str },
+    Log { key: str },
+    Shown { key: str, whole: bool },
+    /// `line` is for the end of the cursor's line, the other for the panel.
+    Authors { key: str, line: bool },
+    Branches,
+    Peek { want: str },
+    Servers,
+    /// How many commits a push is about to send.
+    Ahead,
+    /// Where git keeps notes about a merge and the like.
+    Ops,
+    /// A pull, or going on with a rebase. `old` is the commit before.
+    Pulled { old: str, push: bool },
+    Fresh { push: bool },
+    Clashes { err: str },
+    Sent { many: u64, to: str },
 }
 
 /// A folder with open files: where its repository starts, or "", and the way from there to it.
@@ -135,6 +151,33 @@ pub struct Git {
     /// A key that is waiting to be pressed once more.
     pub sure: str = "",
     pub trouble: Vec<str> = [],
+    /// What would help: "pull" before pushing again, or "choose" how to pull.
+    pub way: str = "",
+    /// A push follows the pull, also after choosing how.
+    pub push_after: bool = false,
+    pub past: Past = Past {},
+    /// The commit that is open as a whole, and the panel it came from.
+    pub shown: Commit = Commit { id: "" },
+    pub show_back: View = View.None,
+    pub blame: Blame = Blame {},
+    pub authors: Who = Who {},
+    pub branches: Vec<Branch> = [],
+    /// The last commits of the branch `peek_for`.
+    pub peek: Vec<Commit> = [],
+    pub peek_for: str = "",
+    /// The runs that talk to a server, and what the one that goes on does.
+    pub far: Vec<Run> = [],
+    pub far_busy: bool = false,
+    pub far_stop: bool = false,
+    pub far_what: str = "",
+    /// Not on a branch.
+    pub loose: bool = false,
+    /// "merge", "rebase" or "cherry-pick" while one goes on, and the files that tell.
+    pub op: str = "",
+    pub ops: Vec<str> = [],
+    /// Where both sides are in the text on screen, for its state `clashes_for`.
+    pub clashes: Vec<Clash> = [],
+    pub clashes_for: str = "",
     pub back: View = View.None,
 }
 
@@ -150,7 +193,8 @@ pub fn Editor.git_here(e: Editor) -> bool { !e.git.root.is_empty() }
 
 /// The folder whose repository counts.
 fn Editor.git_dir(e: Editor) -> str {
-    let path: view str = e.bufs[e.at].path
+    let b: view Buffer = e.bufs[e.at]
+    let path: view str = if b.path.is_empty() { b.was } else { b.path }
     if path.is_empty() { if e.root.is_empty() { "." } else { e.root.clone() } } else { let d = dir_of(path); if d.is_empty() { "." } else { d } }
 }
 
@@ -231,7 +275,7 @@ pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
     }
     if e.git.folders[i].root != e.git.root {
         // Another repository. Texts being written and what can be undone belong to the old one.
-        e.git = Git { root: e.git.folders[i].root.clone(), folders: e.git.folders.clone(), runs: std.mem.take(mut e.git.runs), busy: e.git.busy, serial: e.git.serial }
+        e.git = Git { root: e.git.folders[i].root.clone(), folders: e.git.folders.clone(), runs: std.mem.take(mut e.git.runs), busy: e.git.busy, serial: e.git.serial, far: std.mem.take(mut e.git.far), far_busy: e.git.far_busy, far_what: e.git.far_what.clone() }
     }
     if e.git.root.is_empty() { return }
     let seen = if e.shell.running { "shell" } else { "" }
@@ -239,12 +283,21 @@ pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
     if seen != e.git.seen { e.git.seen = move seen; e.git.stale = true }
     if e.git.stale {
         e.git.stale = false
+        if e.git.ops.is_empty() { e.git_ask("ops", ["rev-parse", "--git-path", "MERGE_HEAD", "--git-path", "rebase-merge", "--git-path", "rebase-apply", "--git-path", "CHERRY_PICK_HEAD", "--git-path", "MERGE_MSG"], Then.Ops) }
         e.git_ask("status", ["status", "--porcelain=v2", "--branch", "-z"], Then.Status)
         if e.git.view is .Status || e.git.view is .Commit { e.git_ask_counts() }
     }
     if e.git.serial == 0 { return }
     e.git_follow_here()
-    if e.git.view is .Status { e.git_load_diff() }
+    e.git_follow_line()
+    e.git_follow_branches()
+    match e.git.view {
+        .Status => e.git_load_diff(),
+        .Log => e.git_follow_log(),
+        .Show => e.git_ask_patch(),
+        .Blame => e.git_follow_blame(),
+        _ => (),
+    }
 }
 
 fn Editor.git_ask_counts(mut e: Editor) {
@@ -286,6 +339,10 @@ pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, e
     e.git.stop = false
     if e.git.runs.is_empty() { return }
     let .Ok(run) = try e.git.runs.remove(0) else { return }
+    e.git_take(move run, code, out, err)
+}
+
+fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.bytes.Bytes, err: str) needs { std.sys.Fs } {
     let good = code == Option.Some(0)
     let Run { dir: at, then, .. } = move run
     if then is .Folder { dir } {
@@ -295,10 +352,10 @@ pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, e
         return
     }
     // The answer to a question about another repository.
-    if at != e.git.root { return }
+    if at != e.git.root { if e.git.far.is_empty() { e.git.far_what = "" }; return }
     match move then {
         .Folder { .. } => (),
-        .Status => if good { e.git_take_status(text_of_bytes(out)) },
+        .Status => if good { e.git_take_status(text_of_bytes(out)); e.git_know_op() },
         .Counts { staged } => if good {
             e.git.counts.retain({ c => c.staged != staged })
             e.git.counts.append_move(read_counts(text_of_bytes(out), staged))
@@ -356,6 +413,34 @@ pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, e
             if !good { e.git_wrote(false, "", err, out); return }
             if e.git_write(file, out.view_of().to_vec(), mode) { e.git_wrote(true, "${name_of(file)} is back", err, out) }
         },
+        .Log { key } => e.git_take_log(key, good, text_of_bytes(out)),
+        .Shown { key, whole } => e.git_take_patch(key, whole, good, text_of_bytes(out)),
+        .Authors { key, line } => e.git_take_authors(key, line, good, text_of_bytes(out)),
+        .Branches => {
+            e.git.branches = read_branches(text_of_bytes(out))
+            if e.over is .Some(o) { if o.kind == Kind.Branches { e.refresh() } }
+        },
+        .Peek { want } => { e.git.peek = read_log(text_of_bytes(out), "", false); e.git.peek_for = want },
+        .Ahead => e.git_far("Pushing", ["push"], Then.Sent { many: if good { std.text.parse_u64(text_of_bytes(out).trim()) ?? FAR } else { FAR }, to: "" }),
+        .Servers => e.git_first_push(if good { text_of_bytes(out) } else { "" }),
+        .Ops => {
+            if !good { return }
+            for l in text_of_bytes(out).trim_end().split("\n") { e.git.ops.push(if l.starts_with("/") { l.clone() } else { "${e.git.root}/$l" }) }
+            e.git_know_op()
+        },
+        .Pulled { old, push } => {
+            if !good { e.git_ask("", ["ls-files", "-u", "-z"], Then.Clashes { err: "$err\n${text_of_bytes(out)}" }); return }
+            if old.is_empty() { e.git_wrote(true, "The rebase is through${e.git_push_word()}", err, out); return }
+            e.git_ask("", ["rev-list", "--count", "$old..HEAD@{upstream}"], Then.Fresh { push })
+        },
+        .Fresh { push } => {
+            let n = text_of_bytes(out).trim()
+            e.git_wrote(true, if n == "0" { "Nothing new to pull" } else if n == "1" { "Pulled 1 commit" } else { "Pulled $n commits" }, err, out)
+            e.git.push_after = false
+            if push { e.git_push() }
+        },
+        .Clashes { err: said } => e.git_take_clashes(text_of_bytes(out), said),
+        .Sent { many, to } => e.git_wrote(good, if !to.is_empty() { "${e.git.branch} is on $to now" } else if many == FAR { "Pushed" } else if many == 0 { "Nothing new to push" } else if many == 1 { "Pushed 1 commit" } else { "Pushed $many commits" }, err, out),
         .Committed { amend, title } => {
             e.git.committing = false
             if good {
@@ -364,7 +449,9 @@ pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, e
                 e.git.notes_for = ""
                 if e.git.view is .Commit { e.git_close() }
             }
-            e.git_wrote(good, if amend { "Last commit changed: $title" } else { "Committed: $title" }, err, out)
+            // The title of a merge is long, so the reminder takes its place.
+            let more = if good && !amend { e.git_push_word() } else { "" }
+            e.git_wrote(good, if amend { "Last commit changed: $title" } else if more.is_empty() { "Committed: $title" } else { "Committed$more" }, err, out)
         },
     }
 }
@@ -386,12 +473,20 @@ fn Editor.git_wrote(mut e: Editor, good: bool, say: str, err: str, out: std.byte
     for l in "$err\n${text_of_bytes(out)}".split("\n") { if !is_blank(l) { lines.push(plain_line(l)) } }
     if lines.is_empty() { lines.push("It stopped without saying why") }
     if lines.len() == 1 { e.say("Git: ${lines[0]}", Tone.Bad); return }
-    if !(e.git.view is .Trouble) { e.git.back = e.git.view }
     // Someone typing in the text should not have the keys go elsewhere.
-    if e.git.view is .None { e.say("Git: ${lines[lines.len() - 1]}", Tone.Bad); return }
+    if e.git.view is .None && !e.idle() { e.say("Git: ${gist(lines)}", Tone.Bad); return }
+    if !(e.git.view is .Trouble) { e.git.back = e.git.view }
+    e.git.way = if lines.any({ l => l.contains("(fetch first)") || l.contains("(non-fast-forward)") }) { "pull" } else if lines.any({ l => l.contains("divergent branches") }) { "choose" } else { "" }
     e.git.trouble = move lines
     e.git.view = View.Trouble
     e.mode = Mode.Normal
+}
+
+/// The line that says what went wrong, among the ones that help.
+pub fn gist(lines: Vec<str>) -> str {
+    for l in lines { if l.starts_with("fatal: ") || l.contains("[rejected]") { return l.trim() } }
+    for l in lines { if l.starts_with("error: ") { return l.clone() } }
+    lines[lines.len() - 1].clone()
 }
 
 /// Reads `git status --porcelain=v2 --branch -z`.
@@ -439,7 +534,8 @@ pub fn Editor.git_take_status(mut e: Editor, text: str) {
         if kind == '2' && i < parts.len() { x.from = parts[i].clone(); i += 1 }
         e.git.entries.push(move x)
     }
-    if e.git.branch == "(detached)" { e.git.branch = e.git.oid[0..std.num.min(7, e.git.oid.len())].clone() }
+    e.git.loose = e.git.branch == "(detached)"
+    if e.git.loose { e.git.branch = e.git.oid[0..std.num.min(7, e.git.oid.len())].clone() }
     e.git_list()
 }
 
@@ -489,6 +585,7 @@ pub fn Editor.git_staged(e: Editor) -> u64 { let n: u64 = 0; for s in e.git.spot
 
 /// Brings the marks up to date with the text on screen.
 pub fn Editor.git_marks(mut e: Editor) {
+    e.git_know_clashes()
     let b: view Buffer = e.bufs[e.at]
     let h: view Here = e.git.here
     let key = "${h.path}\n${b.path}\n${b.ver}\n${h.serial > 0}\n${h.index}\n${h.head}\n${h.tracked}\n${e.git.blobs.len()}"
@@ -562,6 +659,11 @@ fn Hunk.row(h: Hunk) -> u64 { if h.bn == 0 && h.b > 0 { h.b - 1 } else { h.b } }
 /// Where the next change is, or the previous one, going around the end of the file.
 pub fn Editor.git_jump(mut e: Editor, back: bool, times: u64) -> Option<Goal> {
     e.git_marks()
+    if !e.git.clashes.is_empty() {
+        let i = e.git_next_clash(back)
+        e.say("Conflict ${i + 1} of ${e.git.clashes.len()}. Space g d shows both sides", Tone.Plain)
+        return .Some(Goal { r: e.git.clashes[i].a, c: 0, line: true })
+    }
     let n = e.git.marks.hunks.len()
     if n == 0 { e.say(if e.git.here.tracked { "No changes in this file" } else if e.git_here() { "Git does not know this file yet" } else { "This file is not in a git repository" }, Tone.Plain); return .None }
     let r = e.bufs[e.at].cur.r
@@ -703,18 +805,7 @@ fn Editor.git_load_diff(mut e: Editor) needs { std.sys.Fs } {
     let gone = !staged && x.y == "D"
     let old = if staged { e.git_text(from, x.head) } else if s.group == Group.New { Option.Some(e.langs.buffer(s.path, "")) } else { e.git_text(s.path, x.index) }
     let new = if staged { e.git_text(s.path, x.index) } else if gone { Option.Some(e.langs.buffer(s.path, "")) } else { read_side(file).map({ move t => e.langs.buffer(s.path, t) }) }
-    let d = Diff { key }
-    if old is .Some(o) {
-        if new is .Some(n) {
-            // `n` names the colours, and a file that moved is still the same kind.
-            let hunks = hunks_of(o, n)
-            let (one, two) = (o.clone(), n.clone())
-            d.rows = rows_of(e.langs, mut one, mut two, hunks)
-            d.hunks = hunks
-            d.old = .Some(move one)
-            d.new = .Some(move two)
-        }
-    }
+    let d = e.git_diff_of(key, old, new)
     if d.rows.is_empty() {
         d.note = if d.old is .None { "Not text, or too long to show" } else if !s.from.is_empty() { "Moved from ${s.from}" } else if x.mode != x.mode_disk && !staged { "Only its permissions changed" } else { "No lines changed" }
     }

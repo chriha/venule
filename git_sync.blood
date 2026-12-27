@@ -1,0 +1,407 @@
+/// Branches, the server, and what to do when both sides changed the same lines.
+namespace venule
+
+/// `name` without `refs/heads/` or `refs/remotes/`. `far` ones are only on a server so far.
+pub struct Branch { pub name: str, pub far: bool, pub here: bool, pub when: u64, pub note: str }
+
+@derive(Copy, Eq, Show)
+pub enum How { Here, Track, New }
+
+/// A place where both sides changed the same lines: `a` is the row of `<<<<<<<`, `mid` of
+/// `=======`, `z` of `>>>>>>>`, and `base` of `|||||||` if git wrote one.
+@derive(Copy, Eq, Show)
+pub struct Clash { pub a: u64, pub base: Option<u64>, pub mid: u64, pub z: u64 }
+
+// --- Branches ---
+
+pub fn Editor.git_open_branches(mut e: Editor) needs { std.sys.Fs } {
+    e.git.branches.clear()
+    e.git.peek_for = ""
+    e.git_ask("branches", ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)%00%(upstream:track,nobracket)", "refs/heads", "refs/remotes"], Then.Branches)
+    e.git_look()
+    e.open_over(Kind.Branches)
+}
+
+/// Reads the branches: the current one first, then the others from the newest, and last the
+/// ones that are only on a server.
+pub fn read_branches(text: str) -> Vec<Branch> {
+    let out: Vec<Branch> = []
+    let far: Vec<Branch> = []
+    for l in text.split("\n") {
+        let w = l.split("\0")
+        if w.len() < 4 { continue }
+        let when = std.text.parse_u64(w[2]) ?? 0
+        if w[0].starts_with("refs/heads/") {
+            let b = Branch { name: w[0][11..w[0].len()].clone(), far: false, here: w[1] == "*", when, note: w[3].replace("ahead ", "↑").replace("behind ", "↓").replace(",", "").replace("gone", "gone from the server") }
+            if b.here { let _ = try out.insert(0, move b) } else { out.push(move b) }
+        } else if w[0].starts_with("refs/remotes/") && !w[0].ends_with("/HEAD") { far.push(Branch { name: w[0][13..w[0].len()].clone(), far: true, here: false, when, note: "" }) }
+    }
+    for b in far {
+        let short = b.name[(b.name.find("/") ?? 0) + 1..b.name.len()].clone()
+        if !out.any({ x => x.name == short }) { out.push(b.clone()) }
+    }
+    out
+}
+
+/// What fits `q`, and a new branch of that name if there is none.
+fn Editor.find_branches(e: Editor, q: str) -> Vec<Item> {
+    let names: Vec<str> = []
+    for b in e.git.branches { names.push(b.name.clone()) }
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for i in rank(mut m, q, names) {
+        let b: view Branch = e.git.branches[i]
+        let note = if b.here { "you are here" } else if b.far { "only on the server" } else { b.note.clone() }
+        out.push(Item { title: b.name.clone(), note, keys: ago(e.now, b.when), pos: matched(mut m, q, b.name), cmd: Cmd.Switch { name: b.name.clone(), how: if b.far { How.Track } else { How.Here } } })
+    }
+    let name = q.trim().replace(" ", "-")
+    if !name.is_empty() && !names.contains(name) { out.push(Item { title: "New branch $name", note: "from ${e.git.branch}", cmd: Cmd.Switch { name, how: How.New } }) }
+    out
+}
+
+/// The reference the marked branch stands for.
+fn Over.ref_name(o: Over) -> str {
+    if o.sel >= o.items.len() { return "" }
+    if o.items[o.sel].cmd is .Switch { name, how } { return match how { .Here => "refs/heads/$name", .Track => "refs/remotes/$name", .New => "HEAD" } }
+    ""
+}
+
+/// Asks for the last commits of the branch under the cursor.
+fn Editor.git_follow_branches(mut e: Editor) {
+    let want = if e.over is .Some(o) { if o.kind == Kind.Branches { o.ref_name() } else { "" } } else { "" }
+    if want.is_empty() || want == e.git.peek_for || e.git.oid.is_empty() { return }
+    e.git_ask("peek", ["log", LOG_FORMAT, "-n", "30", "-z", want.clone(), "--"], Then.Peek { want: want.clone() })
+}
+
+/// An open file of this repository with unsaved changes, which git must not write under.
+fn Editor.git_any_unsaved(e: Editor) -> Option<str> {
+    for b in e.bufs { if b.dirty() { if e.git_name(b.path) is .Some(_) { return .Some(b.path.clone()) } } }
+    .None
+}
+
+fn Editor.git_may_move(mut e: Editor) -> bool {
+    if e.git_any_unsaved() is .Some(p) { e.say("$p has unsaved changes. Save or undo them first", Tone.Bad); return false }
+    if e.git.committing { e.say("The commit is still running", Tone.Plain); return false }
+    if !e.git.far_what.is_empty() { e.say("Still ${e.git.far_what.lower()}. ${e.git_stop_hint()}", Tone.Plain); return false }
+    true
+}
+
+fn Editor.git_stop_hint(e: Editor) -> str { "Ctrl c in Space g g stops it" }
+
+pub fn Editor.git_switch(mut e: Editor, name: str, how: How) {
+    if how == How.Here && name == e.git.branch { e.say("You are on $name already", Tone.Plain); return }
+    if !e.git_may_move() { return }
+    let short = if how == How.Track { name[(name.find("/") ?? 0) + 1..name.len()].clone() } else { name.clone() }
+    let args: Vec<str> = match how { .Here => ["switch", "-q", name.clone()], .Track => ["switch", "-q", "-c", short.clone(), "--track", name.clone()], .New => ["switch", "-q", "-c", name.clone()] }
+    e.git_ask("", args, Then.Done { say: if how == How.New { "New branch $short" } else { "Now on $short" } })
+}
+
+fn draw_branch(mut g: terminal.Grid, it: Item, l: Line, x0: u64, t: Theme) {
+    let end = l.end - 1
+    let new = if it.cmd is .Switch { how, .. } { how == How.New } else { false }
+    let at = end - std.num.min(it.keys.str_width(), end)
+    let _ = put(mut g, l, at, it.keys, t.of(Ink.Dim))
+    let x = if new { put(mut g, l, put(mut g, l, x0 + 1, "+ ", t.of(Ink.Green), Face.Bold), it.title, t.of(Ink.Text)) }
+        else { put_lit(mut g, Line { y: l.y, end: at - std.num.min(at, 2), bg: l.bg }, x0 + 1, shorten(it.title, at - std.num.min(at, x0 + 3)), it.pos, 0, t.of(Ink.Text), t) }
+    if x + it.note.str_width() + 4 < at { let _ = put(mut g, l, x + 2, it.note, t.of(Ink.Sub)) }
+}
+
+/// The last commits of the marked branch, beside the list.
+fn draw_peek(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
+    fill(mut g, area.x, area.y, area.w, area.h, t.base)
+    let all: Vec<u64> = []
+    for i in 0..e.git.peek.len() { all.push(i) }
+    draw_commits(mut g, e.git.peek, all, Box.at(area.x + 1, area.y, area.w - 1, area.h), 0, FAR, t.base, e.now, t.base, t)
+}
+
+// --- The server ---
+
+/// Runs beside everything else, because a server can take its time.
+fn Editor.git_far(mut e: Editor, what: str, args: Vec<str>, move then: Then) {
+    e.git.far_what = what.clone()
+    e.git.far.push(Run { dir: e.git.root.clone(), args: args.clone(), then: move then })
+}
+
+/// `how` is "" for what git's own settings say, or `--rebase` or `--no-rebase`. With `push` a
+/// push follows.
+pub fn Editor.git_pull(mut e: Editor, how: str, push: bool) {
+    if !e.git_may_move() { return }
+    if !e.git.op.is_empty() { e.say("Finish the ${e.git.op} first. Space g g shows what is left", Tone.Bad); return }
+    if e.git.loose || e.git.branch.is_empty() { e.say("You are not on a branch. Space g w switches to one", Tone.Plain); return }
+    if !e.git.upstream { e.say("${e.git.branch} is not on a server yet. Space g P puts it there", Tone.Plain); return }
+    let args: Vec<str> = ["pull"]
+    if !how.is_empty() { args.push(how.clone()) }
+    e.git.push_after = push
+    e.git_far("Pulling", args, Then.Pulled { old: e.git.oid.clone(), push })
+}
+
+pub fn Editor.git_push(mut e: Editor) {
+    if !e.git.far_what.is_empty() { e.say("Still ${e.git.far_what.lower()}. ${e.git_stop_hint()}", Tone.Plain); return }
+    if e.git.oid.is_empty() { e.say("There are no commits yet", Tone.Plain); return }
+    if e.git.loose { e.say("You are not on a branch. Space g w makes one", Tone.Plain); return }
+    e.git.far_what = "Pushing"
+    // Counted now, because the last look may be older than the last commit.
+    if e.git.upstream { e.git_ask("ahead", ["rev-list", "--count", "HEAD@{upstream}..HEAD"], Then.Ahead); return }
+    e.git_ask("servers", ["remote"], Then.Servers)
+}
+
+/// A reminder after a pull that stopped on the way to a push.
+fn Editor.git_push_word(mut e: Editor) -> str {
+    if !e.git.push_after { return "" }
+    e.git.push_after = false
+    ". Space g P pushes it"
+}
+
+/// The first push of a branch: to `origin`, or to the only other server there is.
+fn Editor.git_first_push(mut e: Editor, text: str) {
+    let all: Vec<str> = []
+    for l in text.split("\n") { if !l.is_empty() { all.push(l.clone()) } }
+    e.git.far_what = ""
+    if all.is_empty() { e.say("This repository has no server yet. :! git remote add origin address", Tone.Plain); return }
+    let to = if all.contains("origin") { "origin" } else { all[0].clone() }
+    if all.len() > 1 && !all.contains("origin") { e.say("There are several servers. :! git push -u name ${e.git.branch} picks one", Tone.Plain); return }
+    e.git_far("Pushing", ["push", "-u", to.clone(), "HEAD"], Then.Sent { many: 0, to })
+}
+
+/// Takes the answer of the run beside the others.
+pub fn Editor.git_far_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, err: str) needs { std.sys.Fs } {
+    e.git.far_busy = false
+    e.git.far_stop = false
+    e.git.far_what = ""
+    if e.git.far.is_empty() { return }
+    let .Ok(run) = try e.git.far.remove(0) else { return }
+    e.git_take(move run, code, out, err)
+}
+
+/// A pull or a rebase that stopped may have left both sides in some files.
+fn Editor.git_take_clashes(mut e: Editor, text: str, err: str) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for l in text.split("\0") {
+        let i = l.find("\t") ?? FAR
+        if i == FAR { continue }
+        let p = l[i + 1..l.len()].clone()
+        if !files.contains(p) { files.push(p) }
+    }
+    if files.is_empty() { e.git_wrote(false, "", err, std.bytes.Bytes.new()); return }
+    e.git.stale = true
+    e.reload()
+    let many = if files.len() == 1 { "${files[0]} was" } else { "${files.len()} files were" }
+    if e.idle() { e.git_go_clash(e.git_file(files[0])) }
+    e.say("$many changed on both sides${if e.git_on() { "" } else { ". Space g g shows them" }}", Tone.Bad)
+}
+
+/// Whether nobody is in the middle of something, so that a panel may open by itself.
+fn Editor.idle(e: Editor) -> bool { e.mode == Mode.Normal && e.keys.is_empty() && e.over is .None && !e.tree.on && !e.shell.on && e.asking is .None && !(e.git.view is .Commit) && !(e.git.view is .Trouble) }
+
+/// Looks which of the things that take several steps goes on. `ops` are the files git keeps for
+/// them, in the order they are asked for.
+fn Editor.git_know_op(mut e: Editor) needs { std.sys.Fs } {
+    if e.git.ops.len() < 5 { return }
+    let names = ["merge", "rebase", "rebase", "cherry-pick"]
+    e.git.op = ""
+    for i in 0..names.len { if stamp_of(e.git.ops[i]) is .Some(_) { e.git.op = names[i].clone(); return } }
+}
+
+fn doing_name(op: str) -> str { match op { "merge" => "merging", "rebase" => "rebasing", "cherry-pick" => "picking a commit", _ => "" } }
+
+/// The message git prepared for the merge, without its comments.
+fn Editor.git_merge_note(e: Editor) -> str needs { std.sys.Fs } {
+    if (e.git.op != "merge" && e.git.op != "cherry-pick") || e.git.ops.len() < 5 { return "" }
+    let out: Vec<str> = []
+    for l in (std.sys.Fs.read_text(e.git.ops[4]) ?? "").split("\n") { if !l.starts_with("#") { out.push(l.clone()) } }
+    std.text.join(out, "\n").trim_end()
+}
+
+/// Goes on with a rebase after a stop.
+fn Editor.git_go_on(mut e: Editor) {
+    if e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. Space g g shows them", Tone.Bad); return }
+    if !e.git_may_move() { return }
+    e.git_far("Rebasing", ["rebase", "--continue"], Then.Pulled { old: "", push: false })
+}
+
+fn Editor.git_give_up(mut e: Editor) {
+    let op = e.git.op.clone()
+    if op.is_empty() { e.say("No merge or rebase is going on", Tone.Plain); return }
+    if !e.git_sure("A") { e.say("A again gives up the $op, with everything decided in it", Tone.Bad); return }
+    if !e.git_may_move() { return }
+    e.git.push_after = false
+    e.git_ask("", [op.clone(), "--abort"], Then.Done { say: "The $op is given up. All is as it was before" })
+}
+
+// --- Both sides ---
+
+pub fn read_clashes(b: Buffer) -> Vec<Clash> {
+    let out: Vec<Clash> = []
+    let a = FAR
+    let mid = FAR
+    let base: Option<u64> = .None
+    for r in 0..b.lines.len() {
+        let l: view str = b.lines[r]
+        if l.len() < 7 { continue }
+        if is_mark(l, "<<<<<<<") { a = r; mid = FAR; base = .None }
+        else if a == FAR { continue }
+        else if mid == FAR && is_mark(l, "|||||||") { base = .Some(r) }
+        else if mid == FAR && is_mark(l, "=======") { mid = r }
+        else if mid != FAR && is_mark(l, ">>>>>>>") { out.push(Clash { a, base, mid, z: r }); a = FAR }
+    }
+    out
+}
+
+priv fn is_mark(l: str, m: str) -> bool { l.starts_with(m) && (l.len() == 7 || l.byte(7) == ' ') }
+
+/// The lines above and below the middle.
+pub fn Clash.top(c: Clash) -> (u64, u64) { (c.a + 1, c.base ?? c.mid) }
+pub fn Clash.low(c: Clash) -> (u64, u64) { (c.mid + 1, c.z) }
+
+fn Editor.git_clash_files(e: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in e.git.entries { if x.x == "u" { out.push(x.path.clone()) } }
+    out
+}
+
+/// Brings `clashes` up to date with the text on screen.
+fn Editor.git_know_clashes(mut e: Editor) {
+    let b: view Buffer = e.bufs[e.at]
+    let key = "${b.path}\n${b.ver}\n${e.git.serial}"
+    if key == e.git.clashes_for { return }
+    e.git.clashes = []
+    if e.git_name(b.path) is .Some(p) { if e.git.entries.any({ x => x.x == "u" && x.path == p }) { e.git.clashes = read_clashes(b) } }
+    e.git.clashes_for = move key
+}
+
+/// The clash the cursor is in, or the next one.
+fn Editor.git_clash_at(e: Editor) -> Option<u64> {
+    let r = e.bufs[e.at].cur.r
+    let n = e.git.clashes.len()
+    if n == 0 { return .None }
+    for i in 0..n { if r <= e.git.clashes[i].z { return .Some(i) } }
+    .Some(n - 1)
+}
+
+fn Editor.git_open_clash(mut e: Editor) -> bool {
+    e.git_know_clashes()
+    let .Some(i) = e.git_clash_at() else { return false }
+    e.git_open(View.Clash)
+    e.git_to_clash(i)
+    true
+}
+
+/// Opens a file that both sides changed, at its first clash. What git says of it may be older
+/// than the file, so this looks at the text itself.
+fn Editor.git_go_clash(mut e: Editor, file: str) needs { std.sys.Fs } {
+    e.git_go(file, .None)
+    if e.bufs[e.at].path != file { return }
+    e.git.clashes = read_clashes(e.bufs[e.at])
+    e.git.clashes_for = "${e.bufs[e.at].path}\n${e.bufs[e.at].ver}\n${e.git.serial}"
+    if e.git.clashes.is_empty() { e.say("There are no two sides to choose from here. s in Space g g stages the file as it is", Tone.Plain); return }
+    e.git_open(View.Clash)
+    e.git_to_clash(0)
+}
+
+fn Editor.git_to_clash(mut e: Editor, i: u64) {
+    let r = e.git.clashes[i].a
+    e.go(Pos { r, c: 0 })
+    e.set_want()
+    e.git.top = 0
+    let top = r - std.num.min(r, 3)
+    if r < e.bufs[e.at].top || e.git.clashes[i].z >= e.bufs[e.at].top + e.view_h { e.bufs[e.at].top = top }
+}
+
+/// Where the next or previous clash is, for `]h` and `[h`.
+fn Editor.git_next_clash(mut e: Editor, back: bool) -> u64 {
+    let r = e.bufs[e.at].cur.r
+    let n = e.git.clashes.len()
+    if back { for k in 0..n { if e.git.clashes[n - 1 - k].a < r { return n - 1 - k } }; return n - 1 }
+    for i in 0..n { if e.git.clashes[i].a > r { return i } }
+    0
+}
+
+fn Editor.git_clash_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    e.git_know_clashes()
+    let i = e.at
+    if is_escape(k) || k == "q" || k == "i" { e.git_close(); return }
+    if k == "u" { if e.bufs[i].travel(false) { e.clamp(); e.say("Undone", Tone.Plain) } else { e.say("Nothing to undo", Tone.Plain) }; e.git_know_clashes(); if e.git_clash_at() is .Some(j) { e.git_to_clash(j) }; return }
+    if e.git.clashes.is_empty() {
+        if k == "s" || k == "Enter" { e.git_settle() }
+        return
+    }
+    let j = e.git_clash_at() ?? 0
+    let c = e.git.clashes[j]
+    match k {
+        "j" | "n" | "Down" => { e.go(Pos { r: c.a, c: 0 }); let to = e.git_next_clash(false); e.git_to_clash(to) },
+        "k" | "p" | "Up" => { e.go(Pos { r: c.a, c: 0 }); let to = e.git_next_clash(true); e.git_to_clash(to) },
+        "C-d" => e.git.top += 5,
+        "C-u" => e.git.top -= std.num.min(e.git.top, 5),
+        "o" | "t" | "a" => {
+            // In a rebase git has the sides the other way around: the top is what was there.
+            let flip = e.git.op == "rebase"
+            let put: Vec<str> = []
+            let parts: Vec<(u64, u64)> = if k == "a" { [c.top(), c.low()] } else if (k == "o") != flip { [c.top()] } else { [c.low()] }
+            for (from, to) in parts { for r in from..to { put.push(e.bufs[i].lines[r].clone()) } }
+            if put.is_empty() && c.a == 0 && c.z + 1 == e.bufs[i].lines.len() { put.push("") }
+            e.bufs[i].begin()
+            e.bufs[i].splice(c.a, c.z - c.a + 1, move put)
+            e.git.top = 0
+            e.go(Pos { r: std.num.min(c.a, e.bufs[i].last()), c: 0 })
+            e.git_know_clashes()
+            if e.git_clash_at() is .Some(n) { e.git_to_clash(n) }
+            e.say(match k { "o" => "Kept yours. u takes it back", "t" => "Kept theirs. u takes it back", _ => "Kept both. u takes it back" }, Tone.Good)
+        },
+        "s" => e.say("There is still something to decide in this file", Tone.Plain),
+        _ => (),
+    }
+}
+
+/// Saves and stages the file, and goes on to the next one with two sides.
+fn Editor.git_settle(mut e: Editor) needs { std.sys.Fs } {
+    let .Some(path) = e.git_name(e.bufs[e.at].path) else { return }
+    if e.bufs[e.at].dirty() && !e.save(e.at, false) { return }
+    let left = e.git_clash_files()
+    left.retain({ p => p != path })
+    let next = if e.git.op == "rebase" { "Space g c goes on with the rebase" } else { "Space g c commits it" }
+    let what = if left.is_empty() { "All is decided. $next" } else { "${name_of(path)} is staged, ${count_files(left.len())} to go" }
+    e.git_ask("", ["add", "-A", "--", path.clone()], Then.Done { say: what })
+    if left.is_empty() { e.git_close() } else { let f = e.git_file(left[0]); e.git_go_clash(f) }
+}
+
+fn clash_rows(c: Clash) -> u64 { let ((a, b), (x, y)) = (c.top(), c.low()); std.num.max(b - a, y - x) }
+
+/// Both sides next to each other, yours on the left.
+fn draw_clash(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
+    let .Some(i) = e.git_clash_at() else {
+        let _ = put(mut g, Line { y: area.y, end: area.x + area.w, bg: t.mantle }, area.x + 2, "Nothing is left to decide in this file. s saves and stages it", t.of(Ink.Text))
+        return
+    }
+    let c = e.git.clashes[i]
+    let room = area.h - std.num.min(area.h, 1)
+    let n = clash_rows(c)
+    e.git.top = std.num.min(e.git.top, n - std.num.min(n, room))
+    let b: view Buffer = e.bufs[e.at]
+    let flip = e.git.op == "rebase"
+    let half = area.w / 2
+    fill(mut g, area.x, area.y, area.w, area.h, t.base)
+    for side in 0u64..2 {
+        let mine = side == 0
+        let up = mine != flip
+        let (from, to) = if up { c.top() } else { c.low() }
+        let ink = if mine { Ink.Blue } else { Ink.Mauve }
+        let x = area.x + side * half
+        let end = if mine { x + half - 1 } else { area.x + area.w }
+        let head = Line { y: area.y, end, bg: t.base }
+        let label = b.lines[if up { c.a } else { c.z }]
+        let after = put(mut g, head, x + 1, if mine { "Yours" } else { "Theirs" }, t.of(ink), Face.Bold) + 1
+        let name = if label.len() > 8 { label[8..label.len()].clone() } else { "" }
+        if name == "HEAD" { name = if flip { "" } else { e.git.branch.clone() } }
+        // A pull writes the whole id there.
+        if name.len() >= 40 && !name.contains(" ") { name = "commit ${short_id(name)}" }
+        let _ = put(mut g, head, after, shorten(name, end - std.num.min(end, after)), t.of(Ink.Dim))
+        let bg = mix(t.base, t.of(ink), 13)
+        if from == to { let _ = put(mut g, Line { y: area.y + 1, end, bg: t.base }, x + 1, "(nothing)", t.of(Ink.Dim)) }
+        for k in 0..room {
+            let r = from + e.git.top + k
+            if r >= to { break }
+            fill(mut g, x, area.y + 1 + k, end - x, 1, bg)
+            draw_code(mut g, e.langs, Line { y: area.y + 1 + k, end, bg }, x + 1, Row { side: .Both, text: b.lines[r].clone(), lang: b.lang, state: b.state_at(r) }, bg, t)
+        }
+    }
+}

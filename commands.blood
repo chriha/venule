@@ -17,6 +17,7 @@ pub enum Cmd {
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output,
     GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
+    GitLog { file: bool }, GitBlame, GitBranches, GitPull, GitPush, Switch { name: str, how: How },
     /// Presses keys, for commands that already are keys.
     Keys { keys: str },
     /// One key with a name.
@@ -34,7 +35,7 @@ pub const GROUPS: [(str, str); 4] = [("f", "files"), ("g", "git"), ("l", "langua
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 65] = [
+pub const COMMANDS: [Command; 71] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -51,6 +52,12 @@ pub const COMMANDS: [Command; 65] = [
     Command { title: "Show the change here", cmd: Cmd.GitShow, keys: "Space g d", menu: "gd", hint: "show change" },
     Command { title: "Stage the change here", cmd: Cmd.GitStage, keys: "Space g s", menu: "gs", hint: "stage change" },
     Command { title: "Discard the change here", cmd: Cmd.GitDiscard, keys: "Space g x", menu: "gx", hint: "discard change" },
+    Command { title: "History of this file", cmd: Cmd.GitLog { file: true }, ex: "history", keys: "Space g h", menu: "gh", hint: "file history" },
+    Command { title: "All commits", cmd: Cmd.GitLog { file: false }, ex: "log", keys: "Space g l", menu: "gl", hint: "all commits" },
+    Command { title: "Who changed this line", cmd: Cmd.GitBlame, ex: "blame", keys: "Space g b", menu: "gb", hint: "who changed this" },
+    Command { title: "Switch branch, or make one", cmd: Cmd.GitBranches, ex: "branch", keys: "Space g w", menu: "gw", hint: "switch branch" },
+    Command { title: "Pull from the server", cmd: Cmd.GitPull, ex: "pull", keys: "Space g p", menu: "gp", hint: "pull" },
+    Command { title: "Push to the server", cmd: Cmd.GitPush, ex: "push", keys: "Space g P", menu: "gP", hint: "push" },
     Command { title: "Go to definition", cmd: Cmd.Places { find: Find.Definition }, keys: "g d", menu: "ld", hint: "definition" },
     Command { title: "Find uses", cmd: Cmd.Places { find: Find.Uses }, keys: "g r", menu: "lr", hint: "uses" },
     Command { title: "Find implementations", cmd: Cmd.Places { find: Find.Implementations }, keys: "Space l i", menu: "li", hint: "implementations" },
@@ -129,7 +136,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Close => e.close(false),
         .CloseForce => e.close(true),
         .Quit => {
-            if e.git.committing { e.say("Still committing. :qa! quits anyway", Tone.Bad); return }
+            if e.git.committing || !e.git.far_what.is_empty() { e.say("Still ${if e.git.committing { "committing" } else { e.git.far_what.lower() }}. :qa! quits anyway", Tone.Bad); return }
             for j in 0..e.bufs.len() {
                 if e.bufs[j].dirty() {
                     e.at = j
@@ -163,6 +170,12 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .GitShow => e.git_open_change(),
         .GitStage => e.git_stage_here(),
         .GitDiscard => e.git_discard_here(),
+        .GitLog { file } => e.git_open_log(file),
+        .GitBlame => e.git_open_blame(),
+        .GitBranches => e.git_open_branches(),
+        .GitPull => e.git_pull("", false),
+        .GitPush => e.git_push(),
+        .Switch { name, how } => e.git_switch(name, how),
         .Edit { path } => { let _ = e.open_place(path) },
         .Turn { next } => {
             let n = e.bufs.len()
@@ -205,6 +218,9 @@ pub fn Editor.open(mut e: Editor, path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// Whether the only text is one that nobody opened or wrote in.
+fn Editor.is_fresh_text(e: Editor) -> bool { e.bufs.len() == 1 && e.bufs[0].path.is_empty() && e.bufs[0].title.is_empty() && !e.bufs[0].dirty() }
+
 /// The place of `path` in `bufs`, after reading it if it is not open yet.
 pub fn Editor.load(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs } {
     for i in 0..e.bufs.len() { if e.bufs[i].path == path { return .Some(i) } }
@@ -221,7 +237,7 @@ pub fn Editor.load(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs }
     for x in e.reports { if x.path == path { b.given.push(x.problem.clone()) } }
     e.tell(if stamp is .Some(_) { "open" } else { "create" }, path)
     // A nameless buffer nobody wrote in only fills the screen until there is a file.
-    if e.bufs.len() == 1 && e.bufs[0].path.is_empty() && !e.bufs[0].dirty() { e.bufs[0] = move b; return .Some(0) }
+    if e.bufs.len() == 1 && e.is_fresh_text() { e.bufs[0] = move b; return .Some(0) }
     e.bufs.push(move b)
     .Some(e.bufs.len() - 1)
 }
@@ -299,7 +315,7 @@ fn Editor.close(mut e: Editor, force: bool) {
         return
     }
     if e.bufs.len() == 1 {
-        if e.git.committing && !force { e.say("Still committing. :q! quits anyway", Tone.Bad); return }
+        if (e.git.committing || !e.git.far_what.is_empty()) && !force { e.say("Still ${if e.git.committing { "committing" } else { e.git.far_what.lower() }}. :q! quits anyway", Tone.Bad); return }
         e.quit = true
         return
     }

@@ -1,0 +1,668 @@
+/// What happened before: the versions of one file, all commits, one commit as a whole, and who
+/// wrote each line. First what is asked and read, then the keys, then how it looks.
+namespace venule
+
+/// A commit as the lists show it. `path` is the name the file had in it, `from` the one before.
+pub struct Commit {
+    pub id: str,
+    pub when: u64 = 0,
+    pub who: str = "",
+    pub title: str = "",
+    pub refs: str = "",
+    pub path: str = "",
+    pub from: str = "",
+    /// It deleted the file.
+    pub gone: bool = false,
+    /// What it did to the lines that were asked for.
+    pub patch: str = "",
+}
+
+/// The list of commits that is open.
+pub struct Past {
+    /// Whose versions these are; "" for all commits.
+    pub path: str = "",
+    /// Only the ones that touched these lines, counted from 0 in the last commit.
+    pub lines: Option<(u64, u64)> = .None,
+    pub list: Vec<Commit> = [],
+    /// The places in `list` that fit `find`.
+    pub shown: Vec<u64> = [],
+    /// What `list` answers, "" before the first answer; and how many it was allowed to have.
+    pub have: str = "",
+    pub most: u64 = 500,
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    pub find: str = "",
+    pub typing: bool = false,
+    /// The right side compares with the text as it is now.
+    pub now: bool = false,
+    /// This version should open as soon as its text is there.
+    pub open: Option<Commit> = .None,
+}
+
+/// Who wrote each line: a place in `commits`, and the line it was there.
+pub struct Who {
+    pub key: str = "",
+    pub commits: Vec<Commit> = [],
+    /// The commit before each one that had the file, and its name there, or "".
+    pub before: Vec<(str, str)> = [],
+    pub lines: Vec<(u64, u64)> = [],
+}
+
+/// The text with its authors. `rev` is "" for the text as it is now; `back` holds what to return
+/// to from an older one, whose texts are the last ones in `Editor.bufs`.
+pub struct Blame {
+    pub who: Who = Who {},
+    pub path: str = "",
+    pub rev: str = "",
+    pub back: Vec<(str, str)> = [],
+    pub home: u64 = 0,
+    /// The line whose older text is on its way.
+    pub older: Option<u64> = .None,
+}
+
+const MAX_LOG: u64 = 20_000
+const LOG_FORMAT: str = "--format=%x01%H%x02%at%x02%an%x02%D%x02%s"
+
+fn short_id(id: str) -> str { id[0..std.num.min(id.len(), 7)].clone() }
+
+/// How long ago `then` was, both in seconds since 1970.
+pub fn ago(now: u64, then: u64) -> str {
+    let s = now - std.num.min(now, then)
+    let day: u64 = 86_400
+    let (n, what) = if s < 60 { return "just now" }
+        else if s < 3600 { (s / 60, "minute") }
+        else if s < day { (s / 3600, "hour") }
+        else if s < 14 * day { (s / day, "day") }
+        else if s < 60 * day { (s / (7 * day), "week") }
+        else if s < 730 * day { (s / (30 * day), "month") }
+        else { (s / (365 * day), "year") }
+    "$n $what${if n == 1 { "" } else { "s" }} ago"
+}
+
+/// Reads what `git log` prints in `LOG_FORMAT`: with `-z` and the names of the files, or with
+/// the patches of single lines.
+pub fn read_log(text: str, path: str, patches: bool) -> Vec<Commit> {
+    let out: Vec<Commit> = []
+    let name = path.clone()
+    for part in text.split("\u{1}") {
+        let end = part.find(if patches { "\n" } else { "\0" }) ?? part.len()
+        let w = part[0..end].clone().split("\u{2}")
+        if w.len() < 5 { continue }
+        let c = Commit { id: w[0].clone(), when: std.text.parse_u64(w[1]) ?? 0, who: w[2].clone(), refs: w[3].clone(), title: w[4].clone(), path: name.clone() }
+        let rest = part[std.num.min(end + 1, part.len())..part.len()].clone()
+        if patches { c.patch = rest } else {
+            let f = rest.split("\0")
+            let sign = f[0].trim()
+            if (sign.starts_with("R") || sign.starts_with("C")) && f.len() > 2 { c.from = f[1].clone(); c.path = f[2].clone(); name = f[1].clone() }
+            else if f.len() > 1 && !path.is_empty() { c.path = f[1].clone(); c.gone = sign == "D" }
+        }
+        out.push(move c)
+    }
+    out
+}
+
+/// Reads `git blame --porcelain`.
+pub fn read_blame(text: str) -> Who {
+    let w = Who {}
+    let i: u64 = 0
+    let head = true
+    let line: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let l = text[at..end].clone()
+        at = end + 1
+        if head {
+            let f = l.split(" ")
+            if f.len() < 3 { continue }
+            line = std.num.max(std.text.parse_u64(f[1]) ?? 1, 1) - 1
+            if i >= w.commits.len() || w.commits[i].id != f[0] {
+                i = w.commits.find_index({ c => c.id == f[0] }) ?? w.commits.len()
+                if i == w.commits.len() { w.commits.push(Commit { id: f[0].clone() }); w.before.push(("", "")) }
+            }
+            head = false
+        } else if l.starts_with("\t") { w.lines.push((i, line)); head = true }
+        else if l.starts_with("author ") { w.commits[i].who = l[7..l.len()].clone() }
+        else if l.starts_with("author-time ") { w.commits[i].when = std.text.parse_u64(l[12..l.len()]) ?? 0 }
+        else if l.starts_with("summary ") { w.commits[i].title = l[8..l.len()].clone() }
+        else if l.starts_with("filename ") { w.commits[i].path = plain_name(l[9..l.len()].clone()) }
+        else if l.starts_with("previous ") {
+            let z = l.find_from(" ", 9) ?? l.len()
+            w.before[i] = (l[9..z].clone(), plain_name(l[std.num.min(z + 1, l.len())..l.len()].clone()))
+        }
+    }
+    w
+}
+
+/// A name without the quotes and escapes git puts around one with unusual characters.
+pub fn plain_name(s: str) -> str {
+    if s.len() < 2 || !s.starts_with("\"") || !s.ends_with("\"") { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < s.len() - 1 {
+        let x = s.byte(i)
+        if x != '\\' || i + 2 >= s.len() { out.push_byte(x); i += 1; continue }
+        let y = s.byte(i + 1)
+        if y >= '0' && y <= '3' && i + 4 < s.len() {
+            let n = (y - '0').to_u32() * 64 + (s.byte(i + 2) - '0').to_u32() * 8 + (s.byte(i + 3) - '0').to_u32()
+            out.push_byte(n.to_u8())
+            i += 4
+            continue
+        }
+        out.push_byte(match y { 'n' => 10, 't' => 9, 'r' => 13, 'a' => 7, 'b' => 8, 'v' => 11, 'f' => 12, _ => y })
+        i += 2
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The line of the old text that line `r` of the new one was, or stands for.
+pub fn line_before(hunks: Vec<Hunk>, r: u64) -> Option<u64> {
+    let out = r
+    for h in hunks {
+        if r < h.b { break }
+        if r < h.b + h.bn { return if r - h.b < h.an { .Some(h.a + r - h.b) } else { .None } }
+        out = h.a + h.an + (r - h.b - h.bn)
+    }
+    .Some(out)
+}
+
+// --- Opening ---
+
+/// The name the last commit has for the file on screen.
+fn Editor.git_old_name(e: Editor) -> Option<str> {
+    let b: view Buffer = e.bufs[e.at]
+    let name = e.git_name(if b.path.is_empty() { b.was } else { b.path })?
+    for x in e.git.entries { if x.path == name && !x.from.is_empty() { return .Some(x.from.clone()) } }
+    .Some(name)
+}
+
+/// All commits, or the ones of the file on screen, or of the selected lines.
+pub fn Editor.git_open_log(mut e: Editor, file: bool) {
+    let past = Past {}
+    if e.git.oid.is_empty() { e.say("There are no commits yet", Tone.Plain); return }
+    if file {
+        let .Some(name) = e.git_old_name() else { e.say("This file has no name yet", Tone.Plain); return }
+        past.path = name
+        if e.mode == Mode.Visual || e.mode == Mode.Lines {
+            let s = e.selected()
+            let (a, z) = (FAR, 0u64)
+            e.git_marks()
+            if !e.git.here.tracked || !e.git_ready() { e.say("These lines are not in a commit yet", Tone.Plain); return }
+            for r in s.a.r..s.z.r + 1 {
+                let .Some(x) = line_before(e.git.marks.hunks, r) else { continue }
+                let .Some(y) = line_before(e.git.staged, x) else { continue }
+                a = std.num.min(a, y)
+                z = std.num.max(z, y)
+            }
+            if a == FAR { e.say("These lines are not in a commit yet", Tone.Plain); return }
+            past.lines = .Some((a, z))
+        }
+    }
+    e.git_open(View.Log)
+    e.git.past = move past
+}
+
+pub fn Editor.git_open_blame(mut e: Editor) {
+    let .Some(name) = e.git_old_name() else { e.say("This file has no name yet", Tone.Plain); return }
+    if e.git.oid.is_empty() || !e.bufs[e.at].title.is_empty() { e.say(if e.git.oid.is_empty() { "There are no commits yet" } else { "This is an old version. Look from the file itself" }, Tone.Plain); return }
+    e.git_open(View.Blame)
+    e.git.blame = Blame { path: name, home: e.at }
+}
+
+fn Editor.git_open_show(mut e: Editor, c: Commit) {
+    if e.git.view is .Show { return }
+    e.git.shown = c.clone()
+    e.git.show_back = e.git.view
+    e.git.pick = false
+    e.git.view = View.Show
+}
+
+/// Takes the older texts away again that `Blame` brought.
+fn Editor.git_end_blame(mut e: Editor) {
+    if !e.bufs.any({ b => b.temp }) { return }
+    e.bufs.retain({ b => !b.temp })
+    e.at = std.num.min(e.git.blame.home, e.bufs.len() - 1)
+}
+
+// --- Asking ---
+
+fn Past.key(p: Past) -> str { "${p.path}\n${if p.lines is .Some((a, z)) { "$a $z" } else { "" }}\n${p.most}" }
+
+fn Editor.git_follow_log(mut e: Editor) needs { std.sys.Fs } {
+    let known = !e.git.past.have.is_empty()
+    if known && e.git.past.list.len() >= e.git.past.most && e.git.past.most < MAX_LOG {
+        // More when the end comes into sight, and everything for a search.
+        if !e.git.past.find.is_empty() { e.git.past.most = MAX_LOG }
+        else if e.git.past.sel + 50 > e.git.past.list.len() { e.git.past.most = std.num.min(e.git.past.most * 4, MAX_LOG) }
+    }
+    let p: view Past = e.git.past
+    let key = p.key()
+    if p.have != key {
+        let args: Vec<str> = ["log", LOG_FORMAT, "-n", "${p.most}"]
+        if p.lines is .Some((a, z)) { args.append_move(["--no-ext-diff", "--no-color", "-L", "${a + 1},${z + 1}:${p.path}"]) }
+        else if p.path.is_empty() { args.push("-z") }
+        else { args.append_move(["-z", "--follow", "--name-status", "--", p.path.clone()]) }
+        e.git_ask("log", args, Then.Log { key })
+    }
+    if e.git.past.open.clone() is .Some(c) {
+        if e.git_want(c.path, "${c.id}:${c.path}") { e.git.past.open = .None; e.git_open_version(c); return }
+    }
+    if e.git.past.now { e.git_compare_now() } else { e.git_ask_patch() }
+}
+
+fn Past.commit(p: Past) -> Option<Commit> { if p.sel < p.shown.len() { .Some(p.list[p.shown[p.sel]].clone()) } else { .None } }
+
+/// The commit whose changes should be on screen, and whether all of them.
+fn Editor.git_wanted(e: Editor) -> Option<(Commit, bool)> {
+    match e.git.view {
+        .Show => .Some((e.git.shown.clone(), true)),
+        .Log => .Some((e.git.past.commit()?, e.git.past.path.is_empty())),
+        _ => .None,
+    }
+}
+
+fn patch_key(c: Commit, whole: bool) -> str { "show ${c.id} ${if whole { "" } else { c.path }}" }
+
+fn Editor.git_ask_patch(mut e: Editor) {
+    let .Some((c, whole)) = e.git_wanted() else { if !(e.git.past.have.is_empty()) { e.git.diff = Diff {} }; return }
+    let key = patch_key(c, whole)
+    if e.git.diff.key == key { return }
+    if !whole && !c.patch.is_empty() {
+        let rows = rows_from_patch(e.langs, c.patch)
+        rows.retain({ r => !(r.side is .File) })
+        e.git.diff = Diff { key, rows }
+        return
+    }
+    // A merge shows what it brought to the branch it went into.
+    let args: Vec<str> = ["show", "-m", "--first-parent", "--no-ext-diff", "--no-color", "-M", "-U3", if whole { "--format=%B%x00" } else { "--format=" }, c.id.clone(), "--"]
+    if !whole { args.push(c.path.clone()); if !c.from.is_empty() { args.push(c.from.clone()) } }
+    // Only one at a time, so that holding `j` does not leave a queue behind.
+    e.git_ask("show", args, Then.Shown { key, whole })
+}
+
+fn Editor.git_take_patch(mut e: Editor, key: str, whole: bool, good: bool, text: str) {
+    let .Some((c, all)) = e.git_wanted() else { return }
+    if patch_key(c, all) != key || (e.git.view is .Log && e.git.past.now) { return }
+    let rows: Vec<Row> = []
+    let at: u64 = 0
+    if whole {
+        at = text.find("\0") ?? 0
+        for l in text[0..at].trim_end().split("\n") { rows.push(Row { side: .Note, text: plain_line(l), b: rows.len() }) }
+        at += 1
+    }
+    let more = rows_from_patch(e.langs, text[std.num.min(at, text.len())..text.len()].clone())
+    // A single file needs no name above it.
+    if !whole { more.retain({ r => !(r.side is .File) }) }
+    if whole && !more.is_empty() { rows.push(Row { side: .Note }) }
+    rows.append_move(move more)
+    e.git.diff = Diff { key: key.clone(), rows, note: if !good { "Git could not show this commit" } else if !c.from.is_empty() { "Moved from ${c.from}" } else { "No lines changed" } }
+}
+
+/// The selected version beside the text as it is now.
+fn Editor.git_compare_now(mut e: Editor) needs { std.sys.Fs } {
+    let .Some(c) = e.git.past.commit() else { e.git.diff = Diff {}; return }
+    let b: view Buffer = e.bufs[e.at]
+    let key = "now ${c.id} ${b.ver} ${b.path}"
+    if e.git.diff.key == key { return }
+    let spec = "${c.id}:${c.path}"
+    if !c.gone && !e.git_want(c.path, spec) { return }
+    let old = if c.gone { Option.Some(e.langs.buffer(c.path, "")) } else { e.git_text(c.path, spec) }
+    let new = Buffer.from_text("", e.bufs[e.at].to_text())
+    new.lang = e.bufs[e.at].lang
+    e.git.diff = e.git_diff_of(key, old, .Some(move new))
+    if e.git.diff.rows.is_empty() && e.git.diff.old is .Some(_) { e.git.diff.note = "The same as now" }
+}
+
+/// The difference between two texts, ready to draw.
+fn Editor.git_diff_of(e: Editor, key: str, old: Option<Buffer>, new: Option<Buffer>) -> Diff {
+    let d = Diff { key: key.clone(), note: "Not text, or too long to show" }
+    let .Some(o) = old else { return d }
+    let .Some(n) = new else { return d }
+    let hunks = hunks_of(o, n)
+    let (one, two) = (o.clone(), n.clone())
+    d.rows = rows_of(e.langs, mut one, mut two, hunks)
+    d.hunks = hunks
+    d.old = .Some(move one)
+    d.new = .Some(move two)
+    d.note = "No lines changed"
+    d
+}
+
+fn Editor.git_take_log(mut e: Editor, key: str, good: bool, text: str) {
+    if e.git.past.key() != key { return }
+    let first = e.git.past.have.is_empty()
+    e.git.past.list = if good { read_log(text, e.git.past.path, e.git.past.lines is .Some(_)) } else { [] }
+    e.git.past.have = key.clone()
+    e.git.past.fit()
+    if first { e.git.diff = Diff {} }
+}
+
+/// Finds the commits for what was typed: by title, author or id.
+fn Past.fit(mut p: Past) {
+    p.shown.clear()
+    for i in 0..p.list.len() {
+        let c: view Commit = p.list[i]
+        if p.find.is_empty() || find_in(c.title, p.find, 0) != FAR || find_in(c.who, p.find, 0) != FAR || find_in(c.refs, p.find, 0) != FAR || c.id.starts_with(p.find) { p.shown.push(i) }
+    }
+    if p.sel >= p.shown.len() { p.sel = std.num.max(p.shown.len(), 1) - 1 }
+}
+
+/// Opens an old version as a text without a name of its own, so that it cannot be saved over
+/// the file by accident.
+fn Editor.git_open_version(mut e: Editor, c: Commit) {
+    let spec = "${c.id}:${c.path}"
+    let title = "${name_of(c.path)} at ${short_id(c.id)}"
+    let r = e.bufs[e.at].cur.r
+    let was = if e.bufs[e.at].path.is_empty() { e.bufs[e.at].was.clone() } else { e.bufs[e.at].path.clone() }
+    if e.bufs.find_index({ b => b.title == title && b.was == was }) is .Some(i) { e.git_close(); e.at = i; return }
+    let .Some(b) = e.git_text(c.path, spec) else { e.say("This version is not text, or too long to open", Tone.Bad); return }
+    e.git_close()
+    b.path = ""
+    b.title = title.clone()
+    b.was = was
+    b.cur = Pos { r: std.num.min(r, b.last()), c: 0 }
+    e.bufs.push(move b)
+    e.at = e.bufs.len() - 1
+    e.set_want()
+    e.say("$title, from ${ago(e.now, c.when)}. :q closes it", Tone.Plain)
+}
+
+// --- Who wrote it ---
+
+fn Editor.git_follow_blame(mut e: Editor) {
+    if e.git.blame.older is .Some(r) { e.git_go_older(r) }
+    let b: view Buffer = e.bufs[e.at]
+    let path = e.git.blame.path.clone()
+    let rev = e.git.blame.rev.clone()
+    let key = "$path $rev ${if rev.is_empty() { b.ver } else { 0u64 }}"
+    if e.git.blame.who.key != key && !e.git.runs.any({ r => r.name == "blame" }) {
+        // The text on screen goes along, so lines nobody committed yet are told apart.
+        let args: Vec<str> = if rev.is_empty() { ["blame", "--porcelain", "--contents", "-", "--", path.clone()] } else { ["blame", "--porcelain", rev.clone(), "--", path.clone()] }
+        let input = if rev.is_empty() { b.to_text() } else { "" }
+        e.git.runs.push(Run { name: "blame", dir: e.git.root.clone(), args, input, then: Then.Authors { key, line: false } })
+    }
+}
+
+/// The authors for the end of the cursor's line, as of the last commit.
+fn Editor.git_follow_line(mut e: Editor) {
+    if !e.set.author || e.git.oid.is_empty() || !e.git.here.tracked || no_blob(e.git.here.head) { return }
+    let .Some(path) = e.git_old_name() else { return }
+    let key = "$path ${e.git.oid}"
+    if e.git.authors.key == key { return }
+    e.git_ask("authors", ["blame", "--porcelain", "HEAD", "--", path], Then.Authors { key, line: true })
+}
+
+fn Editor.git_take_authors(mut e: Editor, key: str, line: bool, good: bool, text: str) {
+    let who = if good { read_blame(text) } else { Who {} }
+    who.key = key.clone()
+    if line { e.git.authors = move who; return }
+    if !good { if e.git.view is .Blame { e.git_close(); e.say("This file has no commits yet", Tone.Plain) }; return }
+    e.git.blame.who = move who
+}
+
+/// Whose line `r` of the text in `Blame` is.
+fn Blame.commit(b: Blame, r: u64) -> Option<u64> { if r < b.who.lines.len() { .Some(b.who.lines[r].0) } else { .None } }
+
+/// Goes to the text before the commit that wrote line `r`, on the line it was then.
+fn Editor.git_go_older(mut e: Editor, r: u64) {
+    let .Some(i) = e.git.blame.commit(r) else { e.git.blame.older = .None; return }
+    let (id, path) = e.git.blame.who.before[i].clone()
+    let c = e.git.blame.who.commits[i].clone()
+    let line = e.git.blame.who.lines[r].1
+    let zero = no_blob(c.id)
+    let one = e.git_want(path, "$id:$path")
+    let two = zero || e.git_want(c.path, "${c.id}:${c.path}")
+    if !one || !two { return }
+    e.git.blame.older = .None
+    let .Some(old) = e.git_text(path, "$id:$path") else { e.say("The text before is too long to show", Tone.Bad); return }
+    let hunks = if zero { hunks_of(old, e.bufs[e.at]) } else if e.git_text(c.path, "${c.id}:${c.path}") is .Some(new) { hunks_of(old, new) } else { [] }
+    // A line that was new has no place there, so go to where it came in.
+    let to = line
+    while to > 0 && line_before(hunks, to) is .None { to -= 1 }
+    old.path = ""
+    old.title = "${name_of(path)} before ${if zero { "your changes" } else { short_id(c.id) }}"
+    old.was = e.bufs[e.git.blame.home].path.clone()
+    old.temp = true
+    old.cur = Pos { r: std.num.min(line_before(hunks, to) ?? 0, old.last()), c: 0 }
+    old.top = old.cur.r - std.num.min(old.cur.r, e.view_h / 2)
+    e.bufs.push(move old)
+    e.at = e.bufs.len() - 1
+    let here = (e.git.blame.rev.clone(), e.git.blame.path.clone())
+    e.git.blame.back.push(here)
+    e.git.blame.rev = id
+    e.git.blame.path = path
+    e.git.blame.who = Who {}
+}
+
+/// The author at the end of the cursor's line, if the settings ask for it.
+fn Editor.git_line_author(e: Editor) -> str {
+    if !e.set.author || !e.git.here.tracked || e.git.authors.lines.is_empty() || e.git.oid.is_empty() { return "" }
+    let r = e.bufs[e.at].cur.r
+    let mine = "You, not committed yet"
+    for h in e.git.marks.hunks { if r >= h.b && r < h.b + h.bn { return mine } }
+    let .Some(x) = line_before(e.git.marks.hunks, r) else { return mine }
+    for h in e.git.staged { if x >= h.b && x < h.b + h.bn { return mine } }
+    let .Some(y) = line_before(e.git.staged, x) else { return mine }
+    if y >= e.git.authors.lines.len() || !e.git.authors.key.ends_with(e.git.oid) { return "" }
+    let c: view Commit = e.git.authors.commits[e.git.authors.lines[y].0]
+    "${c.who}, ${ago(e.now, c.when)} · ${c.title}"
+}
+
+// --- Keys ---
+
+/// Keys that scroll the difference. False for any other.
+fn Diff.scroll(mut d: Diff, k: str) -> bool {
+    let n = d.rows.len()
+    match k {
+        "j" | "Down" => d.top += 1,
+        "k" | "Up" => d.top -= std.num.min(d.top, 1),
+        "C-d" | " " => d.top += 10,
+        "C-u" => d.top -= std.num.min(d.top, 10),
+        "g" | "Home" => d.top = 0,
+        "G" | "End" => d.top = n,
+        _ => return false,
+    }
+    // Drawing keeps the last rows on screen.
+    d.top = std.num.min(d.top, n)
+    true
+}
+
+fn Editor.git_copy_id(mut e: Editor, id: str) {
+    if no_blob(id) { e.say("This is not in a commit yet", Tone.Plain); return }
+    e.reg = id.clone()
+    e.reg_line = false
+    e.say("${short_id(id)} copied. p puts the whole id in", Tone.Plain)
+}
+
+fn Editor.git_log_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    if e.git.past.typing {
+        match k {
+            "Enter" => { e.git.past.typing = false; return },
+            "BS" => { if e.git.past.find.is_empty() { e.git.past.typing = false }; let n = last_char(e.git.past.find); e.git.past.find = e.git.past.find[0..n].clone() },
+            "C-u" => e.git.past.find = "",
+            "Up" | "Down" => { e.git.past.typing = false; e.git_log_key(k); return },
+            _ => if is_escape(k) { e.git.past.find = ""; e.git.past.typing = false } else if is_text(k) { e.git.past.find.push(k) } else { return },
+        }
+        // The commit under the cursor stays where it is found, if it still is.
+        let id = if e.git.past.commit() is .Some(c) { c.id.clone() } else { "" }
+        e.git.past.fit()
+        for i in 0..e.git.past.shown.len() { if e.git.past.list[e.git.past.shown[i]].id == id { e.git.past.sel = i } }
+        return
+    }
+    if e.git.pick {
+        if e.git.diff.scroll(k) { return }
+        if is_escape(k) || k == "h" || k == "Left" || k == "Tab" || k == "q" { e.git.pick = false; return }
+    }
+    let n = e.git.past.shown.len()
+    let i = e.git.past.sel
+    match k {
+        "j" | "Down" | "C-n" => { if i + 1 < n { e.git.past.sel = i + 1 }; return },
+        "k" | "Up" | "C-p" => { e.git.past.sel = i - std.num.min(i, 1); return },
+        "g" | "Home" => { e.git.past.sel = 0; return },
+        "G" | "End" => { e.git.past.sel = std.num.max(n, 1) - 1; return },
+        "C-d" => { e.git.diff.top += 8; return },
+        "C-u" => { e.git.diff.top -= std.num.min(e.git.diff.top, 8); return },
+        "/" => { e.git.past.typing = true; return },
+        ":" => { e.git_close(); e.run(Cmd.Commands); return },
+        _ => if is_escape(k) || k == "q" {
+            if e.git.past.find.is_empty() { e.git_close() } else { e.git.past.find = ""; e.git.past.fit() }
+            return
+        },
+    }
+    let .Some(c) = e.git.past.commit() else { return }
+    let file = !e.git.past.path.is_empty()
+    match k {
+        "Enter" => {
+            if !file { e.git_open_show(c); return }
+            if e.git.past.lines is .Some(_) { e.git_open_show(c); return }
+            if c.gone { e.say("This commit deleted the file", Tone.Plain); return }
+            e.git.past.open = .Some(c)
+        },
+        "o" => e.git_open_show(c),
+        "=" => {
+            if !file || e.git.past.lines is .Some(_) { e.say("This compares versions of one file. Space g h shows them", Tone.Plain); return }
+            e.git.past.now = !e.git.past.now
+            e.git.diff = Diff {}
+        },
+        "l" | "Right" | "Tab" => if !e.git.diff.rows.is_empty() { e.git.pick = true },
+        "y" => e.git_copy_id(c.id),
+        _ => (),
+    }
+}
+
+fn Editor.git_show_key(mut e: Editor, k: str) {
+    if e.git.diff.scroll(k) { return }
+    match k {
+        "y" => { let id = e.git.shown.id.clone(); e.git_copy_id(id) },
+        "n" | "p" => {
+            let at = e.git.diff.top
+            let to = at
+            for i in 0..e.git.diff.rows.len() {
+                if !(e.git.diff.rows[i].side is .File) { continue }
+                if k == "n" && i > at { to = i; break }
+                if k == "p" && i < at { to = i }
+            }
+            e.git.diff.top = to
+        },
+        _ => if is_escape(k) || k == "q" || k == "h" { e.git.view = e.git.show_back; e.git.diff = Diff {} },
+    }
+}
+
+fn Editor.git_blame_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let r = e.bufs[e.at].cur.r
+    match k {
+        "j" | "k" | "Down" | "Up" | "C-d" | "C-u" | "G" | "{" | "}" => {
+            e.git.view = View.None
+            e.press(k, false)
+            e.git.view = View.Blame
+            return
+        },
+        "g" | "Home" => { e.go(Pos { r: 0, c: 0 }); return },
+        "l" | "Right" => {
+            let .Ok((rev, path)) = try e.git.blame.back.pop() else { e.say("This is the text as it is now", Tone.Plain); return }
+            e.git.blame.rev = rev
+            e.git.blame.path = path
+            e.git.blame.who = Who {}
+            let _ = try e.bufs.pop()
+            e.at = if e.git.blame.back.is_empty() { e.git.blame.home } else { e.bufs.len() - 1 }
+            return
+        },
+        _ => if is_escape(k) || k == "q" { e.git_close(); return },
+    }
+    let .Some(i) = e.git.blame.commit(r) else { return }
+    let c = e.git.blame.who.commits[i].clone()
+    match k {
+        "Enter" | "o" => if no_blob(c.id) { e.say("This line is not in a commit yet", Tone.Plain) } else { e.git_open_show(c) },
+        "h" | "Left" => {
+            if e.git.blame.who.before[i].0.is_empty() { e.say("The file began with this commit", Tone.Plain); return }
+            e.git.blame.older = .Some(r)
+        },
+        "y" => e.git_copy_id(c.id),
+        _ => (),
+    }
+}
+
+// --- How it looks ---
+
+/// Two rows for each commit: its title, and below it the id, the age and the author.
+fn draw_commits(mut g: terminal.Grid, list: Vec<Commit>, which: Vec<u64>, area: Box, top: u64, sel: u64, on: u32, now: u64, ground: u32, t: Theme) {
+    for k in 0..(area.h + 1) / 2 {
+        let i = top + k
+        if i >= which.len() { break }
+        let c: view Commit = list[which[i]]
+        let me = i == sel
+        let y = area.y + k * 2
+        let two = k * 2 + 1 < area.h
+        let bg = if me { on } else { ground }
+        if me { fill(mut g, area.x, y, area.w, if two { 2 } else { 1 }, bg) }
+        let end = area.x + area.w - 1
+        let _ = put(mut g, Line { y, end, bg }, area.x + 1, shorten(c.title, area.w - 2), t.of(Ink.Text), if me { Face.Bold } else { Face.Plain })
+        if !two { break }
+        let l = Line { y: y + 1, end, bg }
+        let soft = t.of(if me { Ink.Sub } else { Ink.Dim })
+        let _ = put(mut g, l, area.x + 1, short_id(c.id), soft)
+        let _ = put(mut g, l, area.x + 10, ago(now, c.when), soft)
+        let x = put(mut g, l, area.x + 25, shorten(c.who, 24), soft) + 2
+        if !c.refs.is_empty() && x + 4 < end { let _ = put(mut g, l, x, shorten(c.refs.replace("HEAD -> ", ""), end - x), t.of(Ink.Pink)) }
+    }
+}
+
+fn draw_log(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) {
+    let wide = area.w >= 100
+    let lw = if wide { std.num.min(62, area.w * 47 / 100) } else { area.w }
+    if e.git.pick && !wide { draw_diff(mut g, mut e, area, false, t); return }
+    if e.git.past.shown.is_empty() {
+        let note = if e.git.past.have.is_empty() { "Looking…" } else if !e.git.past.find.is_empty() { "No commit fits" } else { "This file is not in a commit yet" }
+        let _ = put(mut g, Line { y: area.y, end: area.x + area.w, bg: t.mantle }, area.x + 1, note, t.of(Ink.Dim))
+        return
+    }
+    let rows = std.num.max(area.h / 2, 1)
+    if e.git.past.sel < e.git.past.top { e.git.past.top = e.git.past.sel }
+    if e.git.past.sel >= e.git.past.top + rows { e.git.past.top = e.git.past.sel + 1 - rows }
+    let p: view Past = e.git.past
+    draw_commits(mut g, p.list, p.shown, Box.at(area.x, area.y, lw, area.h), p.top, p.sel, if e.git.pick { t.surf0 } else { mix(t.mantle, hue, 22) }, e.now, t.mantle, t)
+    if wide { draw_diff(mut g, mut e, Box.at(area.x + lw + 1, area.y, area.w - lw - 1, area.h), false, t) }
+}
+
+/// Columns the authors take beside the text on a screen `w` wide.
+fn Editor.blame_w(e: Editor, w: u64) -> u64 {
+    let on = e.git.view is .Blame || (e.git.view is .Show && e.git.show_back is .Blame)
+    if !on || w < 60 { 0 } else { std.num.min(28, w / 4) }
+}
+
+fn draw_authors(mut g: terminal.Grid, e: Editor, w: u64, h: u64, t: Theme) {
+    if w == 0 { return }
+    let b: view Buffer = e.bufs[e.at]
+    let who: view Who = e.git.blame.who
+    let here = e.git.blame.commit(b.cur.r) ?? FAR
+    fill(mut g, 0, 0, w, h, t.mantle)
+    if who.key.is_empty() { let _ = put(mut g, Line { y: 0, end: w, bg: t.mantle }, 1, "Looking…", t.of(Ink.Dim)); return }
+    for y in 0..h {
+        let r = b.top + y
+        let .Some(i) = e.git.blame.commit(r) else { break }
+        let same = i == here
+        let bg = if same { mix(t.mantle, t.of(Ink.Pink), 20) } else { t.mantle }
+        if same { fill(mut g, 0, y, w - 1, 1, bg) }
+        if y > 0 && e.git.blame.commit(r - 1) == Option.Some(i) { continue }
+        let c: view Commit = who.commits[i]
+        let mine = no_blob(c.id)
+        let when = if mine { "not committed" } else { ago(e.now, c.when) }
+        let x = w - 2 - std.num.min(w - 2, when.str_width())
+        let l = Line { y, end: w - 1, bg }
+        let _ = put(mut g, l, 1, shorten(if mine { "You" } else { c.who.clone() }, x - std.num.min(x, 2)), t.of(if mine { Ink.Pink } else if same { Ink.Text } else { Ink.Sub }), if same { Face.Bold } else { Face.Plain })
+        let _ = put(mut g, l, x, when, t.of(if same { Ink.Text } else { Ink.Dim }))
+    }
+}
+
+fn draw_blame(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
+    let .Some(i) = e.git.blame.commit(e.bufs[e.at].cur.r) else { return }
+    let c: view Commit = e.git.blame.who.commits[i]
+    let l = Line { y: area.y, end: area.x + area.w - 1, bg: t.mantle }
+    if no_blob(c.id) { let _ = put(mut g, l, area.x + 2, "You changed this line and have not committed it yet", t.of(Ink.Text)); return }
+    let _ = put(mut g, l, area.x + 2, shorten(c.title, area.w - 4), t.of(Ink.Text), Face.Bold)
+    if area.h < 2 { return }
+    let l = Line { y: area.y + 1, end: l.end, bg: t.mantle }
+    let x = put(mut g, l, area.x + 2, c.who, t.of(Ink.Sub)) + 2
+    x = put(mut g, l, x, ago(e.now, c.when), t.of(Ink.Dim)) + 2
+    let _ = put(mut g, l, x, short_id(c.id), t.of(Ink.Dim))
+}

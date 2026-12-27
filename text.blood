@@ -20,6 +20,11 @@ pub struct Step {
 
 pub struct Buffer {
     pub path: str,
+    /// For an old version of a file: what to call it, since it has no path, and the file it was.
+    /// `temp` ones go away with the panel that brought them.
+    pub title: str = "",
+    pub was: str = "",
+    pub temp: bool = false,
     pub lang: Lang = Lang.Text,
     pub lines: Vec<str>,
     pub cur: Pos = Pos { r: 0, c: 0 },

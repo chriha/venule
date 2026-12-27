@@ -57,6 +57,8 @@ pub struct Editor {
     pub leaving_ver: u64 = 0,
     /// The time of the key being handled, in nanoseconds.
     pub clock: u64 = 0,
+    /// Seconds since 1970, for telling how old something is.
+    pub now: u64 = 0,
     /// Set once the keys have paused long enough for the panel of possible next keys.
     pub panel: bool = false,
     pub view_h: u64 = 20,

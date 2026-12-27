@@ -1,0 +1,108 @@
+/// What git prints about commits, authors, branches and both sides of a merge, and the keys on it.
+namespace venule
+
+test "the versions of a file, across a rename" {
+    let c = read_log("\u{1}aaaaaaaaaa\u{2}1700000000\u{2}Ada\u{2}HEAD -> main\u{2}three\0\nM\0b.txt\0\u{1}bbbbbbbbbb\u{2}1600000000\u{2}Bo\u{2}\u{2}two\0\nR100\0a.txt\0b.txt\0\u{1}cccccccccc\u{2}1500000000\u{2}Bo\u{2}\u{2}a merge\0\u{1}dddddddddd\u{2}1400000000\u{2}Bo\u{2}\u{2}one\0\nA\0a.txt\0", "b.txt", false)
+    let got: Vec<str> = []
+    for x in c { got.push("${x.title}:${x.path}:${x.from}") }
+    std.test.assert_eq_str("names", std.text.join(got, "|"), "three:b.txt:|two:b.txt:a.txt|a merge:a.txt:|one:a.txt:")
+    assert c[0].when == 1700000000 && c[0].who == "Ada" && c[0].refs == "HEAD -> main"
+}
+
+test "filtering commits" {
+    let p = Past { list: [Commit { id: "abc", title: "Fix the lock", who: "Ada" }, Commit { id: "def", title: "Add tests", who: "Bo" }], sel: 1 }
+    p.fit()
+    assert p.shown.len() == 2 && p.sel == 1
+    p.find = "ada"
+    p.fit()
+    assert p.shown.len() == 1 && p.shown[0] == 0 && p.sel == 0
+    p.find = "de"
+    p.fit()
+    assert p.shown.len() == 1 && p.shown[0] == 1
+}
+
+test "authors" {
+    let one = "1111111111111111111111111111111111111111"
+    let two = "2222222222222222222222222222222222222222"
+    let w = read_blame("$one 4 1 1\nauthor Ada L\nauthor-time 1700000000\nsummary First\nprevious $two \"\\303\\244 b.txt\"\nfilename new.txt\n\ttext\n$two 1 2 2\nauthor Bo\nauthor-time 5\nsummary author of all\nboundary\nfilename old.txt\n\tauthor x\n$two 2 3\n\t\n$one 9 4 1\n\tlast\n")
+    assert w.lines == [(0u64, 3u64), (1, 0), (1, 1), (0, 8)]
+    assert w.commits.len() == 2 && w.commits[0].who == "Ada L" && w.commits[1].title == "author of all" && w.commits[1].path == "old.txt"
+    assert w.before[0] == (two, "ä b.txt") && w.before[1].0.is_empty()
+}
+
+test "lines go back to where they were" {
+    // Line 2 replaced, two new ones after 4, one deleted at the end.
+    let h = hunks_of(Buffer.from_text("", "a\nb\nc\nd\ne\nf\n"), Buffer.from_text("", "a\nB\nc\nd\nx\ny\ne\n"))
+    assert line_before(h, 0) == Option.Some(0) && line_before(h, 1) == Option.Some(1)
+    assert line_before(h, 4) is .None && line_before(h, 5) is .None && line_before(h, 6) == Option.Some(4)
+}
+
+test "how long ago" {
+    std.test.assert_eq_str("times", "${ago(100, 90)}, ${ago(100, 200)}, ${ago(7300, 100)}, ${ago(3700, 0)}, ${ago(864_000, 0)}, ${ago(2_592_000, 0)}, ${ago(94_608_000, 0)}", "just now, just now, 2 hours ago, 1 hour ago, 10 days ago, 4 weeks ago, 3 years ago")
+}
+
+test "branches" {
+    let b = read_branches("refs/remotes/origin/new\0 \08\0\nrefs/heads/topic\0 \07\0ahead 2, behind 1\nrefs/heads/main\0*\06\0\nrefs/remotes/origin/main\0 \06\0\nrefs/remotes/origin/HEAD\0 \06\0\n")
+    let got: Vec<str> = []
+    for x in b { got.push("${x.name} ${x.far} ${x.note}") }
+    std.test.assert_eq_str("rows", std.text.join(got, "|"), "main false |topic false ↑2 ↓1|origin/new true ")
+}
+
+test "what went wrong" {
+    assert gist(["hint: a", "error: b", "fatal: c", "hint: d"]) == "fatal: c"
+    assert gist(["one", "two"]) == "two"
+}
+
+const BOTH: str = "a\n<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\nmore\n>>>>>>> topic\nb\n<<<<<<< HEAD\n=======\nx\n>>>>>>> topic\n"
+
+fn torn(op: str) -> Editor {
+    let e = Editor.new(Buffer.from_text("a.txt", BOTH))
+    e.git.root = "/repo"
+    e.git.folders.push(Folder { dir: ".", root: "/repo", prefix: "" })
+    e.git.entries.push(Entry { path: "a.txt", x: "u", y: "u" })
+    e.git.serial = 1
+    e.git.op = op.clone()
+    e
+}
+
+test "choosing between both sides" {
+    provide { std.sys.MemFs } {
+        let e = torn("merge")
+        assert e.git_open_clash()
+        assert e.git.clashes.len() == 2 && e.git.clashes[0].base == Option.Some(3)
+        e.key("o")
+        assert e.bufs[0].cur.r == 3
+        e.key("t")
+        std.test.assert_eq_str("kept", e.bufs[0].to_text(), "a\nmine\nb\nx\n")
+        assert e.git.clashes.is_empty() && e.git.view is .Clash
+        e.key("u")
+        e.key("u")
+        std.test.assert_eq_str("back", e.bufs[0].to_text(), BOTH)
+        e.key("a")
+        assert e.bufs[0].to_text().starts_with("a\nmine\ntheirs\nmore\nb\n")
+    }
+}
+
+test "in a rebase yours is the lower side" {
+    provide { std.sys.MemFs } {
+        let e = torn("rebase")
+        assert e.git_open_clash()
+        e.key("o")
+        assert e.bufs[0].to_text().starts_with("a\ntheirs\nmore\nb\n")
+    }
+}
+
+test "an old version is no file" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "now\n"))
+        e.git.root = "/repo"
+        e.git.blobs.push(Blob { key: "a.txt\nabcdef1234:a.txt", text: .Some(Buffer.from_text("a.txt", "then\n")), even: true })
+        e.git_open_version(Commit { id: "abcdef1234", path: "a.txt" })
+        assert e.bufs.len() == 2 && e.bufs[1].title == "a.txt at abcdef1" && e.bufs[1].path.is_empty() && !e.bufs[1].dirty()
+        assert !e.save(1, false)
+        // The same one again is not a third text.
+        e.at = 0
+        e.git_open_version(Commit { id: "abcdef1234", path: "a.txt" })
+        assert e.bufs.len() == 2 && e.at == 1
+    }
+}
