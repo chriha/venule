@@ -2,24 +2,6 @@
 /// `<Esc>`, and a third of the cases also check the cursor.
 namespace venule
 
-fn typed(keys: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < keys.len() {
-        let end = if keys.byte(i) == '<' { keys.find_from(">", i) ?? FAR } else { FAR }
-        // `<<` and `< ` are the operator, not a name.
-        if end != FAR && end > i + 2 && class_at(keys, i + 1) == 1 {
-            out.push(keys[i + 1..end].clone())
-            i = end + 1
-        } else {
-            let j = next_char(keys, i)
-            out.push(keys[i..j].clone())
-            i = j
-        }
-    }
-    out
-}
-
 fn after(text: str, keys: str) -> Editor needs { std.sys.Fs } {
     let e = Editor.new(Buffer.from_text("x.json", text))
     for k in typed(keys) { e.key(k) }

@@ -35,6 +35,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `x s r ~ J D C S Y p P o O i a I A` | as in vim |
 | `v V` | select text or lines |
 | `/ ? n N *` | search; capitals make it exact |
+| `g c` | comment the line or the selected lines out, or back in |
 | `u`, `Ctrl r`, `.` | undo, redo, repeat |
 | `jj` | leaves insert mode, like `Esc` |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
@@ -93,9 +94,17 @@ key_hints = true            # the line of keys at the bottom, and the menu
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 ```
 
+## Plugins
+
+```sh
+ven plugin add chriha/venule-php    # PHP and Blade
+```
+
+A plugin can add languages with their colours, a language server, a formatter and commands of its own, which show up in the `Space` menu and the command search like Venule's. [docs/plugins.md](docs/plugins.md) says how to set them up and how to write one.
+
 ## Not there yet
 
-Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
+Split windows, macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
 
 ## Code
 
@@ -117,6 +126,12 @@ Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting
 | `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
+| `syntax.blood` | colours from the syntax files of plugins |
+| `plugin.blood`, `script.blood` | what plugins add, and running their Lua code |
+| `plugin_cli.blood` | `ven plugin`, and the tests of a plugin |
+| `across.blood` | changes in several files at once, and problems that programs report |
+| `folders.blood` | in which folders programs may start |
+| `lua/` | a copy of Blood's Lua, with line numbers in errors |
 | `theme.blood`, `view.blood` | Catppuccin, and drawing the screen |
 | `main.blood` | the terminal, and starting shell commands and git |
 

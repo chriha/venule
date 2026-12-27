@@ -18,7 +18,7 @@ rules = [
   { at = "<<<", text = "long", raw = "long", ink = "mauve" },
   { at = "\"", enter = "text", ink = "green" },
   { at = "$", word = true, ink = "red" },
-  { at = "@if", args = "args", ink = "teal" },
+  { at = "@if", args = "args", ink = "teal", alone = true },
 ]
 words = { mauve = "return function" }
 [[context]]
@@ -114,6 +114,13 @@ test "colours from a syntax file" {
     assert shown(x, "<? \"a $$b \\\" c\"") == "<?:mauve \"a:green $$b:red \\\":pink c\":green"
     assert shown(x, "<? <<<EOT\nreturn EOTX\n  EOT; $$a") == "<?:mauve <<<EOT:mauve return EOTX:green EOT:mauve ;:sub $$a:red"
     assert shown(x, "<? @if (a(b) c) D @iffy") == "<?:mauve @if:teal (:dim a(b) c):sky D:yellow @:sub iffy:text"
+}
+
+test "colours in awkward places" {
+    let .Ok(x) = read_syntax([PHPISH]) else { assert false; return }
+    // After a letter `@if` is no directive, and text in a long string does not end it.
+    assert shown(x, "<? me@if ;") == "<?:mauve me:text @:sub if:text ;:sub"
+    assert shown(x, "<? <<<EOT\nEOT is\nEOT") == "<?:mauve <<<EOT:mauve EOT is:green EOT:mauve"
 }
 
 test "a broken syntax file says what is wrong" {

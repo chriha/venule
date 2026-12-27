@@ -132,6 +132,9 @@ fn Editor.reload(mut e: Editor) needs { std.sys.Fs } {
     }
 }
 
+/// Whether the panel shows a text from a plugin instead of what a command printed.
+pub fn Shell.is_text(s: Shell) -> bool { !s.running && s.end.is_empty() }
+
 fn Shell.count(s: Shell) -> u64 { s.lines.len() + (if s.tail.is_empty() { 0 } else { 1 }) }
 
 fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
@@ -159,7 +162,7 @@ fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         },
         "r" => {
             if e.shell.task is .Some(t) { if !e.shell.running { e.tasks.push(Task { output: "show", asked: false, ..t.clone() }) }; return }
-            if e.shell.end.is_empty() && !e.shell.running { return }
+            if e.shell.is_text() { return }
             let line = e.shell.line.clone()
             e.start_shell(line)
             return
