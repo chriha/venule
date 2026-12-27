@@ -19,7 +19,7 @@ pub fn plugin_command(args: Vec<str>, config: str) -> u8 needs { std.sys.Process
     if what == "test" { return test_plugin(if name.is_empty() { "." } else { name }) }
     if dir.is_empty() { return tell_wrong("there is no home folder to keep plugins in") }
     match what {
-        "add" => if name.is_empty() { tell_wrong("which one? For example: ven plugin add venule-editor/venule-php") } else { add_plugin(config, name) },
+        "add" => if name.is_empty() { tell_wrong("which one? For example: ven plugin add venule-editor/venule-plugin-php") } else { add_plugin(config, name) },
         "update" => update_plugins(config, name),
         "remove" => remove_plugin(config, name),
         "list" => {
