@@ -91,11 +91,11 @@ test "the changed middle of a line" {
 test "rows" {
     let (a, b) = pair("# T\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", "# T\n1\n2\n3\n4\nfive\n6\n7\n8\n9\n")
     let h = hunks_of(a, b)
-    let r = rows_of(mut a, mut b, h)
+    let r = rows_of(Langs {}, mut a, mut b, h)
     assert r.len() == 9
     assert r[0].side is .Head && r[0].text == "T"
     assert r[4].side is .Old && r[4].text == "5" && r[5].side is .New && r[5].text == "five"
-    let p = rows_from_patch("diff --git a/x.md b/x.md\nindex 1..2 100644\n--- a/x.md\n+++ b/x.md\n@@ -3,2 +3,2 @@ # T\n 2\n-3\n+4\n\\ No newline at end of file\n")
+    let p = rows_from_patch(Langs {}, "diff --git a/x.md b/x.md\nindex 1..2 100644\n--- a/x.md\n+++ b/x.md\n@@ -3,2 +3,2 @@ # T\n 2\n-3\n+4\n\\ No newline at end of file\n")
     assert p.len() == 5
     assert p[0].text == "x.md" && p[1].text == "# T" && p[3].side is .Old && p[3].a == 3 && p[4].b == 3
 }

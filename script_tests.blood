@@ -1,0 +1,139 @@
+namespace venule
+
+const PLUG: str = r#"
+name = "p"
+version = "1"
+api = 1
+root = ["here.toml"]
+programs = ["tool"]
+[[command]]
+title = "T"
+run = "go"
+[[on]]
+event = "create"
+run = "made"
+[[setting]]
+name = "kind"
+default = "plain"
+"#
+
+/// An editor with a plugin whose `main.lua` is `code`, showing /w/a.txt of the project /w.
+fn with_code(code: str) -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("/c/plugins/p")
+    let _ = try std.sys.Fs.make_dir_all("/w/sub")
+    let _ = try std.sys.write_text("/c/plugins/p/plugin.toml", PLUG)
+    let _ = try std.sys.write_text("/c/plugins/p/main.lua", code)
+    let _ = try std.sys.write_text("/w/here.toml", "")
+    let _ = try std.sys.write_text("/w/a.txt", "one\ntwo\nthree\n")
+    let _ = try std.sys.write_text("/w/sub/b.txt", "b\n")
+    let _ = try std.sys.write_text("/secret", "s\n")
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.config = "/c/config.toml"
+    e.load_plugins()
+    let _ = e.open("/w/a.txt")
+    let _ = e.settle()
+    e
+}
+
+fn ran(code: str) -> Editor needs { std.sys.Fs } { let e = with_code("return { go = function(file)\n$code\nend, made = function(file) file:edit({ row = 1, end_row = 0, lines = { file.path } }) end }"); e.run_plugin(0, "go"); let _ = e.settle(); e }
+fn said(code: str) -> str needs { std.sys.Fs } { ran(code).msg }
+
+test "a plugin reads the file and the project" {
+    provide { std.sys.MemFs } {
+        assert said("ven.say(file.path .. file:line(2) .. file:rows() .. tostring(file:line(9)) .. file:cursor().row)") == "a.txttwo3nil1"
+        assert said("ven.say(ven.read('sub/b.txt') .. tostring(ven.read('no')) .. tostring(ven.exists('sub/b.txt')) .. ven.setting('kind'))") == "b niltrueplain"
+        assert said("ven.read('../secret')") == "Plugin p: main.lua:2: ../secret is outside of the project"
+        assert said("local t = ven.json('{\"a\": [1, {\"b\": \"x\"}]}') ven.say(t.a[1] .. t.a[2].b .. tostring(ven.json('{')))") == "1xnil"
+        assert said("ven.say(table.concat(ven.find('**/*.txt'), ' '))") == "a.txt sub/b.txt"
+    }
+}
+
+test "a mistake in a plugin says where it is and changes nothing" {
+    provide { std.sys.MemFs } {
+        let e = ran("file:edit({ row = 1, lines = { 'x' } })\nlocal a = nil\nven.say(a.b)")
+        assert e.msg.starts_with("Plugin p: main.lua:4: ") && !e.bufs[0].dirty()
+        assert said("ven.say('a')\nfile:edit(5)").starts_with("Plugin p: main.lua:3: The list of changes has to be a table")
+        assert said("while true do end").starts_with("Plugin p: main.lua:2: it took too long")
+        assert with_code("return {").plugins.len() == 1
+        let b = with_code("local x = \n\nreturn {")
+        b.run_plugin(0, "go")
+        assert b.msg.starts_with("Plugin p: main.lua:3: ")
+        assert said("ven.run({ 'rm', 'x' })") == "Plugin p: rm is not in its list of programs"
+    }
+}
+
+test "a plugin changes files, all or none" {
+    provide { std.sys.MemFs } {
+        let e = ran("file:edit({ { row = 1, col = 2, end_col = 4, text = 'N' }, { row = 3, lines = { 'x', 'y' } } }) ven.edit({ ['sub/b.txt'] = { { row = 1, end_row = 0, lines = { 'top' } } } })")
+        assert e.bufs[0].to_text() == "oN\ntwo\nx\ny\n" && e.bufs[1].to_text() == "top\nb\n" && e.msg == "2 files changed. :wa saves them"
+        e.key("u")
+        assert !e.bufs[0].dirty() && !e.bufs[1].dirty()
+        let x = ran("file:edit({ row = 1, lines = { 'x' } }) file:edit({ row = 9, lines = { 'x' } })")
+        assert x.msg == "Plugin p: a change does not fit /w/a.txt, so nothing was changed" && !x.bufs[0].dirty()
+        assert said("ven.edit({ ['../secret'] = {} })") == "Plugin p: ../secret is outside of the project"
+    }
+}
+
+test "questions, lists and programs call back" {
+    provide { std.sys.MemFs } {
+        let e = ran("ven.ask('Name', function(s) ven.pick('Which', { 'a', { title = 'b', note = 'n' } }, function(x, i) ven.say(s .. x.title .. i) end) end, 'x')")
+        for k in typed("yz<Enter>") { e.key(k) }
+        assert e.settle() && e.over is .Some(_)
+        for k in typed("b<Enter>") { e.key(k) }
+        assert e.settle() && e.msg == "xyzb2" && e.over is .None
+
+        let r = ran("ven.run({ 'tool', 1, input = 'in' }, function(r) file:edit({ row = 1, lines = { r.out .. r.code } }) end)")
+        assert r.next_task(false) is .None && r.asks_about("/w")
+        r.allow_run("/w", true)
+        r.to_ask = []
+        let .Some(t) = r.next_task(false) else { assert false; return }
+        assert t.args == ["tool", "1"] && t.dir == "/w" && t.input == "in" && r.tasks.is_empty()
+        r.task_done(t, .Some(7), "out", "")
+        r.key("i")
+        // Not while typing.
+        assert !r.settle()
+        r.key("Esc")
+        assert r.settle() && r.bufs[0].lines[0] == "out7"
+
+        // The file changed while the program ran.
+        let c = ran("ven.run({ 'tool' }, function(r) file:edit({ row = 1, lines = { 'x' } }) end)")
+        let .Some(u) = c.next_task(false) else { assert false; return }
+        c.key("x")
+        c.task_done(u, .Some(0), "", "")
+        assert c.settle() && c.msg.contains("has changed meanwhile, so nothing was changed") && c.bufs[0].lines[0] == "ne"
+    }
+}
+
+test "new files, problems and what happens to files" {
+    provide { std.sys.MemFs } {
+        let e = ran("ven.open('sub/new.txt')")
+        assert e.settle() == false && e.bufs[e.at].path == "/w/sub/new.txt" && e.bufs[e.at].lines == ["sub/new.txt", ""]
+        let c = ran("ven.create('deep/er/C.txt', 'a\\n  b\\n') ven.open('deep/er/C.txt', 2, 3)")
+        assert c.bufs[c.at].cur == Pos { r: 1, c: 2 } && c.bufs[c.at].dirty()
+        c.run(Cmd.Save)
+        assert std.sys.Fs.read_text("/w/deep/er/C.txt")? == "a\n  b\n"
+        let p = ran("ven.problems('t', { { path = 'sub/b.txt', row = 1, message = 'Bad' }, { path = 'a.txt', row = 2, col = 1, end_col = 3, level = 'warning', message = 'Hm' } })")
+        p.check(true)
+        assert p.reports.len() == 2 && p.bufs[0].problems.len() == 1 && p.bufs[0].problems[0].z.c == 2
+    }
+}
+
+test "comment out and back in" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.write_text("/a.toml", "a = 1\n\n  b = 2\n")
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("/a.toml")
+        for k in typed("VGgc") { e.key(k) }
+        assert e.bufs[0].to_text() == "# a = 1\n\n#   b = 2\n" && e.mode == Mode.Normal
+        for k in typed("VGgc") { e.key(k) }
+        assert e.bufs[0].to_text() == "a = 1\n\n  b = 2\n"
+        for k in typed("gcj.") { e.key(k) }
+        assert e.bufs[0].lines[0] == "# a = 1"
+        let _ = try std.sys.write_text("/a.md", "hi\n")
+        assert e.open("/a.md")
+        for k in typed("gc") { e.key(k) }
+        assert e.bufs[1].lines[0] == "<!-- hi -->"
+        for k in typed("gc") { e.key(k) }
+        assert e.bufs[1].lines[0] == "hi"
+    }
+}

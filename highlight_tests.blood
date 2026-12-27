@@ -6,7 +6,7 @@ fn painted(text: str, lang: Lang) -> str {
     let state: u32 = 0
     for l in text.split("\n") {
         let segs: Vec<Seg> = []
-        state = highlight(l, lang, state, mut segs)
+        state = highlight(Langs {}, l, lang, state, mut segs)
         let from: u64 = 0
         for x in segs {
             let part = l[from..x.to].trim()

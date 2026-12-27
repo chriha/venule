@@ -1,0 +1,677 @@
+/// Language servers: which file needs which one, what they are told and what they are asked.
+/// Nothing here starts a program or waits. Bytes for a server collect in its `out`, and bytes
+/// from it come in through `Editor.heard`, so a test can play the server.
+namespace venule
+
+
+/// A server as a plugin or the settings describe it. `langs` pairs Venule's name of a language
+/// with the server's. `options` and `settings` are JSON.
+@derive(Eq)
+pub struct ServerSpec {
+    pub name: str,
+    pub program: str,
+    pub args: Vec<str> = [],
+    pub langs: Vec<(str, str)> = [],
+    pub root: Vec<str> = [],
+    pub options: str = "{}",
+    pub settings: str = "{}",
+    /// How to get it, for a message. Nothing runs this.
+    pub install: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Nobody said yet whether this folder may start programs.
+    Unasked,
+    /// To be started as soon as possible.
+    Wanted,
+    /// Running, but its first answer is still to come.
+    Starting,
+    Ready,
+    /// Not running, and not to be started again without being asked to.
+    Off,
+}
+
+/// What an answer is for.
+pub enum Want {
+    Hello,
+    Hover,
+    Places { title: str },
+    Problems { path: str },
+    Names { r: u64, c: u64 },
+    /// More about a name that was put in when the cursor was on line `r` of `lines`.
+    Extra { r: u64, lines: u64 },
+    Signature,
+    Nothing,
+}
+
+pub struct Asked { pub id: u64, pub want: Want, pub path: str, pub ver: u64, pub cur: Pos }
+
+/// A file the server has open.
+pub struct Doc { pub path: str, pub uri: str, pub ver: u64, pub saved: u64, pub pull: bool = true }
+
+pub struct Server {
+    pub spec: ServerSpec,
+    /// The project's folder.
+    pub root: str,
+    pub phase: Phase,
+    /// Tells this run from the one before it.
+    pub run: u64 = 0,
+    pub out: std.bytes.Bytes,
+    pub inbox: std.bytes.Bytes,
+    /// Bytes that have to be there before it is worth looking for a message.
+    pub need: u64 = 0,
+    pub next: u64 = 1,
+    pub asked: Vec<Asked> = [],
+    pub docs: Vec<Doc> = [],
+    pub crashes: u64 = 0,
+    /// What it is busy with, for the status line.
+    pub busy: Vec<(str, str)> = [],
+    pub leaving: bool = false,
+    // What it can do.
+    pub utf8: bool = false,
+    pub sync: u64 = 0,
+    pub save: bool = false,
+    pub save_text: bool = false,
+    pub pull: bool = false,
+    pub hover: bool = false,
+    pub definition: bool = false,
+    pub references: bool = false,
+    pub names: bool = false,
+    pub extra: bool = false,
+    pub signature: bool = false,
+    pub triggers: Vec<str> = [],
+    pub sign_triggers: Vec<str> = [],
+}
+
+/// Files bigger than this stay out of it.
+const MOST_SERVED: u64 = 4_000_000
+/// More problems than this in one file help nobody.
+const MOST_HEARD: u64 = 500
+
+fn Server.new(spec: ServerSpec, root: str, phase: Phase) -> Server {
+    Server { spec: spec.clone(), root: root.clone(), phase, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new() }
+}
+
+// --- JSON ---
+
+fn js(s: str) -> str { std.json.encode(s) }
+
+fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn num_at(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+/// Whether `key` is there and is not `false`, as servers say that they can do something.
+fn can(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { !x.is_null() && x.as_bool() != Option.Some(false) } else { false } }
+fn texts_at(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(x) { for i in 0..x.len() { if x.at_view(i) is .Some(y) { if y.as_str() is .Some(s) { out.push(s) } } } }
+    out
+}
+
+// --- Paths and places ---
+
+pub fn uri_of(path: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(path.len() + 16)
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let x = path.byte(i)
+        if (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || (x >= '0' && x <= '9') || x == '/' || x == '-' || x == '_' || x == '.' || x == '~' { out.push_byte(x) }
+        else { out.push_byte('%'); out.push_hex(x.to_u64(), 2, .Upper) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hex_of(x: u8) -> Option<u8> {
+    if x >= '0' && x <= '9' { .Some(x - '0') } else if x >= 'a' && x <= 'f' { .Some(x - 'a' + 10) } else if x >= 'A' && x <= 'F' { .Some(x - 'A' + 10) } else { .None }
+}
+
+/// The path of a `file:` address, or nothing for any other.
+pub fn path_of(uri: str) -> str {
+    if !uri.starts_with("file://") { return "" }
+    let s = uri[7..uri.len()].clone()
+    let at = s.find("/") ?? 0
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = at
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == '%' && i + 2 < s.len() {
+            if hex_of(s.byte(i + 1)) is .Some(a) { if hex_of(s.byte(i + 2)) is .Some(b) { out.push_byte(a * 16 + b); i += 3; continue } }
+        }
+        out.push_byte(x)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How a server counts columns: UTF-16 units, or bytes if it agreed to that.
+pub fn to_units(s: str, c: u64, utf8: bool) -> u64 {
+    if utf8 { return c }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < c && i < s.len() {
+        let x = s.byte(i)
+        if x < 128 { i += 1; n += 1; continue }
+        n += if x >= 0xf0 { 2 } else { 1 }
+        i = next_char(s, i)
+    }
+    n
+}
+
+pub fn from_units(s: str, n: u64, utf8: bool) -> u64 {
+    if utf8 { return s.floor_char_boundary(std.num.min(n, s.len())) }
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < s.len() && k < n {
+        let x = s.byte(i)
+        if x < 128 { i += 1; k += 1; continue }
+        k += if x >= 0xf0 { 2 } else { 1 }
+        i = next_char(s, i)
+    }
+    i
+}
+
+/// A server's position as a place in `lines`, never past their end.
+fn pos_in(lines: Vec<str>, v: std.json.Value, utf8: bool) -> Pos {
+    let r = num_at(v, "line")
+    if r >= lines.len() { return Pos { r: lines.len() - 1, c: lines[lines.len() - 1].len() } }
+    Pos { r, c: from_units(lines[r], num_at(v, "character"), utf8) }
+}
+
+fn Server.pos_json(s: Server, b: Buffer, p: Pos) -> str { "{\"line\":${p.r},\"character\":${to_units(b.lines[p.r], p.c, s.utf8)}}" }
+
+// --- Talking ---
+
+fn Server.send(mut s: Server, body: str) {
+    s.out.push_str("Content-Length: ${body.len()}\r\n\r\n")
+    s.out.push_str(body)
+}
+
+fn Server.tell(mut s: Server, method: str, params: str) { s.send("{\"jsonrpc\":\"2.0\",\"method\":${js(method)},\"params\":$params}") }
+
+fn Server.ask(mut s: Server, method: str, params: str, b: Option<view Buffer>, move want: Want) {
+    let id = s.next
+    s.next += 1
+    let (path, ver, cur) = match b { .Some(x) => (x.path.clone(), x.ver, x.cur), .None => ("", 0u64, Pos { r: 0, c: 0 }) }
+    s.asked.push(Asked { id, want, path, ver, cur })
+    s.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${js(method)},\"params\":$params}")
+}
+
+/// Takes back the questions that `old` picks, because nobody waits for the answer any more.
+fn Server.forget(mut s: Server, old: Asked -> bool) {
+    let left: Vec<Asked> = []
+    let gone: Vec<u64> = []
+    for x in s.asked { if old(x) { gone.push(x.id) } else { left.push(x.clone()) } }
+    s.asked = move left
+    for id in gone { s.tell("$$/cancelRequest", "{\"id\":$id}") }
+}
+
+const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"didChangeConfiguration\":{},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"labelDetailsSupport\":true,\"insertReplaceSupport\":true,\"documentationFormat\":[\"plaintext\"],\"resolveSupport\":{\"properties\":[\"additionalTextEdits\",\"detail\"]}},\"contextSupport\":true}}}"
+
+/// The first words to a server that was just started.
+pub fn Server.hello(mut s: Server) {
+    s.phase = Phase.Starting
+    s.leaving = false
+    s.run += 1
+    s.out.clear()
+    s.inbox.clear()
+    s.need = 0
+    s.asked.clear()
+    s.docs.clear()
+    s.busy.clear()
+    let uri = js(uri_of(s.root))
+    let params = "{\"processId\":null,\"clientInfo\":{\"name\":\"Venule\"},\"rootPath\":${js(s.root)},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":${js(name_of(s.root))}}],\"initializationOptions\":${s.spec.options},\"capabilities\":$ABLE}"
+    s.ask("initialize", params, .None, Want.Hello)
+}
+
+/// Asks the server to end.
+pub fn Server.bye(mut s: Server) {
+    if s.leaving { return }
+    s.leaving = true
+    s.docs.clear()
+    s.busy.clear()
+    s.ask("shutdown", "null", .None, Want.Nothing)
+    s.tell("exit", "null")
+}
+
+fn Server.learn(mut s: Server, caps: std.json.Value) {
+    s.utf8 = text_at(caps, "positionEncoding") == "utf-8"
+    if caps.get_view("textDocumentSync") is .Some(x) {
+        if x.as_u64() is .Some(n) { s.sync = n; s.save = n > 0 } else {
+            s.sync = num_at(x, "change")
+            s.save = can(x, "save")
+            if x.get_view("save") is .Some(y) { s.save_text = can(y, "includeText") }
+        }
+    }
+    s.pull = can(caps, "diagnosticProvider")
+    s.hover = can(caps, "hoverProvider")
+    s.definition = can(caps, "definitionProvider")
+    s.references = can(caps, "referencesProvider")
+    if caps.get_view("completionProvider") is .Some(x) {
+        s.names = !x.is_null()
+        s.triggers = texts_at(x, "triggerCharacters")
+        s.extra = can(x, "resolveProvider")
+    }
+    if caps.get_view("signatureHelpProvider") is .Some(x) {
+        s.signature = !x.is_null()
+        s.sign_triggers = texts_at(x, "triggerCharacters")
+        for t in texts_at(x, "retriggerCharacters") { s.sign_triggers.push(t.clone()) }
+    }
+}
+
+// --- Which file needs which server ---
+
+fn Editor.lang_name(e: Editor, i: u64) -> str { e.langs.name(e.bufs[i].lang) }
+
+fn ServerSpec.id_for(s: ServerSpec, lang: str) -> str {
+    for (ours, theirs) in s.langs { if ours == lang { return if theirs.is_empty() { ours.clone() } else { theirs.clone() } } }
+    ""
+}
+
+/// The nearest folder above `path` with one of the files that mark a project, or its own.
+fn find_root(path: str, marks: Vec<str>) -> str needs { std.sys.Fs } {
+    for m in marks {
+        let d = dir_of(path)
+        while !d.is_empty() {
+            if stamp_of("$d/$m") is .Some(_) { return d }
+            if d == "/" { break }
+            d = dir_of(d)
+        }
+    }
+    dir_of(path)
+}
+
+/// The servers for file `i`, by their place in `servers`.
+fn Editor.servers_for(e: Editor, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in e.bufs[i].serves { if k < e.servers.len() { out.push(k) } }
+    out
+}
+
+/// Finds the servers for each file that was not looked at yet.
+fn Editor.find_servers(mut e: Editor) needs { std.sys.Fs } {
+    for i in 0..e.bufs.len() {
+        let key = "${e.bufs[i].path}\n${e.lang_name(i)}"
+        if e.bufs[i].served == key { continue }
+        e.bufs[i].served = move key
+        e.bufs[i].serves.clear()
+        if e.bufs[i].path.is_empty() { continue }
+        let lang = e.lang_name(i)
+        let path = full_path(e.here(), e.bufs[i].path)
+        for j in 0..e.specs.len() {
+            if e.specs[j].id_for(lang).is_empty() { continue }
+            let root = find_root(path, e.specs[j].root)
+            let k = e.servers.find_index({ s => s.spec.name == e.specs[j].name && s.root == root }) ?? FAR
+            if k == FAR {
+                let phase = match e.may_run(root) { .Some(yes) => if yes { Phase.Wanted } else { Phase.Off }, .None => Phase.Unasked }
+                k = e.servers.len()
+                e.servers.push(Server.new(e.specs[j], root, phase))
+            } else if e.servers[k].phase == Phase.Unasked { if e.may_run(root) is .Some(yes) { e.servers[k].phase = if yes { Phase.Wanted } else { Phase.Off } } }
+            e.bufs[i].serves.push(k)
+        }
+    }
+}
+
+/// What to ask if the file on screen has a server that waits for an answer.
+fn Editor.server_question(e: Editor) -> Option<Question> {
+    for k in e.servers_for(e.at) {
+        let s: view Server = e.servers[k]
+        if s.phase == Phase.Unasked && !e.not_now.contains(s.root) { return .Some(Question { name: s.spec.name.clone(), dir: s.root.clone(), what: "finds problems, completes names and looks up definitions" }) }
+    }
+    .None
+}
+
+// --- Keeping them in step ---
+
+/// Once before each drawing: opens, changes, saves and closes files at the servers. Text for a
+/// server that wants all of it each time waits until the keys rest, which is what `idle` means.
+pub fn Editor.serve(mut e: Editor, idle: bool) needs { std.sys.Fs } {
+    e.late = false
+    if e.specs.is_empty() { e.next_question(); return }
+    e.find_servers()
+    for k in 0..e.servers.len() {
+        if e.servers[k].phase != Phase.Ready { continue }
+        // Files that were closed or got another name.
+        let gone: Vec<Doc> = []
+        for d in e.servers[k].docs { if !e.bufs.any({ b => b.path == d.path && b.serves.contains(k) }) { gone.push(d.clone()) } }
+        for d in gone {
+            e.servers[k].tell("textDocument/didClose", "{\"textDocument\":{\"uri\":${js(d.uri)}}}")
+            e.servers[k].docs = e.servers[k].docs.clone().filter({ x => x.path != d.path })
+        }
+    }
+    for i in 0..e.bufs.len() { e.flush(i, idle) }
+    e.next_question()
+}
+
+/// Tells the servers of file `i` what changed in it. With `now` nothing waits.
+fn Editor.flush(mut e: Editor, i: u64, now: bool) needs { std.sys.Fs } {
+    if e.bufs[i].serves.is_empty() { return }
+    let any = false
+    for k in e.servers_for(i) {
+        if e.servers[k].phase == Phase.Ready { any = true; if e.servers[k].sync == 1 && !now && !e.bufs[i].log.is_empty() { e.late = true; return } }
+    }
+    if !any { e.bufs[i].log.clear(); return }
+    let log = std.mem.take(mut e.bufs[i].log)
+    if !log.is_empty() { e.bufs[i].shift_heard(log) }
+    let fresh = !e.bufs[i].log_on
+    e.bufs[i].log_on = true
+    let whole = ""
+    for k in e.servers_for(i) {
+        if e.servers[k].phase != Phase.Ready { continue }
+        let d = e.servers[k].docs.find_index({ x => x.path == e.bufs[i].path }) ?? FAR
+        if d == FAR {
+            if e.bufs[i].lines.len() > 100_000 || e.bufs[i].to_text().len() > MOST_SERVED { continue }
+            let uri = uri_of(full_path(e.here(), e.bufs[i].path))
+            let id = e.servers[k].spec.id_for(e.lang_name(i))
+            let text = js(e.bufs[i].wire_text())
+            e.servers[k].docs.push(Doc { path: e.bufs[i].path.clone(), uri: uri.clone(), ver: 1, saved: e.bufs[i].saved })
+            e.servers[k].tell("textDocument/didOpen", "{\"textDocument\":{\"uri\":${js(uri)},\"languageId\":${js(id)},\"version\":1,\"text\":$text}}")
+            continue
+        }
+        let parts: Vec<str> = []
+        if fresh || (e.servers[k].sync == 1 && !log.is_empty()) {
+            // A file read again from the disk has no list of changes.
+            if whole.is_empty() { whole = js(e.bufs[i].wire_text()) }
+            parts.push("{\"text\":$whole}")
+        } else if e.servers[k].sync == 2 {
+            for c in log {
+                let text = ""
+                for l in c.put { text.push(l); text.push("\n") }
+                parts.push("{\"range\":{\"start\":{\"line\":${c.at},\"character\":0},\"end\":{\"line\":${c.at + c.del},\"character\":0}},\"text\":${js(text)}}")
+            }
+        }
+        let uri = js(e.servers[k].docs[d].uri)
+        if !parts.is_empty() {
+            e.servers[k].docs[d].ver += 1
+            e.servers[k].docs[d].pull = true
+            e.servers[k].tell("textDocument/didChange", "{\"textDocument\":{\"uri\":$uri,\"version\":${e.servers[k].docs[d].ver}},\"contentChanges\":[${std.text.join(parts, ",")}]}")
+        }
+        if e.servers[k].docs[d].saved != e.bufs[i].saved {
+            e.servers[k].docs[d].saved = e.bufs[i].saved
+            e.servers[k].docs[d].pull = true
+            if e.servers[k].save {
+                let text = if e.servers[k].save_text { ",\"text\":${js(e.bufs[i].wire_text())}" } else { "" }
+                e.servers[k].tell("textDocument/didSave", "{\"textDocument\":{\"uri\":$uri}$text}")
+            }
+        }
+    }
+    // Some only tell about problems when asked.
+    for k in e.servers_for(i) {
+        if e.servers[k].phase != Phase.Ready || !e.servers[k].pull { continue }
+        let d = e.servers[k].docs.find_index({ x => x.path == e.bufs[i].path }) ?? FAR
+        if d == FAR || !e.servers[k].docs[d].pull { continue }
+        if !now { e.late = true; continue }
+        e.servers[k].docs[d].pull = false
+        let path = e.bufs[i].path.clone()
+        e.servers[k].forget({ x => if x.want is .Problems { path: p } { p == path } else { false } })
+        e.servers[k].ask("textDocument/diagnostic", "{\"textDocument\":{\"uri\":${js(e.servers[k].docs[d].uri)}}}", .None, Want.Problems { path })
+    }
+}
+
+/// The text as servers see it: every line ends with a line feed, also the last one, so that a
+/// change of whole lines is always a range that starts and ends at the start of a line.
+fn Buffer.wire_text(b: Buffer) -> str {
+    let size: u64 = 0
+    for l in b.lines { size += l.len() + 1 }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for l in b.lines { out.push_str(l); out.push_byte(10) }
+    out.to_str() ?? ""
+}
+
+/// Moves what the servers said along with the text, until they say something new.
+fn Buffer.shift_heard(mut b: Buffer, log: Vec<Change>) {
+    if b.heard.is_empty() && b.shown.is_empty() { return }
+    b.heard = shifted(b.heard, log)
+    b.shown = shifted(b.shown, log)
+}
+
+fn shifted(old: Vec<Problem>, log: Vec<Change>) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for p in old {
+        let q = p.clone()
+        let keep = true
+        for c in log {
+            if q.a.r >= c.at + c.del { let by = q.a.r - c.at - c.del; q.a.r = c.at + c.put.len() + by; q.z.r = q.a.r }
+            else if q.a.r >= c.at && c.del != c.put.len() { keep = q.a.r < c.at + c.put.len() }
+            if !keep { break }
+        }
+        if keep { out.push(move q) }
+    }
+    out
+}
+
+// --- What they say ---
+
+/// Takes in bytes from server `k` and acts on every whole message.
+pub fn Editor.heard(mut e: Editor, k: u64, bytes: [u8]) needs { std.sys.Fs } {
+    e.servers[k].inbox.push_bytes(bytes)
+    let at: u64 = 0
+    let have = e.servers[k].inbox.len()
+    if have < e.servers[k].need { return }
+    let bodies: Vec<str> = []
+    loop {
+        let (from, to) = match frame_at(e.servers[k].inbox.view_of(), at) { .Some(f) => f, .None => { e.servers[k].need = 0; break } }
+        if to > have { e.servers[k].need = to - at; break }
+        bodies.push(std.text.from_utf8_lossy(e.servers[k].inbox.view_range(from, to)))
+        at = to
+    }
+    if at > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(e.servers[k].inbox.view_range(at, have))
+        e.servers[k].inbox = move rest
+    }
+    for body in bodies {
+        let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => continue }
+        e.hear(k, v)
+    }
+}
+
+/// Where the body of the message that starts at `at` begins and ends, once its head is there.
+fn frame_at(b: [u8], at: u64) -> Option<(u64, u64)> {
+    let i = at
+    let size: u64 = 0
+    let line = at
+    while i + 1 < b.len {
+        if b[i] != 13 || b[i + 1] != 10 { i += 1; continue }
+        if i == line { return .Some((i + 2, i + 2 + size)) }
+        let head = std.text.from_utf8_lossy(b[line..i]).lower()
+        if head.starts_with("content-length:") { size = std.text.parse_u64(head[15..head.len()].trim()) ?? 0 }
+        i += 2
+        line = i
+    }
+    .None
+}
+
+fn Editor.hear(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
+    let method = text_at(v, "method")
+    if method.is_empty() {
+        let id = num_at(v, "id")
+        let j = e.servers[k].asked.find_index({ x => x.id == id }) ?? FAR
+        if j == FAR { return }
+        let q = e.servers[k].asked[j].clone()
+        let _ = try e.servers[k].asked.remove(j)
+        let none = std.json.Value.Null
+        let r: view std.json.Value = if v.get_view("result") is .Some(x) { x } else { none }
+        e.answer(k, q, r, v.get_view("error") is .Some(_))
+        return
+    }
+    let none = std.json.Value.Null
+    let p: view std.json.Value = if v.get_view("params") is .Some(x) { x } else { none }
+    if v.get_view("id") is .Some(id) {
+        let back = e.reply(k, method, p)
+        let what = if back.is_empty() { "\"error\":{\"code\":-32601,\"message\":\"not supported\"}" } else { "\"result\":$back" }
+        e.servers[k].send("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},$what}")
+        return
+    }
+    match method {
+        "textDocument/publishDiagnostics" => { let path = path_of(text_at(p, "uri")); if p.get_view("diagnostics") is .Some(list) { e.hear_problems(k, path, list) } },
+        // Only errors are worth the line. The rest is in the log.
+        "window/showMessage" => if num_at(p, "type") == 1 { e.say("${e.servers[k].spec.name}: ${text_at(p, "message").split("\n")[0]}", Tone.Bad) },
+        "$$/progress" => e.servers[k].progress(p),
+        _ => (),
+    }
+}
+
+/// The answer to a question from the server, as JSON. Empty for one Venule does not know.
+fn Editor.reply(mut e: Editor, k: u64, method: str, p: std.json.Value) -> str {
+    match method {
+        "workspace/configuration" => {
+            let all = std.json.Value.parse(e.servers[k].spec.settings) ?? std.json.Value.Null
+            let out: Vec<str> = []
+            if p.get_view("items") is .Some(items) {
+                for i in 0..items.len() { if items.at_view(i) is .Some(x) { out.push(section_of(all, text_at(x, "section"))) } }
+            }
+            "[${std.text.join(out, ",")}]"
+        },
+        "workspace/workspaceFolders" => "[{\"uri\":${js(uri_of(e.servers[k].root))},\"name\":${js(name_of(e.servers[k].root))}}]",
+        "workspace/diagnostic/refresh" => { for d in 0..e.servers[k].docs.len() { e.servers[k].docs[d].pull = true }; "null" },
+        "workspace/applyEdit" => "{\"applied\":false}",
+        "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" | "window/showMessageRequest" => "null",
+        "window/showDocument" => "{\"success\":false}",
+        _ => "",
+    }
+}
+
+/// The part of the settings that `a.b.c` names.
+fn section_of(v: std.json.Value, name: str) -> str {
+    if name.is_empty() { return v.encode() }
+    let dot = name.find(".") ?? name.len()
+    // Settings may be nested, or have dots in their names.
+    if v.get_view(name) is .Some(x) { return x.encode() }
+    if dot < name.len() { if v.get_view(name[0..dot]) is .Some(x) { return section_of(x, name[dot + 1..name.len()].clone()) } }
+    "null"
+}
+
+fn Server.progress(mut s: Server, p: std.json.Value) {
+    let token = if p.get_view("token") is .Some(t) { t.encode() } else { return }
+    let v = p.get_view("value")
+    let .Some(x) = v else { return }
+    let old = s.busy.find_index({ b => b.0 == token }) ?? FAR
+    match text_at(x, "kind") {
+        "begin" => { if old != FAR { let _ = try s.busy.remove(old) }; s.busy.push((token, text_at(x, "title"))) },
+        "report" => if old != FAR && can(x, "percentage") {
+            let title = s.busy[old].1.split(" · ")[0].clone()
+            s.busy[old] = (token, "$title · ${num_at(x, "percentage")} %")
+        },
+        "end" => if old != FAR { let _ = try s.busy.remove(old) },
+        _ => (),
+    }
+}
+
+/// Problems a server found in `path`, all of them at once.
+fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value) needs { std.sys.Fs } {
+    let here = e.here()
+    let i = e.bufs.find_index({ b => !b.path.is_empty() && full_path(here, b.path) == path }) ?? FAR
+    if i == FAR || !e.bufs[i].serves.contains(k) { return }
+    let from = e.servers[k].spec.name.clone()
+    // The ones of the other servers stay.
+    let all: Vec<Problem> = []
+    for p in e.bufs[i].heard { if p.by != k + 1 { all.push(p.clone()) } }
+    for j in 0..std.num.min(list.len(), MOST_HEARD) {
+        let .Some(x) = list.at_view(j) else { break }
+        let .Some(range) = x.get_view("range") else { continue }
+        let .Some(start) = range.get_view("start") else { continue }
+        let .Some(end) = range.get_view("end") else { continue }
+        let a = pos_in(e.bufs[i].lines, start, e.servers[k].utf8)
+        let z = pos_in(e.bufs[i].lines, end, e.servers[k].utf8)
+        let l: view str = e.bufs[i].lines[a.r]
+        // One line is enough to mark, and at least one character of it.
+        if z.r > a.r { z = Pos { r: a.r, c: std.num.max(l.trim_end().len(), a.c) } }
+        if a.c >= l.len() { a.c = last_char(l) }
+        if z.c <= a.c { z = Pos { r: a.r, c: next_char(l, a.c) } }
+        let code = if x.get_view("code") is .Some(c) { c.as_str() ?? c.encode() } else { "" }
+        let source = text_at(x, "source")
+        if source.is_empty() { source = from.clone() }
+        all.push(Problem {
+            level: match num_at(x, "severity") { 2 => Level.Warn, 3 | 4 => Level.Hint, _ => Level.Bad },
+            a, z, msg: text_at(x, "message").trim().replace("\r", "").replace("\n", " "),
+            from: if code.is_empty() || code == "null" { source } else { "$source ($code)" }, by: k + 1,
+        })
+    }
+    e.bufs[i].heard = move all
+    e.bufs[i].news = true
+}
+
+/// Server `k` is gone. `why` says so in a few words. With `again` it gets another try, unless
+/// it was told to go or keeps ending.
+pub fn Editor.server_gone(mut e: Editor, k: u64, why: str, again: bool) {
+    let name = e.servers[k].spec.name.clone()
+    let planned = e.servers[k].leaving
+    e.servers[k].leaving = false
+    e.servers[k].busy.clear()
+    e.servers[k].asked.clear()
+    e.servers[k].docs.clear()
+    for i in 0..e.bufs.len() {
+        if !e.bufs[i].heard.any({ p => p.by == k + 1 }) { continue }
+        e.bufs[i].heard = e.bufs[i].heard.clone().filter({ p => p.by != k + 1 })
+        e.bufs[i].news = true
+    }
+    // Whoever told it to go has decided already what comes next.
+    if planned { return }
+    e.servers[k].crashes += 1
+    if again && e.servers[k].crashes < 4 { e.servers[k].phase = Phase.Wanted; return }
+    e.servers[k].phase = Phase.Off
+    e.say("$name $why", Tone.Bad)
+}
+
+/// Ends server `k`, and starts it again if `back`.
+fn Editor.stop_server(mut e: Editor, k: u64, back: bool) {
+    if e.servers[k].phase == Phase.Starting || e.servers[k].phase == Phase.Ready { e.servers[k].bye() }
+    e.servers[k].phase = if back { Phase.Wanted } else { Phase.Off }
+    e.servers[k].crashes = 0
+}
+
+/// Starts the servers of the file on screen, or starts them again. Asking for it is also the
+/// answer to whether their folder may do that.
+pub fn Editor.start_servers(mut e: Editor) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for k in e.servers_for(e.at) {
+        let root = e.servers[k].root.clone()
+        if e.may_run(root) != Option.Some(true) { e.allow_run(root, true) }
+        e.stop_server(k, true)
+        names.push(e.servers[k].spec.name.clone())
+    }
+    if !names.is_empty() { e.say("Starting ${std.text.join(names, ", ")}", Tone.Plain) }
+}
+
+pub fn Editor.stop_servers(mut e: Editor) {
+    let names: Vec<str> = []
+    for k in e.servers_for(e.at) {
+        if e.servers[k].phase != Phase.Off { names.push(e.servers[k].spec.name.clone()) }
+        e.stop_server(k, false)
+    }
+    e.say(if names.is_empty() { "No language server is running for this file" } else { "Stopped ${std.text.join(names, ", ")}" }, Tone.Plain)
+}
+
+/// After the plugins were read again: ends servers nobody describes any more, and starts the
+/// ones again that are described differently.
+pub fn Editor.follow_specs(mut e: Editor) {
+    for i in 0..e.bufs.len() { e.bufs[i].served = "" }
+    for k in 0..e.servers.len() {
+        let j = e.specs.find_index({ s => s.name == e.servers[k].spec.name }) ?? FAR
+        if j == FAR { e.stop_server(k, false); e.servers[k].phase = Phase.Unasked; continue }
+        if e.specs[j] == e.servers[k].spec { continue }
+        let on = e.servers[k].phase != Phase.Unasked
+        e.stop_server(k, on)
+        if !on { e.servers[k].phase = Phase.Unasked }
+        e.servers[k].spec = e.specs[j].clone()
+    }
+}
+
+/// The file that what server `k` prints about itself goes to.
+fn Editor.log_of(e: Editor, k: u64) -> str { if e.cache.is_empty() { "" } else { "${e.cache}/${e.servers[k].spec.name.replace("/", "-")}.log" } }
+
+pub fn Editor.show_log(mut e: Editor) {
+    let all = e.servers_for(e.at)
+    if all.is_empty() { return }
+    let log = e.log_of(all[0])
+    if log.is_empty() { e.say("There is no folder for logs, because HOME is not set", Tone.Plain); return }
+    e.start_shell("tail -n 1000 '${log.replace("'", "'\\''")}'")
+}
+
+/// After an answer about a folder: servers that waited for it start or stay away.
+fn Editor.ask_folders_again(mut e: Editor) needs { std.sys.Fs } {
+    for j in 0..e.servers.len() {
+        if e.servers[j].phase != Phase.Unasked { continue }
+        let dir = e.servers[j].root.clone()
+        if e.may_run(dir) is .Some(yes) { e.servers[j].phase = if yes { Phase.Wanted } else { Phase.Off } }
+    }
+}

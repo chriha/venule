@@ -477,9 +477,9 @@ fn draw_git(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) 
 }
 
 /// A line of a file with its colours, on a background of its own.
-fn draw_code(mut g: terminal.Grid, l: Line, x0: u64, r: Row, hot_bg: u32, t: Theme) {
+fn draw_code(mut g: terminal.Grid, x: Langs, l: Line, x0: u64, r: Row, hot_bg: u32, t: Theme) {
     let segs: Vec<Seg> = []
-    let _ = highlight(r.text, r.lang, r.state, mut segs)
+    let _ = highlight(x, r.text, r.lang, r.state, mut segs)
     let i: u64 = 0
     let x: u64 = 0
     let seg: u64 = 0
@@ -500,7 +500,7 @@ fn draw_code(mut g: terminal.Grid, l: Line, x0: u64, r: Row, hot_bg: u32, t: The
 }
 
 /// One row of a difference: its line number, `+` or `−`, and the text.
-fn draw_row(mut g: terminal.Grid, area: Box, y: u64, r: Row, digits: u64, picked: bool, here: bool, t: Theme) {
+fn draw_row(mut g: terminal.Grid, x0: Langs, area: Box, y: u64, r: Row, digits: u64, picked: bool, here: bool, t: Theme) {
     let ink = match r.side { .Old => Ink.Red, .New => Ink.Green, _ => Ink.Dim }
     let bg = match r.side { .Old | .New => mix(t.base, t.of(ink), 14), _ => t.mantle }
     if picked { bg = mix(bg, t.of(Ink.Mauve), 25) }
@@ -516,7 +516,7 @@ fn draw_row(mut g: terminal.Grid, area: Box, y: u64, r: Row, digits: u64, picked
     let _ = put(mut g, l, area.x + 1 + digits - std.num.min(digits, n.len()), n, t.of(if here { Ink.Mauve } else if ink == Ink.Dim { Ink.Dim } else { ink }), if here { Face.Bold } else { Face.Plain })
     let x = area.x + digits + 2
     let _ = put(mut g, l, x, match r.side { .Old => "−", .New => "+", _ => " " }, t.of(ink), Face.Bold)
-    draw_code(mut g, l, x + 2, r, mix(bg, t.of(ink), 26), t)
+    draw_code(mut g, x0, l, x + 2, r, mix(bg, t.of(ink), 26), t)
 }
 
 fn draw_change(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
@@ -524,7 +524,7 @@ fn draw_change(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
     let h = e.git.marks.hunks[i]
     let .Some(base) = e.git_text(e.git.here.path, e.git.here.index) else { return }
     let b: view Buffer = e.bufs[e.at]
-    let lang = lang_of(b.path)
+    let lang = b.lang
     let n = h.an + h.bn
     let top = std.num.min(e.git.top, n - std.num.min(n, area.h))
     let digits = std.num.max(digits_of(std.num.max(h.a + h.an, h.b + h.bn)), 3)
@@ -535,7 +535,7 @@ fn draw_change(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
         let ((oa, oz), (na, nz)) = if p < std.num.min(h.an, h.bn) { hot_parts(base.lines[h.a + p], b.lines[h.b + p]) } else { ((0u64, 0u64), (0u64, 0u64)) }
         let r = if old { Row { side: .Old, a: h.a + p, text: base.lines[h.a + p].clone(), hot: oa, hot_end: oz, lang } }
             else { Row { side: .New, b: h.b + p, text: b.lines[h.b + p].clone(), hot: na, hot_end: nz, lang, state: b.state_at(h.b + p) } }
-        draw_row(mut g, area, area.y + k, r, digits, false, false, t)
+        draw_row(mut g, e.langs, area, area.y + k, r, digits, false, false, t)
     }
 }
 
@@ -562,7 +562,7 @@ fn draw_diff(mut g: terminal.Grid, mut e: Editor, area: Box, picking: bool, t: T
     for k in 0..area.h {
         let i = d.top + k
         if i >= n { break }
-        draw_row(mut g, area, area.y + k, d.rows[i], digits, picking && ((i >= from && i <= to && (is_change(d.rows[i]) || d.anchor is .Some(_))) || i == d.sel), picking && i == d.sel, t)
+        draw_row(mut g, e.langs, area, area.y + k, d.rows[i], digits, picking && ((i >= from && i <= to && (is_change(d.rows[i]) || d.anchor is .Some(_))) || i == d.sel), picking && i == d.sel, t)
     }
 }
 
@@ -640,7 +640,7 @@ fn draw_commit(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
     e.bufs[i].follow(lw, area.h, e.mode == Mode.Insert, set)
     let b: view Buffer = e.bufs[i]
     let visual = e.mode == Mode.Visual || e.mode == Mode.Lines
-    draw_text(mut g, b, Box.at(area.x, area.y, lw, area.h), Look { top: b.top, left: b.left, row: if live { b.cur.r } else { FAR }, numbers: Numbers.Off, hue: ink, here: b.cur, marked: if visual { .Some(e.selected()) } else { e.flash }, mark: mix(t.base, t.of(Ink.Mauve), 32) }, t)
+    draw_text(mut g, e.langs, b, Box.at(area.x, area.y, lw, area.h), Look { top: b.top, left: b.left, row: if live { b.cur.r } else { FAR }, numbers: Numbers.Off, hue: ink, here: b.cur, marked: if visual { .Some(e.selected()) } else { e.flash }, mark: mix(t.base, t.of(Ink.Mauve), 32) }, t)
     let ground = if live && b.cur.r == 0 { mix(t.base, t.surf0, 55) } else { t.base }
     if b.top == 0 {
         let l = Line { y: area.y, end: area.x + lw - 5, bg: ground }

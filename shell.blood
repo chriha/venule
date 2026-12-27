@@ -24,6 +24,9 @@ pub struct Shell {
     /// How it ended, once it has.
     pub end: str = "",
     pub good: bool = false,
+    /// The program of a plugin, which runs without a shell, and the code it ended with.
+    pub task: Option<Task> = .None,
+    pub code: Option<i64> = .None,
 }
 
 /// Puts the path of the file in for each `%` that is a word of its own.
@@ -92,6 +95,15 @@ pub fn Editor.shell_done(mut e: Editor, end: str, good: bool) needs { std.sys.Fs
     e.shell.end = end.clone()
     e.shell.good = good
     e.reload()
+    let task = e.shell.task.clone()
+    if task is .Some(t) {
+        if t.back > 0 {
+            let out = std.text.join(e.shell.lines, "\n")
+            e.shell.task = .Some(Task { back: 0, ..t.clone() })
+            e.task_done(t, e.shell.code, out, "")
+            return
+        }
+    }
     if !e.shell.on { e.say("“${e.shell.line}”: $end. Space o shows the output", if good { Tone.Good } else { Tone.Bad }) }
 }
 
@@ -120,6 +132,9 @@ fn Editor.reload(mut e: Editor) needs { std.sys.Fs } {
     }
 }
 
+/// Whether the panel shows a text from a plugin instead of what a command printed.
+pub fn Shell.is_text(s: Shell) -> bool { !s.running && s.end.is_empty() }
+
 fn Shell.count(s: Shell) -> u64 { s.lines.len() + (if s.tail.is_empty() { 0 } else { 1 }) }
 
 fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
@@ -145,7 +160,13 @@ fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             e.reg_line = true
             e.say(if n == 1 { "1 line copied" } else { "$n lines copied" }, Tone.Plain)
         },
-        "r" => { let line = e.shell.line.clone(); e.start_shell(line); return },
+        "r" => {
+            if e.shell.task is .Some(t) { if !e.shell.running { e.tasks.push(Task { output: "show", asked: false, ..t.clone() }) }; return }
+            if e.shell.is_text() { return }
+            let line = e.shell.line.clone()
+            e.start_shell(line)
+            return
+        },
         ":" => { e.shell.on = false; e.run(Cmd.Commands); return },
         "q" => e.shell.on = false,
         _ => if is_escape(k) { e.shell.on = false },

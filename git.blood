@@ -207,7 +207,7 @@ fn no_blob(oid: str) -> bool { oid.trim_matches("0").is_empty() }
 /// The stored text; an empty one for a file that is not there, `None` if it is not text or not
 /// known yet.
 fn Editor.git_text(e: Editor, path: str, oid: str) -> Option<Buffer> {
-    if no_blob(oid) { return .Some(Buffer.from_text(path, "")) }
+    if no_blob(oid) { return .Some(e.langs.buffer(path, "")) }
     let i = e.git_blob(path, oid)?
     e.git.blobs[i].text.clone()
 }
@@ -323,12 +323,12 @@ pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, e
             let text: Option<Buffer> = .None
             let even = true
             if good && out.len() <= MAX_SIDE {
-                let s: Option<str> = try out.to_str(); if s is .Some(s) { if !s.contains("\0") { let b = Buffer.from_text(path, s); even = is_even(b, s); text = .Some(move b) } }
+                let s: Option<str> = try out.to_str(); if s is .Some(s) { if !s.contains("\0") { let b = e.langs.buffer(path, s); even = is_even(b, s); text = .Some(move b) } }
             }
             e.git.blobs.push(Blob { key, text: move text, even })
         },
         .Staged => {
-            let rows = rows_from_patch(text_of_bytes(out))
+            let rows = rows_from_patch(e.langs, text_of_bytes(out))
             let top = std.num.min(e.git.diff.top, rows.len())
             e.git.diff = Diff { rows, top, note: "Nothing is staged" }
         },
@@ -623,7 +623,7 @@ pub fn Editor.git_stage_here(mut e: Editor) {
     let old = e.git.here.index.clone()
     let mode = e.git.here.mode.clone()
     if e.git.here.tracked && !e.git_even(path, old) { e.say("This file mixes line endings, so only all of it can be staged", Tone.Bad); return }
-    let base = e.git_text(path, old) ?? Buffer.from_text(path, "")
+    let base = e.git_text(path, old) ?? e.langs.buffer(path, "")
     let .Some(p) = e.git_picks(base) else { return }
     let text = compose(base, e.bufs[e.at], e.git.marks.hunks, p)
     let one = e.mode == Mode.Normal
@@ -701,15 +701,15 @@ fn Editor.git_load_diff(mut e: Editor) needs { std.sys.Fs } {
     let b = !staged || e.git_want(s.path, x.index)
     if !a || !b { return }
     let gone = !staged && x.y == "D"
-    let old = if staged { e.git_text(from, x.head) } else if s.group == Group.New { Option.Some(Buffer.from_text(s.path, "")) } else { e.git_text(s.path, x.index) }
-    let new = if staged { e.git_text(s.path, x.index) } else if gone { Option.Some(Buffer.from_text(s.path, "")) } else { read_side(file).map({ move t => Buffer.from_text(s.path, t) }) }
+    let old = if staged { e.git_text(from, x.head) } else if s.group == Group.New { Option.Some(e.langs.buffer(s.path, "")) } else { e.git_text(s.path, x.index) }
+    let new = if staged { e.git_text(s.path, x.index) } else if gone { Option.Some(e.langs.buffer(s.path, "")) } else { read_side(file).map({ move t => e.langs.buffer(s.path, t) }) }
     let d = Diff { key }
     if old is .Some(o) {
         if new is .Some(n) {
             // `n` names the colours, and a file that moved is still the same kind.
             let hunks = hunks_of(o, n)
             let (one, two) = (o.clone(), n.clone())
-            d.rows = rows_of(mut one, mut two, hunks)
+            d.rows = rows_of(e.langs, mut one, mut two, hunks)
             d.hunks = hunks
             d.old = .Some(move one)
             d.new = .Some(move two)

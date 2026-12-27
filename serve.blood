@@ -1,0 +1,186 @@
+/// Runs language servers: starts them, moves bytes between them and the editor, and ends them.
+/// Nothing here waits for a server, and an idle editor with servers uses no time at all.
+namespace venule
+
+/// A server that runs. `fd` is where its output arrives, `sent` how much of its `out` is gone.
+struct Link { k: u64, run: u64, fd: i32, sent: u64, full: bool, until: u64, child: std.sys.IoChild }
+
+struct Links {
+    list: Vec<Link>,
+    bell: terminal.WakeChannel,
+    /// One descriptor that stands for all of theirs, once there are two of them.
+    queue: i32 = -1,
+}
+
+/// How long a server gets to end by itself: when it is stopped, and when the editor ends.
+const BYE_NS: u64 = 2_000_000_000
+const LAST_NS: u64 = 200_000_000
+
+fn no_links() -> Links needs { terminal.TermWakeCtlSys, std.os.Libc } { Links { list: [], bell: terminal.WakeChannel.open() } }
+
+fn close_fd(fd: i32) needs { std.os.Libc } { if fd >= 0 { std.os.close(std.os.from_raw(fd)) ?? () } }
+
+/// Starts what is wanted, sends what is to be sent, and ends what does not end by itself.
+fn Links.tend(mut l: Links, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.ProcSys, std.os.Libc } {
+    let news = false
+    for k in 0..e.servers.len() {
+        if e.servers[k].phase != Phase.Wanted || l.list.any({ x => x.k == k }) { continue }
+        l.start(mut e, k)
+        news = true
+    }
+    let i: u64 = 0
+    while i < l.list.len() {
+        let k = l.list[i].k
+        l.list[i].pump(mut e.servers[k])
+        if e.servers[k].leaving && l.list[i].until == 0 { l.list[i].until = std.perf.now_ns() + BYE_NS }
+        if l.list[i].until != 0 && std.perf.now_ns() >= l.list[i].until { l.drop(mut e, i); news = true; continue }
+        i += 1
+    }
+    news
+}
+
+/// When `tend` has to be called again even if nothing happens; 0 for never.
+fn Links.due(l: Links) -> u64 {
+    let out: u64 = 0
+    for x in l.list {
+        let t = if x.full { std.perf.now_ns() + 3_000_000 } else { x.until }
+        if t != 0 && (out == 0 || t < out) { out = t }
+    }
+    out
+}
+
+fn Links.start(mut l: Links, mut e: Editor, k: u64) needs { std.sys.Process, std.sys.Fs, std.sys.ProcSys, std.os.Libc } {
+    let spec = e.servers[k].spec.clone()
+    let p = try { pipe_pair()? } catch { std.os.Errno { code } => { e.server_gone(k, "could not start (error $code)", false); return } }
+    let cmd = std.sys.command(spec.program)
+    for a in spec.args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = e.servers[k].root.clone()
+    let log = e.log_of(k)
+    if !log.is_empty() { let _ = try std.sys.Fs.make_dir_all(dir_of(log)); let _ = try std.sys.Fs.write(log, std.bytes.of_str("")) }
+    // A server's own words go to a file, so nothing ever waits for somebody to read them.
+    let words: std.sys.Stream = if log.is_empty() { .Null } else { .File { path: log, append: true } }
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .File { path: "/dev/fd/${p.write}", append: true }, stderr: words, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, how)? } catch { std.sys.IoError { kind, .. } => {
+        close_fd(p.read)
+        close_fd(p.write)
+        let why = if kind is .NotFound { if spec.install.is_empty() { "is not installed" } else { "is not installed. Get it with: ${spec.install}" } } else { "could not start: $kind" }
+        e.server_gone(k, why, false)
+        return
+    } }
+    close_fd(p.write)
+    e.servers[k].hello()
+    l.list.push(Link { k, run: e.servers[k].run, fd: p.read, sent: 0, full: false, until: 0, child: move child })
+    l.watch()
+}
+
+fn pipe_pair() -> std.sys.PipePair needs { std.sys.ProcSys, std.os.Libc } fails { std.os.Errno } {
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe(mut p)?
+    for fd in [p.read, p.write] { let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, std.os.FD_CLOEXEC)? }
+    let _ = std.os.Libc.fcntl(p.read, std.os.F_SETFL, std.os.O_NONBLOCK)?
+    p
+}
+
+/// Hands over as much as the server takes now.
+fn Link.pump(mut x: Link, mut s: Server) {
+    x.full = false
+    while x.sent < s.out.len() {
+        let n: Result<u64, std.sys.IoError> = try x.child.write_some(s.out.view_range(x.sent, s.out.len()))
+        match n {
+            .Ok(k) => x.sent += k,
+            .Err(why) => {
+                if why.kind is .WouldBlock { x.full = true; return }
+                // It is gone, which the end of its output will tell.
+                x.sent = s.out.len()
+            },
+        }
+    }
+    if x.sent > 0 { s.out.clear(); x.sent = 0 }
+}
+
+/// Reads what servers said, for a few milliseconds at most. Answers whether there was anything.
+fn Links.listen(mut l: Links, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let from = std.perf.now_ns()
+    let news = false
+    let i: u64 = 0
+    while i < l.list.len() {
+        let over = false
+        let k = l.list[i].k
+        while std.perf.now_ns() - from < 8_000_000 {
+            let buf: [u8; 32768] = [0u8; 32768]
+            let n: Result<i64, std.os.Errno> = try std.os.Libc.read(l.list[i].fd, mut buf)
+            match n {
+                .Ok(m) => if m > 0 { news = true; e.heard(k, buf[0..m.to_u64()]) } else { over = true; break },
+                .Err(why) => { if why.code != std.os.EAGAIN && why.code != std.os.EINTR { over = true }; break },
+            }
+        }
+        if over { l.drop(mut e, i); news = true } else { i += 1 }
+    }
+    news
+}
+
+/// Lets go of link `i`, whose server has ended or has to.
+fn Links.drop(mut l: Links, mut e: Editor, i: u64) needs { std.sys.Process, std.os.Libc } {
+    match try l.list.remove(i) {
+        .Err(_) => (),
+        .Ok(x) => {
+            let Link { k, fd, child, .. } = move x
+            close_fd(fd)
+            let end = child.wait_within(20_000_000) ?? .None
+            child.abort()
+            let how = match end { .Some(.Code { code }) => " with exit code $code", .Some(.Signal { number }) => " by signal $number", _ => "" }
+            e.server_gone(k, "ended$how. Space l o shows its log", true)
+        },
+    }
+    l.watch()
+}
+
+/// What to wait on for all of them: nothing, the only one, or a queue in the kernel.
+fn Links.fd(l: Links) -> i32 { if l.list.is_empty() { -1 } else if l.queue >= 0 { l.queue } else { l.list[0].fd } }
+
+fn Links.watch(mut l: Links) needs { std.os.Libc } {
+    close_fd(l.queue)
+    l.queue = -1
+    if l.list.len() < 2 { return }
+    let fds: Vec<i32> = []
+    for x in l.list { fds.push(x.fd) }
+    l.queue = queue_of(fds)
+}
+
+fn queue_of(fds: Vec<i32>) -> i32 needs { std.os.Libc } {
+    if std.os.linux() {
+        provide { std.os.EpollSys } {
+            try {
+                let q = std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC)?
+                for fd in fds { let _ = std.os.EpollSys.epoll_ctl(q, std.os.EPOLL_CTL_ADD, fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0))? }
+                q
+            } catch { std.os.Errno { .. } => -1 }
+        }
+    } else if std.os.target() is .MacOs {
+        provide { std.os.KqueueSys, std.os.Libc } {
+            try {
+                let q = std.os.KqueueSys.kqueue()?
+                let _ = std.os.Libc.fcntl(q, std.os.F_SETFD, std.os.FD_CLOEXEC)?
+                for fd in fds {
+                    let back = std.os.Kevent64.zero()
+                    let _ = std.os.KqueueSys.kevent64_one(q, std.os.Kevent64.change(fd.to_u64(), std.os.EVFILT_READ, std.os.EV_ADD, 0), 1, mut back, 0, 0, .None)?
+                }
+                q
+            } catch { std.os.Errno { .. } => -1 }
+        }
+    } else { -1 }
+}
+
+/// Asks all of them to end, gives them a moment, and ends the ones that are left.
+fn Links.close(move l: Links, mut e: Editor) needs { std.sys.Process, std.sys.Fs, std.os.Libc, terminal.TermWakeCtlSys } {
+    let Links { list, bell, queue } = move l
+    close_fd(queue)
+    let till = std.perf.now_ns() + LAST_NS
+    for i in 0..list.len() { let k = list[i].k; e.servers[k].bye(); list[i].pump(mut e.servers[k]) }
+    for i in 0..list.len() {
+        let now = std.perf.now_ns()
+        let _ = try list[i].child.wait_within(if now < till { till - now } else { 0 })
+    }
+    list.drain_with({ move x => { let Link { fd, child, .. } = move x; close_fd(fd); child.abort() } })
+    terminal.WakeChannel.close(move bell)
+}

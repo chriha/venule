@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -32,7 +32,17 @@ pub struct Over {
     pub back: bool = false,
     pub from: Pos = Pos { r: 0, c: 0 },
     pub was: Search = Search {},
+    /// For a plugin's question: its title, what there is to pick with a note each, and the
+    /// function to call with the answer.
+    pub title: str = "",
+    pub picks: Vec<(str, str)> = [],
+    pub plugin: str = "",
+    pub dir: str = "",
+    pub answer: u64 = 0,
 }
+
+/// One line at the bottom instead of a panel with a list.
+pub fn Kind.is_line(k: Kind) -> bool { k == Kind.Search || k == Kind.Ask }
 
 const MAX_ITEMS: u64 = 300
 const MAX_FILES: u64 = 200_000
@@ -91,7 +101,18 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
     let .Some(o) = e.over.take() else { return }
     o.items.clear()
     match o.kind {
-        Kind.Search => (),
+        Kind.Search | Kind.Ask => (),
+        Kind.Pick => {
+            let titles: Vec<str> = []
+            for (title, note) in o.picks { titles.push(if note.is_empty() { title.clone() } else { "$title  $note" }) }
+            o.total = titles.len()
+            let m = fuzzy.Matcher.new(.Smart)
+            for i in rank(mut m, o.q, titles) {
+                let pos = matched(mut m, o.q, titles[i])
+                pos.retain({ k => k < o.picks[i].0.len() })
+                o.items.push(Item { title: o.picks[i].0.clone(), note: o.picks[i].1.clone(), pos, cmd: Cmd.Line { n: i + 1 } })
+            }
+        },
         Kind.Files => { o.total = e.files.len(); o.items = rank_paths(o.q, e.files) },
         Kind.Buffers => {
             let paths: Vec<str> = []
@@ -101,7 +122,8 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         },
         Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
-        Kind.Commands => { o.total = COMMANDS.len; o.items = e.find_commands(o.q) },
+        Kind.Places => { o.total = e.places.len(); o.items = e.fit_places(o.q) },
+        Kind.Commands => { o.total = COMMANDS.len + e.extra.len(); o.items = e.find_commands(o.q) },
     }
     o.sel = 0
     o.top = 0
@@ -222,26 +244,26 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     }
     let exact = FAR
     let titles: Vec<str> = []
-    for i in 0..COMMANDS.len {
+    for i in 0..COMMANDS.len + e.extra.len() {
         // One that makes no sense here is left out, unless its name is typed: then it explains.
-        let fits = e.has(COMMANDS[i])
-        titles.push(if fits { COMMANDS[i].title.clone() } else { "" })
+        let c = e.command(i)
+        let fits = e.has_command(i)
+        titles.push(if fits { c.title.clone() } else { "" })
         if q.is_empty() || (exact != FAR && !fits) { continue }
-        if COMMANDS[i].ex == q || (q == "x" && COMMANDS[i].ex == "wq") || (COMMANDS[i].cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
+        if c.ex == q || (q == "x" && c.ex == "wq") || (c.cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
     }
-    if exact != FAR { out.push(command_item(exact, [])) }
+    if exact != FAR { out.push(command_item(e.command(exact), [])) }
     let m = fuzzy.Matcher.new(.Smart)
     let ranked = rank(mut m, q, titles)
-    for i in ranked { if i != exact && !titles[i].is_empty() { out.push(command_item(i, matched(mut m, q, titles[i]))) } }
+    for i in ranked { if i != exact && !titles[i].is_empty() { out.push(command_item(e.command(i), matched(mut m, q, titles[i]))) } }
     // Names that start with the query, for `:th` and the like.
-    for i in 0..COMMANDS.len {
-        if i != exact && !q.is_empty() && !titles[i].is_empty() && COMMANDS[i].ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(i, [])) }
+    for i in 0..COMMANDS.len + e.extra.len() {
+        if i != exact && !q.is_empty() && !titles[i].is_empty() && e.command(i).ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(e.command(i), [])) }
     }
     out
 }
 
-priv fn command_item(i: u64, move pos: Vec<u64>) -> Item {
-    let c = COMMANDS[i]
+priv fn command_item(c: Command, move pos: Vec<u64>) -> Item {
     Item { title: c.title.clone(), note: if c.ex.is_empty() { "" } else { ":${c.ex}" }, keys: c.keys.clone(), pos, cmd: c.cmd.clone() }
 }
 
@@ -258,8 +280,8 @@ fn Editor.load_preview(mut e: Editor) needs { std.sys.Fs } {
 
 /// `path` as it would open, for a preview.
 fn Editor.peek(e: Editor, path: str) -> Buffer needs { std.sys.Fs } {
-    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return Buffer.from_text(path, e.bufs[i].to_text()) }
-    Buffer.from_text(path, read_small(path))
+    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return e.langs.buffer(path, e.bufs[i].to_text()) }
+    e.langs.buffer(path, read_small(path))
 }
 
 fn Editor.over_type(mut e: Editor, s: str) needs { std.sys.Fs } {
@@ -271,6 +293,7 @@ fn Editor.over_type(mut e: Editor, s: str) needs { std.sys.Fs } {
 
 fn Editor.query_changed(mut e: Editor) needs { std.sys.Fs } {
     let .Some(o) = e.over.take() else { return }
+    if o.kind == Kind.Ask { e.over = .Some(move o); return }
     if o.kind != Kind.Search { e.over = .Some(move o); e.refresh(); return }
     e.search = Search { q: o.q.clone(), back: o.back, on: true }
     e.go(e.bufs[e.at].find_match(o.q, o.from, o.back) ?? o.from)
@@ -281,6 +304,10 @@ fn Editor.query_changed(mut e: Editor) needs { std.sys.Fs } {
 pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
     let .Some(o) = e.over.take() else { return }
     if i >= o.items.len() { e.over = .Some(move o); return }
+    if o.kind == Kind.Pick {
+        if o.items[i].cmd is .Line { n } { e.call_back(o.plugin, o.answer, o.dir, number(n)) }
+        return
+    }
     if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true } }
     let cmd = o.items[i].cmd.clone()
     if o.kind == Kind.Buffers {
@@ -289,6 +316,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == "[no name]") }) is .Some(j) { e.at = j }
         return
     }
+    if o.kind != Kind.Commands { e.leave_mark() }
     e.run(cmd)
     if e.quit { return }
     e.clamp()
@@ -302,9 +330,11 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     let n = o.items.len()
     if is_escape(k) || (k == "BS" && empty) {
         if kind == Kind.Search { e.go(o.from); e.search = o.was.clone() }
+        e.forget(o.plugin, o.answer)
         return
     }
     if k == "Enter" {
+        if kind == Kind.Ask { e.call_back(o.plugin, o.answer, o.dir, word(o.q)); return }
         if kind != Kind.Search { let sel = o.sel; e.over = .Some(move o); e.choose(sel); return }
         if empty {
             e.search = o.was.clone()
@@ -316,7 +346,7 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     }
     // The best result is at the bottom, next to the prompt, so up means further down the list.
     let step: u64 = match k { "Up" | "C-p" | "C-k" | "Tab" => 1, "Down" | "C-n" | "C-j" => n - std.num.min(n, 1), _ => 0 }
-    if step > 0 && kind != Kind.Search {
+    if step > 0 && !kind.is_line() {
         if n > 0 { o.sel = (o.sel + step) % n }
         e.over = .Some(move o)
         e.load_preview()

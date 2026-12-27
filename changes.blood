@@ -170,11 +170,11 @@ pub fn hot_parts(x: str, y: str) -> ((u64, u64), (u64, u64)) {
 }
 
 /// The changes with a few lines around each, and a row above that says where they are.
-pub fn rows_of(mut old: Buffer, mut new: Buffer, hunks: Vec<Hunk>) -> Vec<Row> {
+pub fn rows_of(x: Langs, mut old: Buffer, mut new: Buffer, hunks: Vec<Hunk>) -> Vec<Row> {
     let out: Vec<Row> = []
-    let lang = lang_of(new.path)
-    old.know_states(old.lines.len())
-    new.know_states(new.lines.len())
+    let lang = new.lang
+    old.know_states(x, old.lines.len())
+    new.know_states(x, new.lines.len())
     let next: u64 = 0
     for i in 0..hunks.len() {
         if out.len() > MAX_ROWS { break }
@@ -206,7 +206,7 @@ pub fn rows_of(mut old: Buffer, mut new: Buffer, hunks: Vec<Hunk>) -> Vec<Row> {
 }
 
 /// Rows out of what `git diff` prints, for looking only.
-pub fn rows_from_patch(text: str) -> Vec<Row> {
+pub fn rows_from_patch(x: Langs, text: str) -> Vec<Row> {
     let out: Vec<Row> = []
     let lang = Lang.Text
     let (a, b) = (0u64, 0u64)
@@ -217,7 +217,7 @@ pub fn rows_from_patch(text: str) -> Vec<Row> {
             // The name after `b/`; the exact one follows for anything but odd cases.
             let i = l.rfind(" b/") ?? 0
             out.push(Row { side: .File, text: l[std.num.min(i + 3, l.len())..l.len()].clone() })
-            lang = lang_of(out[out.len() - 1].text)
+            lang = x.of(out[out.len() - 1].text)
             head = true
         } else if l.starts_with("@@ ") {
             let words = l.split(" ")

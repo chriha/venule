@@ -3,7 +3,55 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Lang { Text, Json, Toml, Yaml, Markdown }
+pub enum Lang { Text, Json, Toml, Yaml, Markdown,
+    /// A language from a plugin, by its place in `Langs`.
+    Plug { n: u32 } }
+
+/// A language that a plugin adds.
+pub struct LangDef {
+    pub name: str,
+    /// Endings (`.php`) or whole names (`artisan`).
+    pub files: Vec<str> = [],
+    pub ink: Ink = Ink.Blue,
+    pub comment: str = "",
+    /// A line that ends or starts with one of these has the next one a step further in.
+    pub indent_end: Vec<str> = [],
+    pub indent_start: Vec<str> = [],
+    pub syntax: Syntax = Syntax {},
+}
+
+/// The languages from plugins, which everything that draws text needs.
+pub struct Langs { pub list: Vec<LangDef> = [] }
+
+/// The language of a file. The longest ending wins, so `.blade.php` comes before `.php`.
+pub fn Langs.of(x: Langs, path: str) -> Lang {
+    let name = name_of(path)
+    let best: u64 = 0
+    let out = lang_of(path)
+    for i in 0..x.list.len() {
+        for f in x.list[i].files {
+            if f.len() > best && (name == f || (f.starts_with(".") && name.ends_with(f))) { best = f.len(); out = Lang.Plug { n: i.to_u32() } }
+        }
+    }
+    out
+}
+
+/// `text` as a file in the language of `path`.
+pub fn Langs.buffer(x: Langs, path: str, text: str) -> Buffer {
+    let b = Buffer.from_text(path, text)
+    b.lang = x.of(path)
+    b
+}
+
+/// The language called `name`, as after the ``` of a code block.
+pub fn Langs.named(x: Langs, name: str) -> Lang {
+    for i in 0..x.list.len() { if x.list[i].name == name { return Lang.Plug { n: i.to_u32() } } }
+    lang_named(name)
+}
+
+pub fn Langs.name(x: Langs, l: Lang) -> str { if l is .Plug(n) { if n.to_u64() < x.list.len() { x.list[n.to_u64()].name.clone() } else { "text" } } else { l.name() } }
+pub fn Langs.ink(x: Langs, l: Lang) -> Ink { if l is .Plug(n) { if n.to_u64() < x.list.len() { x.list[n.to_u64()].ink } else { Ink.Dim } } else { l.ink() } }
+pub fn Langs.def(x: Langs, l: Lang) -> Option<view LangDef> { if l is .Plug(n) { x.list.get_view(n.to_u64()) } else { .None } }
 
 @derive(Copy, Eq, Show)
 pub enum Face { Plain, Bold, Italic, Under }
@@ -29,26 +77,27 @@ fn lang_named(name: str) -> Lang {
     }
 }
 
-pub fn Lang.name(l: Lang) -> str { match l { .Text => "text", .Json => "json", .Toml => "toml", .Yaml => "yaml", .Markdown => "markdown" } }
-pub fn Lang.ink(l: Lang) -> Ink { match l { .Text => Ink.Dim, .Json => Ink.Yellow, .Toml => Ink.Peach, .Yaml => Ink.Mauve, .Markdown => Ink.Sky } }
+pub fn Lang.name(l: Lang) -> str { match l { .Text => "text", .Json => "json", .Toml => "toml", .Yaml => "yaml", .Markdown => "markdown", .Plug(_) => "plugin" } }
+pub fn Lang.ink(l: Lang) -> Ink { match l { .Text => Ink.Dim, .Json => Ink.Yellow, .Toml => Ink.Peach, .Yaml => Ink.Mauve, .Markdown => Ink.Sky, .Plug(_) => Ink.Blue } }
 
 const FENCE: u32 = 0x100_0000
 
 /// Fills `out` so that it covers all of line `s` and returns the state of the next line.
-pub fn highlight(s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
+pub fn highlight(x: Langs, s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
     let from = out.len()
-    let next = colour(s, lang, state, mut out)
+    let next = colour(x, s, lang, state, mut out)
     if !s.is_empty() && (out.len() == from || out[out.len() - 1].to < s.len()) { rest(s, Ink.Text, mut out) }
     next
 }
 
-fn colour(s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
+fn colour(x: Langs, s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
     match lang {
         .Text => { rest(s, Ink.Text, mut out); 0 },
         .Json => { values(s, 0, true, mut out); 0 },
         .Toml => toml(s, state, mut out),
         .Yaml => yaml(s, state, mut out),
-        .Markdown => markdown(s, state, mut out),
+        .Markdown => markdown(x, s, state, mut out),
+        .Plug(n) => if n.to_u64() < x.list.len() && !x.list[n.to_u64()].syntax.contexts.is_empty() { x.list[n.to_u64()].syntax.colour(s, state, mut out) } else { rest(s, Ink.Text, mut out); 0 },
     }
 }
 
@@ -210,21 +259,22 @@ fn yaml(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
 
 fn is_fence(s: str) -> bool { let i = indent_of(s); s[i..s.len()].starts_with("```") || s[i..s.len()].starts_with("~~~") }
 
-fn fence_lang(state: u32) -> Lang { match (state >> 16) & 255 { 1 => Lang.Json, 2 => Lang.Toml, 3 => Lang.Yaml, _ => Lang.Text } }
+fn fence_lang(state: u32) -> Lang { match (state >> 16) & 255 { 1 => Lang.Json, 2 => Lang.Toml, 3 => Lang.Yaml, 0 => Lang.Text, n => Lang.Plug { n: n - 4 } } }
 
 /// Inside a code block the state is `FENCE`, its language, and that language's own state.
-fn markdown(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+fn markdown(x: Langs, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
     let ind = indent_of(s)
     let body = s[ind..s.len()]
     if is_fence(s) {
         rest(s, Ink.Dim, mut out)
         if state != 0 { return 0 }
-        let lang: u32 = match lang_named(body[3..body.len()].trim()) { .Json => 1u32, .Toml => 2, .Yaml => 3, _ => 0 }
-        return FENCE | (lang << 16)
+        let lang: u32 = match x.named(body[3..body.len()].trim()) { .Json => 1u32, .Toml => 2, .Yaml => 3, .Plug(n) => if n < 250 { n + 4 } else { 0 }, _ => 0 }
+        let bare: u32 = if lang > 3 { x.list[(lang - 4).to_u64()].syntax.bare } else { 0 }
+        return FENCE | (lang << 16) | bare
     }
     if state != 0 {
         let lang = fence_lang(state)
-        return (state & 0xffff_0000) | (highlight(s, lang, state & 0xffff, mut out) & 0xffff)
+        return (state & 0xffff_0000) | (highlight(x, s, lang, state & 0xffff, mut out) & 0xffff)
     }
     let level: u64 = 0
     while level < s.len() && s.byte(level) == '#' { level += 1 }
@@ -235,8 +285,8 @@ fn markdown(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
     }
     let i = ind
     if i < s.len() {
-        let x = s.byte(i)
-        if x == '>' { i += 1 } else if (x == '-' || x == '*' || x == '+') && at_space(s, i + 1) { i += 1 }
+        let c = s.byte(i)
+        if c == '>' { i += 1 } else if (c == '-' || c == '*' || c == '+') && at_space(s, i + 1) { i += 1 }
         else if is_digit(s, i) {
             let j = i
             while is_digit(s, j) { j += 1 }
@@ -283,8 +333,8 @@ fn inline(s: str, start: u64, mut out: Vec<Seg>) {
 
 /// Works out the state of the lines up to `r`. A far jump into a huge file starts a little above
 /// the screen instead, and can be wrong only inside a very long block.
-pub fn Buffer.know_states(mut b: Buffer, r: u64) {
-    let lang = lang_of(b.path)
+pub fn Buffer.know_states(mut b: Buffer, x: Langs, r: u64) {
+    let lang = b.lang
     if lang == Lang.Text || lang == Lang.Json { return }
     let r = std.num.min(r, b.lines.len())
     if b.states.is_empty() { b.states.push(0) }
@@ -293,7 +343,7 @@ pub fn Buffer.know_states(mut b: Buffer, r: u64) {
     while b.states.len() < r {
         let i = b.states.len() - 1
         scratch.clear()
-        b.states.push(highlight(b.lines[i], lang, b.states[i], mut scratch))
+        b.states.push(highlight(x, b.lines[i], lang, b.states[i], mut scratch))
     }
 }
 
@@ -302,11 +352,11 @@ pub fn Buffer.state_at(b: Buffer, r: u64) -> u32 { if r < b.states.len() { b.sta
 /// The names of what the cursor is inside: headings, tables or keys, outermost first.
 pub fn Buffer.crumbs(b: Buffer) -> Vec<str> {
     let out: Vec<str> = []
-    let lang = lang_of(b.path)
+    let lang = b.lang
     let r = b.cur.r
     let least = r - std.num.min(r, 20_000)
     match lang {
-        .Text => (),
+        .Text | .Plug(_) => (),
         .Markdown => {
             let level: u64 = 7
             let i = r + 1
