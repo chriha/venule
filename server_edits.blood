@@ -1,0 +1,306 @@
+/// What servers change: renaming, quick fixes and formatting. Every change goes through
+/// `change_files`, so it happens as a whole or not at all, and one `u` takes it back.
+namespace venule
+
+/// A quick fix a server offers, in its own words.
+pub struct Fix { pub title: str, pub raw: str, pub server: u64 }
+
+/// The state each open file was in when a server was asked for a change.
+fn Editor.states_now(e: Editor) -> Vec<(str, u64)> { let out: Vec<(str, u64)> = []; for b in e.bufs { out.push((b.path.clone(), b.ver)) }; out }
+
+// --- Reading a server's changes ---
+
+/// The changes to one file whose text is `lines`, as patches.
+fn patches_of(lines: Vec<str>, list: std.json.Value, utf8: bool) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { break }
+        let .Some(range) = x.get_view("range") else { continue }
+        let .Some(start) = range.get_view("start") else { continue }
+        let .Some(end) = range.get_view("end") else { continue }
+        let a = pos_in(lines, start, utf8)
+        let z = pos_in(lines, end, utf8)
+        let text = text_at(x, "newText").replace("\r\n", "\n")
+        // Servers see a line feed after the last line, where Venule has none.
+        if num_at(end, "line") >= lines.len() {
+            if num_at(start, "line") >= lines.len() { text = "\n$text" }
+            if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+            else if a.c == 0 && a.r > 0 { a = Pos { r: a.r - 1, c: lines[a.r - 1].len() }; if !text.is_empty() { text = "\n$text" } }
+        }
+        if trimmed(lines, Patch { a, z, put: text.split("\n") }) is .Some(p) { out.push(move p) }
+    }
+    out
+}
+
+/// `p` without the lines at its ends that stay as they are, so that the cursor and the marks do
+/// too. Nothing if it changes nothing.
+fn trimmed(lines: Vec<str>, move p: Patch) -> Option<Patch> {
+    if before(p.z, p.a) { return .Some(move p) }
+    let from: u64 = 0
+    let to = p.put.len()
+    while to - from > 1 && p.a.r < p.z.r && lines[p.a.r][p.a.c..lines[p.a.r].len()] == p.put[from] { p.a = Pos { r: p.a.r + 1, c: 0 }; from += 1 }
+    while to - from > 1 && p.a.r < p.z.r && lines[p.z.r][0..p.z.c] == p.put[to - 1] { p.z = Pos { r: p.z.r - 1, c: lines[p.z.r - 1].len() }; to -= 1 }
+    if to - from == 1 && p.a.r == p.z.r && lines[p.a.r][p.a.c..p.z.c] == p.put[from] { return .None }
+    let put: Vec<str> = []
+    for i in from..to { put.push(p.put[i].clone()) }
+    p.put = move put
+    .Some(move p)
+}
+
+/// Adds the changes of `list` to the file at `uri`. Answers what is wrong with them, or nothing.
+fn Editor.add_change(mut e: Editor, k: u64, uri: str, list: std.json.Value, mut out: Vec<FileChange>) -> str needs { std.sys.Fs } {
+    let full = path_of(uri)
+    if full.is_empty() { return "it changes something that is no file" }
+    let path = e.short_path(full)
+    let seen = e.version_of(path)
+    if seen.is_empty() { return "$path is not there" }
+    let utf8 = e.servers[k].utf8
+    let patches = if e.bufs.find_index({ b => b.path == path }) is .Some(i) { patches_of(e.bufs[i].lines, list, utf8) } else { patches_of((std.sys.Fs.read_text(path) ?? "").replace("\r\n", "\n").split("\n"), list, utf8) }
+    if patches.is_empty() { return "" }
+    // Some servers list a file twice.
+    if out.find_index({ x => x.path == path }) is .Some(i) { for p in patches { out[i].patches.push(p.clone()) }; return "" }
+    out.push(FileChange { path, seen, patches: move patches })
+    ""
+}
+
+/// Makes the change `v` that server `k` describes. `then` holds the files as they were when it
+/// was asked. Answers in how many files, or what stood against it.
+fn Editor.take_change(mut e: Editor, k: u64, v: std.json.Value, then: Vec<(str, u64)>) -> Result<u64, str> needs { std.sys.Fs } {
+    let list: Vec<FileChange> = []
+    let wrong = ""
+    if v.get_view("documentChanges") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(x) = all.at_view(i) else { break }
+            if x.get_view("kind") is .Some(_) { return .Err("it would create, rename or delete files, which Venule cannot do yet") }
+            if x.get_view("textDocument") is .Some(d) { if x.get_view("edits") is .Some(edits) { let w = e.add_change(k, text_at(d, "uri"), edits, mut list); if wrong.is_empty() { wrong = w } } }
+        }
+    } else if v.get_view("changes") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { let w = e.add_change(k, keys[i], values[i], mut list); if wrong.is_empty() { wrong = w } }
+    }
+    if !wrong.is_empty() { return .Err(wrong) }
+    for x in list {
+        for (path, ver) in then { if path == x.path && e.bufs.any({ b => b.path == path && b.ver != ver }) { return .Err("$path has changed meanwhile") } }
+    }
+    let n = list.len()
+    if n == 0 { return .Ok(0) }
+    let why = e.change_files(move list)
+    if why.is_empty() { .Ok(n) } else { .Err(why) }
+}
+
+/// Makes a change and says how it went, as `done` in one or more files. False if it did not.
+fn Editor.make_change(mut e: Editor, k: u64, v: std.json.Value, then: Vec<(str, u64)>, done: str) -> bool needs { std.sys.Fs } {
+    match e.take_change(k, v, then) {
+        .Ok(n) => { if n == 0 { e.say("Nothing to change", Tone.Plain) } else if n == 1 { e.say("$done. u takes it back", Tone.Good) } else { e.say("$done in $n files. :wa saves them, u takes it back in all", Tone.Good) }; true },
+        .Err(why) => { e.say("Nothing changed: $why", Tone.Bad); false },
+    }
+}
+
+// --- Rename ---
+
+/// The word under the cursor, or right before it.
+fn Buffer.word_here(b: Buffer) -> str {
+    let l: view str = b.line()
+    let a = b.cur.c
+    if class_at(l, a) != 1 && a > 0 && class_at(l, a - 1) == 1 { a -= 1 }
+    if class_at(l, a) != 1 { return "" }
+    let z = a
+    while a > 0 && class_at(l, a - 1) == 1 { a -= 1 }
+    while z < l.len() && class_at(l, z) == 1 { z += 1 }
+    l[a..z].clone()
+}
+
+pub fn Editor.ask_rename(mut e: Editor) {
+    if e.server_that({ s => s.rename }) is .None { e.no_server("rename"); return }
+    let old = e.bufs[e.at].word_here()
+    if old.is_empty() { e.say("Put the cursor on a name to rename it", Tone.Plain); return }
+    e.over = .Some(Over { kind: Kind.Ask, title: "Rename $old to", q: old })
+}
+
+fn Editor.rename_to(mut e: Editor, name: str) needs { std.sys.Fs } {
+    let name = name.trim()
+    if name.is_empty() || name == e.bufs[e.at].word_here() { return }
+    e.flush_all()
+    let .Some(k) = e.server_that({ s => s.rename }) else { e.no_server("rename"); return }
+    let p = e.spot(k, ",\"newName\":${js(name)}")
+    if p.is_empty() { return }
+    let then = e.states_now()
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/rename", p, .Some(b), Want.Change { then, done: "Renamed to $name" })
+    e.say("Renaming…", Tone.Plain)
+}
+
+/// Tells the servers about every change that still waits, before a question about all files.
+fn Editor.flush_all(mut e: Editor) needs { std.sys.Fs } { for i in 0..e.bufs.len() { e.flush(i, true) } }
+
+// --- Quick fixes ---
+
+pub fn Editor.ask_fixes(mut e: Editor) needs { std.sys.Fs } {
+    e.flush_all()
+    let .Some(k) = e.server_that({ s => s.fixes }) else { e.no_server("fix anything"); return }
+    let b: view Buffer = e.bufs[e.at]
+    let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
+    if i == FAR { return }
+    // The problems under the cursor say best what is meant, or else the ones on its line.
+    let raw: Vec<str> = []
+    let (a, z) = (b.cur, b.cur)
+    let near = b.heard.any({ p => p.by == k + 1 && !before(b.cur, p.a) && !before(p.z, b.cur) })
+    for p in b.heard {
+        if p.by != k + 1 || (near && (before(b.cur, p.a) || before(p.z, b.cur))) || (!near && p.a.r != b.cur.r) { continue }
+        raw.push(p.raw.clone())
+        a = p.a
+        z = p.z
+    }
+    let s: view Server = e.servers[k]
+    let p = "{\"textDocument\":{\"uri\":${js(s.docs[i].uri)}},\"range\":{\"start\":${s.pos_json(b, a)},\"end\":${s.pos_json(b, z)}},\"context\":{\"diagnostics\":[${std.text.join(raw, ",")}],\"triggerKind\":1}}"
+    let then = e.states_now()
+    e.servers[k].forget({ x => x.want is .Fixes { .. } })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/codeAction", p, .Some(b), Want.Fixes { then })
+}
+
+fn Editor.hear_fixes(mut e: Editor, k: u64, v: std.json.Value, then: Vec<(str, u64)>) needs { std.sys.Fs } {
+    e.fixes = []
+    let first: Vec<Fix> = []
+    let picks: Vec<(str, str)> = []
+    for i in 0..v.len() {
+        let .Some(x) = v.at_view(i) else { break }
+        if x.get_view("disabled") is .Some(_) { continue }
+        let f = Fix { title: text_at(x, "title").split("\n")[0].clone(), raw: x.encode(), server: k }
+        // The ones the server likes best come first, right above the prompt.
+        if x.get_view("isPreferred") is .Some(y) { if y.as_bool() == Option.Some(true) { first.push(move f); continue } }
+        e.fixes.push(move f)
+    }
+    first.append_move(std.mem.take(mut e.fixes))
+    e.fixes = move first
+    if e.fixes.is_empty() { e.say("${e.servers[k].spec.name} has no fixes for this", Tone.Plain); return }
+    for f in e.fixes { picks.push((f.title.clone(), "")) }
+    e.fixes_then = then.clone()
+    e.over = .Some(Over { kind: Kind.Pick, title: "Quick fixes", picks })
+    e.refresh()
+}
+
+/// Carries out fix `i` of the list.
+fn Editor.take_fix(mut e: Editor, i: u64) needs { std.sys.Fs } {
+    if i >= e.fixes.len() { return }
+    let f = e.fixes[i].clone()
+    let then = e.fixes_then.clone()
+    e.fixes = []
+    if f.server >= e.servers.len() || e.servers[f.server].phase != Phase.Ready { return }
+    let v = std.json.Value.parse(f.raw) ?? std.json.Value.Null
+    // Some send the change itself only for the fix that was chosen.
+    let bare = v.get_view("edit") is .None && v.get_view("command") is .None
+    if bare && e.servers[f.server].fill_fixes { e.servers[f.server].ask("codeAction/resolve", f.raw, .None, Want.Fix { then, title: f.title }); return }
+    e.carry_out(f.server, v, then, f.title)
+}
+
+fn Editor.carry_out(mut e: Editor, k: u64, v: std.json.Value, then: Vec<(str, u64)>, title: str) needs { std.sys.Fs } {
+    let did = false
+    if v.get_view("edit") is .Some(x) { if !x.is_null() { did = true; if !e.make_change(k, x, then, title) { return } } }
+    // A command is an object of its own, or its name with the arguments beside it.
+    let none = std.json.Value.Null
+    let c: view std.json.Value = if v.get_view("command") is .Some(x) { if x.is_object() { x } else { v } } else { none }
+    let name = text_at(c, "command")
+    if !name.is_empty() {
+        e.flush_all()
+        let args = if c.get_view("arguments") is .Some(x) { x.encode() } else { "[]" }
+        e.servers[k].ask("workspace/executeCommand", "{\"command\":${js(name)},\"arguments\":$args}", .None, Want.Run { title: title.clone() })
+        did = true
+    }
+    if !did { e.say("${e.servers[k].spec.name} sent nothing to change", Tone.Plain) }
+}
+
+/// A server wants to change files by itself. It may only while a fix that was chosen runs.
+fn Editor.asked_to_change(mut e: Editor, k: u64, p: std.json.Value) -> bool needs { std.sys.Fs } {
+    let title = ""
+    for x in e.servers[k].asked { if x.want is .Run { title: t } { title = t.clone() } }
+    let .Some(edit) = p.get_view("edit") else { return false }
+    if title.is_empty() { return false }
+    // What it does not know about yet it cannot have counted right.
+    if e.bufs.any({ b => b.serves.contains(k) && !b.log.is_empty() }) { e.say("Nothing changed: the text has changed meanwhile", Tone.Bad); return false }
+    e.make_change(k, edit, [], title)
+}
+
+// --- Formatting ---
+
+/// Asks a server to format the file on screen. False if none can.
+fn Editor.format_by_server(mut e: Editor) -> bool needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let .Some(k) = e.server_that({ s => s.format }) else { return false }
+    let b: view Buffer = e.bufs[e.at]
+    let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
+    if i == FAR { return false }
+    let tab = b.unit.starts_with("\t")
+    let p = "{\"textDocument\":{\"uri\":${js(e.servers[k].docs[i].uri)}},\"options\":{\"tabSize\":${if tab { 4 } else { b.unit.len() }},\"insertSpaces\":${!tab},\"trimTrailingWhitespace\":true}}"
+    let path = b.path.clone()
+    let seen = e.version_of(path)
+    e.servers[k].forget({ x => x.want is .Format { .. } })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/formatting", p, .Some(b), Want.Format { seen })
+    true
+}
+
+fn Editor.hear_format(mut e: Editor, k: u64, path: str, seen: str, v: std.json.Value) needs { std.sys.Fs } {
+    let i = e.bufs.find_index({ b => b.path == path }) ?? FAR
+    if i == FAR { return }
+    if e.version_of(path) != seen { e.say("$path has changed meanwhile, so it was not formatted", Tone.Bad); return }
+    let patches = patches_of(e.bufs[i].lines, v, e.servers[k].utf8)
+    if patches.is_empty() { e.say("Already formatted", Tone.Plain); return }
+    let why = e.change_files([FileChange { path: path.clone(), patches: move patches }])
+    if why.is_empty() { e.say("Formatted", Tone.Good) } else { e.say("Not formatted: $why", Tone.Bad) }
+}
+
+// --- What is in a file ---
+
+pub fn Editor.ask_outline(mut e: Editor) needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let .Some(k) = e.server_that({ s => s.symbols }) else { e.no_server("list what is in a file"); return }
+    let b: view Buffer = e.bufs[e.at]
+    let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
+    if i == FAR { return }
+    let p = "{\"textDocument\":{\"uri\":${js(e.servers[k].docs[i].uri)}}}"
+    e.servers[k].forget({ x => x.want is .Outline })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/documentSymbol", p, .Some(b), Want.Outline)
+}
+
+fn symbol_kind(n: u64) -> str {
+    match n {
+        1 => "file", 2 => "module", 3 => "namespace", 4 => "package", 5 => "class", 6 => "method", 7 => "property", 8 => "field", 9 => "constructor", 10 => "enum", 11 => "interface",
+        12 => "function", 13 => "variable", 14 => "constant", 22 => "case", 23 => "struct", 24 => "event", 26 => "type", _ => "",
+    }
+}
+
+fn Editor.add_symbols(e: Editor, k: u64, v: std.json.Value, depth: u64, mut out: Vec<Item>) {
+    for i in 0..v.len() {
+        let .Some(x) = v.at_view(i) else { break }
+        let kind = num_at(x, "kind")
+        // Variables inside a function are not what anybody looks for here.
+        if out.len() >= MOST_NAMES || (kind == 13 && depth > 0) { continue }
+        let none = std.json.Value.Null
+        let place: view std.json.Value = if x.get_view("location") is .Some(l) { l } else { x }
+        let range: view std.json.Value = if place.get_view("selectionRange") is .Some(y) { y } else { if place.get_view("range") is .Some(y) { y } else { none } }
+        let .Some(start) = range.get_view("start") else { continue }
+        let b: view Buffer = e.bufs[e.at]
+        let at = pos_in(b.lines, start, e.servers[k].utf8)
+        out.push(Item { title: "${std.text.repeat("  ", std.num.min(depth, 10))}${text_at(x, "name").split("\n")[0]}  ${symbol_kind(kind)}", path: b.path.clone(), line: .Some(at.r), cmd: Cmd.Jump { path: b.path.clone(), r: at.r, c: at.c } })
+        if depth < 20 { if x.get_view("children") is .Some(y) { e.add_symbols(k, y, depth + 1, mut out) } }
+    }
+}
+
+fn item_pos(x: Item) -> Pos { if x.cmd is .Jump { path: _, r, c } { Pos { r, c } } else { Pos { r: 0, c: 0 } } }
+
+fn Editor.hear_outline(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
+    let found: Vec<Item> = []
+    e.add_symbols(k, v, 0, mut found)
+    if found.is_empty() { e.say("Nothing in this file has a name", Tone.Plain); return }
+    // Servers send any order. Lists grow upwards from the prompt, so the end of the file comes first.
+    found.reverse()
+    found.sort_by({ x, y => let (p, q) = (item_pos(x), item_pos(y)); if before(q, p) { .Less } else if before(p, q) { .Greater } else { .Equal } })
+    let here = e.bufs[e.at].cur.r
+    let sel = found.find_index({ x => (x.line ?? 0) <= here }) ?? found.len() - 1
+    e.places = move found
+    e.places_title = "In this file"
+    e.open_over(Kind.Places)
+    if e.over.take() is .Some(o) { o.sel = sel; e.over = .Some(move o) }
+    e.load_preview()
+}

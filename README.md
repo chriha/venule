@@ -38,9 +38,9 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `u`, `Ctrl r`, `.` | undo, redo, repeat |
 | `jj` | leaves insert mode, like `Esc` |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
-| `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block |
+| `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
-| `K`, `gd`, `gr`, `Ctrl o`, `Space l` | with a language server: documentation, definition, uses, back again, and the server itself |
+| `K`, `gd`, `gr`, `Ctrl o`, `Space l` | with a language server: documentation, definition, uses, back again, and more in the menu |
 | `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
@@ -57,11 +57,13 @@ The checks look at the format, not at which keys a program knows. After the firs
 
 A plugin can name a language server for its language. With one, Venule also shows the server's problems, completes names while you type, shows the arguments of the call you are typing, and finds definitions and uses. Venule never installs a server. If one is missing it tells you the command to get it.
 
-A server runs on your computer and may run code from your project, so Venule asks once per folder before it starts one. `n` means never here, and `Esc` means not now. The answers are in `folders.toml` beside the settings file. `Space l s` starts or restarts the server, also after a no, `Space l x` stops it, and `Space l o` shows what it logged.
+A server runs on your computer and may run code from your project, so Venule asks once per folder before it starts one. `n` means never here, and `Esc` means not now. The answers are in `folders.toml` beside the settings file. `Space l s` starts or restarts the server, also after a no, `Space l x` stops it, and `Space l g` shows what it logged.
 
 In the list of names `Tab` takes the marked one, and the arrows or `Ctrl n` and `Ctrl p` move. `Enter` is a new line unless you moved. A name that needs an import brings it along, and one `u` takes back both.
 
-Renaming, quick fixes and formatting through a server are not in yet.
+`Space l n` renames what is under the cursor in all files, and `Space l f` lists the quick fixes for the problem there. Both change every file or none. The files stay unsaved until `:wa`, and one `u` takes the change back in all of them. Venule refuses fixes that ask it to create, rename or delete files.
+
+`Space l o` lists what is in the file, `Space l i` finds implementations, and `Space a f` formats through the server if no plugin does it. What works depends on the server.
 
 ## Git
 
@@ -109,6 +111,7 @@ Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `servers.blood` | what language servers are told and what they say |
 | `names.blood` | completion, documentation and the places a server finds |
+| `server_edits.blood` | renaming, quick fixes, formatting and the list of what is in a file |
 | `serve.blood` | starting language servers and moving bytes |
 | `folders.blood` | which folders may start programs |
 | `shell.blood` | shell commands and the panel with their output |

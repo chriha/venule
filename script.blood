@@ -579,7 +579,7 @@ fn Editor.format_with(mut e: Editor) -> bool needs { std.sys.Fs } {
             return true
         }
     }
-    if missing.is_empty() { return false }
+    if missing.is_empty() || e.server_that({ s => s.format }) is .Some(_) { return false }
     e.say("No formatter is set up here. It needs ${std.text.join(missing, " or ")}", Tone.Plain)
     true
 }

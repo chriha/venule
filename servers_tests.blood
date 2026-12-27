@@ -1,7 +1,7 @@
 /// The tests play the server: they read what Venule sends it and write its answers.
 namespace venule
 
-const CAN: str = r#"{"textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"completionProvider":{"triggerCharacters":["."],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}"#
+const CAN: str = r#"{"textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"completionProvider":{"triggerCharacters":["."],"resolveProvider":true},"implementationProvider":true,"renameProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"codeActionProvider":{"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}"#
 
 /// An editor with `/p/a.json` open, whose folder may start the server `one`.
 fn with_server(text: str) -> Editor needs { std.sys.Fs } {
@@ -295,4 +295,117 @@ test "paths in addresses" {
     assert path_of("file:///a%20b/%C3%BC%231.php") == "/a b/ü#1.php"
     assert path_of("untitled:x") == ""
     assert full_path("/a/b", "../c/./d") == "/a/c/d"
+}
+
+test "rename in an open file and one that is not, and back" {
+    provide { std.sys.MemFs } {
+        let e = with_server("[foo,\n foo]\n")
+        greet(mut e, CAN)
+        let _ = told(mut e)
+        keys(mut e, "l ln")
+        if e.over is .Some(o) { assert o.q == "foo" } else { assert false }
+        keys(mut e, "<BS>x<Enter>")
+        let list = told(mut e)
+        std.test.assert_eq_str("asked", list[0].encode(), r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///p/a.json"},"position":{"line":0,"character":1},"newName":"fox"}}"#)
+        let change = r#"{"documentChanges":[{"textDocument":{"uri":"file:///p/a.json","version":1},"edits":[{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":4}},"newText":"fox"},{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":4}},"newText":"fox"}]},{"textDocument":{"uri":"file:///p/b.json"},"edits":[{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}},"newText":"fox"}]}]}"#
+        answers(mut e, list, "textDocument/rename", change)
+        std.test.assert_eq_str("here", std.text.join(e.bufs[0].lines, "|"), "[fox,| fox]")
+        assert e.bufs.len() == 2 && e.at == 0
+        std.test.assert_eq_str("there", e.bufs[1].lines[1], "  \"äfox\", 1")
+        keys(mut e, "u")
+        std.test.assert_eq_str("undone", "${e.bufs[0].lines[1]}${e.bufs[1].lines[1]}", " foo]  \"ä日\", 1")
+        // A change for a text that is gone is refused as a whole.
+        let _ = told(mut e)
+        keys(mut e, " ln<BS>x<Enter>")
+        let list = told(mut e)
+        keys(mut e, "Gx")
+        let before_it = e.bufs[0].to_text()
+        answers(mut e, list, "textDocument/rename", change)
+        std.test.assert_eq_str("refused", e.bufs[0].to_text(), before_it)
+        assert !e.bufs[1].dirty()
+        let _ = told(mut e)
+        keys(mut e, "gglh")
+        keys(mut e, "l ln<BS>x<Enter>")
+        answers(mut e, told(mut e), "textDocument/rename", r#"{"documentChanges":[{"kind":"rename","oldUri":"file:///p/a.json","newUri":"file:///p/c.json"}]}"#)
+        assert e.msg.starts_with("Nothing changed")
+    }
+}
+
+test "quick fixes with an edit, with one that comes later, and with a command" {
+    provide { std.sys.MemFs } {
+        let e = with_server("a\nb\n")
+        greet(mut e, CAN)
+        server_says(mut e, r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/a.json","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"m","data":7}]}}"#)
+        let _ = told(mut e)
+        keys(mut e, " lf")
+        let list = told(mut e)
+        assert list[0].encode().contains(r#""diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"m","data":7}]"#)
+        let fixes = r#"[{"title":"later","data":1},{"title":"run","command":"do.it","arguments":[1]},{"title":"best","isPreferred":true,"edit":{"changes":{"file:///p/a.json":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"A"}]}}},{"title":"no","disabled":{"reason":"x"}}]"#
+        answers(mut e, list, "textDocument/codeAction", fixes)
+        if e.over is .Some(o) { assert o.items.len() == 3 && o.items[0].title == "best" } else { assert false }
+        keys(mut e, "<Enter>")
+        std.test.assert_eq_str("best", e.bufs[0].lines[0], "A")
+        let _ = told(mut e)
+        keys(mut e, " lf")
+        answers(mut e, told(mut e), "textDocument/codeAction", fixes)
+        keys(mut e, "<Up><Enter>")
+        answers(mut e, told(mut e), "codeAction/resolve", r#"{"title":"later","edit":{"changes":{"file:///p/a.json":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}},"newText":"B"}]}}}"#)
+        std.test.assert_eq_str("later", e.bufs[0].lines[1], "B")
+        let _ = told(mut e)
+        let wish = r#"{"id":"w","method":"workspace/applyEdit","params":{"edit":{"changes":{"file:///p/a.json":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"C"}]}}}}"#
+        // Nobody asked for this one.
+        server_says(mut e, wish)
+        assert told(mut e)[0].encode().contains("false") && e.bufs[0].lines[0] == "A"
+        keys(mut e, " lf")
+        answers(mut e, told(mut e), "textDocument/codeAction", fixes)
+        keys(mut e, "<Up><Up><Enter>")
+        let list = told(mut e)
+        assert methods(list) == "workspace/executeCommand"
+        server_says(mut e, wish)
+        assert told(mut e)[0].encode().contains("true") && e.bufs[0].lines[0] == "C"
+        answers(mut e, list, "workspace/executeCommand", "null")
+    }
+}
+
+fn check_edit(text: str, edit: str, want: str) needs { std.test.Asserts } {
+    let e = Editor.new(Buffer.from_text("x", text))
+    let list = patches_of(e.bufs[0].lines, std.json.Value.parse("[$edit]") ?? std.json.Value.Null, false)
+    provide { std.sys.MemFs } { std.test.assert_eq_str("trouble", e.change_files([FileChange { path: "x", patches: move list }]), "") }
+    std.test.assert_eq_str(edit, std.text.join(e.bufs[0].lines, "|"), want)
+}
+
+test "changes from a server at the end of the file" {
+    check_edit("a\n b\nc\n", r#"{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"a\nb\nc\n"}"#, "a|b|c")
+    check_edit("a\nb\n", r#"{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":0}},"newText":"c\n"}"#, "a|b|c")
+    check_edit("a\nb\n", r#"{"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"newText":""}"#, "a")
+    check_edit("a\nb\n", r#"{"range":{"start":{"line":1,"character":0},"end":{"line":9,"character":0}},"newText":"x"}"#, "a|x")
+    check_edit("ab\n", r#"{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}},"newText":"1"},{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}},"newText":"2"}"#, "a12b")
+    // Only what differs is touched.
+    let v = std.json.Value.parse(r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}},"newText":"a\nb\nX\nd\n"}]"#)?
+    let p = patches_of(["a", "b", "c", "d"], v, false)
+    assert p.len() == 1 && p[0].a == Pos { r: 2, c: 0 } && p[0].z == Pos { r: 2, c: 1 } && p[0].put == ["X"]
+}
+
+test "formatting and what is in a file" {
+    provide { std.sys.MemFs } {
+        let e = with_server("a\n")
+        let _ = e.open("a.yaml")
+        e.bufs[0].path = "a.yaml"; e.bufs[0].lang = Lang.Yaml
+        e.at = 0
+        e.specs[0].langs = [("yaml", "yaml")]
+        greet(mut e, CAN)
+        keys(mut e, "ia: <Esc>")
+        let _ = told(mut e)
+        assert e.menu_items("a").len() == 1
+        keys(mut e, " af")
+        let list = told(mut e)
+        answers(mut e, list, "textDocument/formatting", r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"b: "}]"#)
+        std.test.assert_eq_str("formatted", e.bufs[0].lines[0], "b: a")
+        let _ = told(mut e)
+        keys(mut e, " lo")
+        answers(mut e, told(mut e), "textDocument/documentSymbol", r#"[{"name":"K","kind":5,"range":{"start":{"line":0}},"selectionRange":{"start":{"line":0,"character":3}},"children":[{"name":"f","kind":6,"range":{"start":{"line":0,"character":3}},"children":[{"name":"v","kind":13,"range":{"start":{"line":0}}}]}]}]"#)
+        if e.over is .Some(o) { assert o.items.len() == 2 && o.items[0].title == "  f  method" && o.sel == 0 } else { assert false }
+        keys(mut e, "<Up><Enter>")
+        assert e.bufs[0].cur == Pos { r: 0, c: 3 }
+    }
 }
