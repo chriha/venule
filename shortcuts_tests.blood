@@ -1,0 +1,228 @@
+namespace venule
+
+/// An editor with `text` in a file and `keys` as the `[keys]` table.
+fn with_keys(keys: str, text: str) -> Editor needs { std.sys.Fs } {
+    let e = with_plugin("[keys]\n$keys\n[plugins.demo.keys]\nclash = \"\"\n")
+    e.say("", Tone.Plain)
+    let _ = try std.sys.write_text("/k.txt", text)
+    let _ = e.open("/k.txt")
+    e
+}
+
+/// What the message is after loading `config`, beside the one about the plugin's own clash.
+fn trouble(config: str) -> str needs { std.sys.Fs } { let e = with_plugin("$config\n[plugins.demo.keys]\nclash = \"\"\n"); e.msg.clone() }
+
+fn Editor.press_all(mut e: Editor, keys: str) needs { std.sys.Fs } { for k in typed(keys) { e.key(k) } }
+
+fn Editor.hint_for(e: Editor, key: str) -> str { for (k, label) in e.hint_info().items { if k == key { return label.clone() } }; "" }
+
+test "every command has a name of its own and keys that can be read" {
+    for i in 0..COMMANDS.len {
+        let c = COMMANDS[i].clone()
+        std.test.assert_eq_str(c.title, if c.name.is_empty() { "no name" } else { "named" }, "named")
+        for j in 0..i { assert COMMANDS[j].name != c.name || c.cmd is .Format }
+        if c.keys.is_empty() || c.name == "clear_search" { continue }
+        std.test.assert_eq_str(c.title, match read_shortcut(c.keys) { .Ok(k) => show_keys(k), .Err(m) => m }, c.keys)
+    }
+}
+
+test "how shortcuts are written" {
+    for (text, want) in [("Space f f", "Space f f"), ("space ff", "Space f f"), ("Ctrl p", "Ctrl p"), ("ctrl+P", "Ctrl p"), ("C-p", "Ctrl p"), ("Ctrl w v", "Ctrl w v"), ("Ctrl w <", "Ctrl w <"),
+        ("]d", "] d"), ("F5", "F5"), ("f12", "F12"), ("Alt x", "Alt x"), ("Ctrl Space", "Ctrl Space"), ("G", "G"), ("f", "f"), ("ö", "ö"), ("Enter", "Enter"), ("shift tab", "Shift Tab")] {
+        std.test.assert_eq_str(text, match read_shortcut(text) { .Ok(k) => show_keys(k), .Err(m) => m }, want)
+    }
+    for bad in ["Cmd p", "Ctrl", "Ctrl Left", "Esc", "Ctrl c", "3 x", "g Backspace", "F13", "Space Ctrl", "Shift x"] { assert read_shortcut(bad) is .Err(_) }
+}
+
+test "a shortcut moves, and the old one is gone" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("find_file = \"Ctrl p\"\nsave = [\"Space s\", \"F2\"]\nundo = \"U\"\nfile_tree = \"\"\n", "one two three\nfour\n")
+        e.key("C-p")
+        assert e.over is .Some(_)
+        e.press_all("<Esc> ff")
+        assert e.over is .None
+        assert e.msg == "Space ff is not a command"
+        e.press_all("x s")
+        assert !e.bufs[e.at].dirty()
+        e.press_all("x<F2>")
+        assert !e.bufs[e.at].dirty() && e.bufs[e.at].line() == "e two three"
+        e.key("u")
+        assert e.msg == "u is not a command" && e.bufs[e.at].line() == "e two three"
+        e.press_all("2U")
+        assert e.bufs[e.at].line() == "one two three"
+        e.press_all(" e")
+        assert !e.tree.on
+        // With a selection `u` still makes small letters.
+        e.press_all("~0vu")
+        assert e.bufs[e.at].line() == "one two three"
+    }
+}
+
+test "motions with other keys work with counts, operators and repeating" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("last_line = \"ge\"\nfirst_line = \"H\"\ndelete_line = \"X\"\nnext_match = \"m\"\n", "a\nb\nc\nd\ne\nf\n")
+        e.press_all("3ge")
+        assert e.bufs[e.at].cur.r == 2
+        e.press_all("dge")
+        assert e.bufs[e.at].to_text() == "a\nb\n"
+        e.press_all("U")
+        e.press_all("uH")
+        assert e.bufs[e.at].cur.r == 0 && e.bufs[e.at].to_text() == "a\nb\nc\nd\ne\nf\n"
+        e.press_all("X.")
+        assert e.bufs[e.at].to_text() == "c\nd\ne\nf\n"
+        e.press_all("2X")
+        assert e.bufs[e.at].to_text() == "e\nf\n"
+        e.press_all("dd")
+        assert e.bufs[e.at].to_text() == "e\nf\n" && e.msg == "dd is not a command"
+        e.press_all("dG")
+        assert e.bufs[e.at].to_text() == "e\nf\n"
+        // As text or as the character of `f` and `r` they are what they are.
+        e.press_all("rXiXmH<Esc>")
+        assert e.bufs[e.at].line() == "XmHX"
+        e.press_all("0fX~")
+        assert e.bufs[e.at].line() == "XmHx"
+        e.press_all("ysge)")
+        assert e.bufs[e.at].to_text().contains("(") && e.bufs[e.at].to_text().contains(")")
+    }
+}
+
+test "the command search runs an action whatever its keys are" {
+    provide { std.sys.MemFs } {
+        // `u` and `d` do something else now.
+        let e = with_keys("undo = \"Ctrl z\"\nsave = \"u\"\nfind_file = \"d\"\n", "one\ntwo\n")
+        e.press_all(":delete line<Enter>")
+        assert e.bufs[e.at].to_text() == "two\n"
+        e.press_all(":undo<Enter>")
+        assert e.bufs[e.at].to_text() == "one\ntwo\n"
+        assert e.find_commands("undo")[0].keys == "Ctrl z"
+        e.key("d")
+        assert e.over is .Some(_)
+    }
+}
+
+test "the menu and the hints show the new keys" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("search_in_files = \"Space x g\"\nshell_command = \"Space x !\"\nfind_file = \"Space e\"\nfirst_line = \"g t\"\nfind = \"Ctrl f\"\ncommands = [\"Ctrl p\", \":\"]\nsplit_right = \"Ctrl w i\"\n", "one\n")
+        assert e.hint_for("Ctrl f") == "find" && e.hint_for("/") == "" && e.hint_for("Ctrl p") == "commands"
+        e.key(" ")
+        assert e.hint_for("x") == "more" && e.hint_for("e") == "find file" && e.hint_for("/") == "" && e.hint_for("!") == ""
+        assert e.hint_info().groups == 3
+        e.key("x")
+        assert e.ask == Ask.Menu && e.hint_for("g") == "search in files" && e.hint_info().title == "Space x"
+        e.press_all("<BS>xg")
+        assert e.over is .Some(_)
+        e.press_all("<Esc>g")
+        assert e.hint_for("t") == "go to first line" && e.hint_for("g") == "" && e.hint_for("d") == "definition"
+        e.press_all("<Esc>dg")
+        assert e.hint_for("t") == "go to first line" && e.hint_for("d") == ""
+        e.press_all("<Esc><C-w>")
+        assert e.hint_for("i") == "split left, right" && e.hint_for("v") == "" && e.hint_for("s") == "split top, bottom"
+        e.key("i")
+        assert e.is_split()
+        // The tree has the same menu, and its old key is taken.
+        e.run(Cmd.Tree)
+        e.press_all(" x")
+        assert e.tree.on && e.tree.typed == "x"
+        e.key("g")
+        assert !e.tree.on && e.over is .Some(_)
+        assert e.keys_for("file_tree") == ":tree"
+    }
+}
+
+test "keys that begin a longer shortcut wait for the rest" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("find_file = \"s f\"\nsave = \"s s\"\n", "one\n")
+        e.key("s")
+        assert e.ask == Ask.More && e.mode == Mode.Normal && e.hint_for("f") == "find file" && e.wants_panel()
+        e.key("f")
+        assert e.over is .Some(_)
+        e.press_all("<Esc>sx")
+        assert e.msg == "sx is not a command" && e.keys.is_empty()
+        e.press_all("s<Esc>x")
+        assert e.bufs[e.at].line() == "ne"
+    }
+}
+
+test "commands of plugins get any keys" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("[keys]\nshell_output = \"Space a t\"\n[keys.demo]\ntest_here = [\"F5\", \"Space f f\", \"T\"]\nclash = \"\"\n[plugins.demo]\nkeys = { test_here = \"ar\" }\n")
+        // Two of the settings want what is there already or are for Venule, and that is fine.
+        std.test.assert_eq_str("no trouble", e.msg, "")
+        assert e.open("/x.code")
+        assert e.find_commands("test here")[0].keys == "F5"
+        assert e.menu_command("at") is .Some(.Output) && e.menu_command("ar") is .None && e.menu_command("ff") is .Some(.Plugin { .. })
+        let _ = e.open("/k.txt")
+        e.key("F5")
+        std.test.assert_eq_str("elsewhere", e.msg, "“Run the test here” is not for text")
+    }
+}
+
+test "the table of a plugin works as before" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("[plugins.demo.keys]\ntest_here = \"ar\"\nclash = \"z\"\n")
+        std.test.assert_eq_str("no trouble", e.msg, "")
+        assert e.open("/x.code") && e.menu_command("ar") is .Some(.Plugin { .. }) && e.menu_command("z") is .Some(.Plugin { .. })
+        // Venule's own key is free once its command has another.
+        let f = with_plugin("[keys]\nsearch_in_files = \"Ctrl g\"\n")
+        assert f.msg == "" && f.menu_command("/") is .Some(.Plugin { .. })
+    }
+}
+
+test "wrong shortcuts are reported and the others still count" {
+    provide { std.sys.MemFs } {
+        std.test.assert_eq_str("name", trouble("[keys]\nfnd = \"Ctrl p\""), "[keys] fnd: there is no such action. :keys lists them")
+        std.test.assert_eq_str("key", trouble("[keys]\nundo = \"Cmd z\""), "[keys] undo = “Cmd z”: there is no key called Cmd")
+        std.test.assert_eq_str("twice", trouble("[keys]\nundo = \"s\"\nredo = \"s x\""), "[keys] redo: s x is in the way of “Undo”")
+        std.test.assert_eq_str("plugin", trouble("[keys.dmo]\ntest_here = \"F5\""), "[keys.dmo]: there is no plugin called dmo")
+        std.test.assert_eq_str("action", trouble("[keys.demo]\ntest_her = \"F5\""), "[keys.demo] test_her: the plugin has no such action. :keys lists them")
+        std.test.assert_eq_str("kind", trouble("[keys]\nundo = 3"), "Settings: keys has to be made of texts such as undo = \"Space f f\"")
+        std.test.assert_eq_str("format is three", trouble("[keys]\nformat = \"Ctrl f\""), "")
+        let e = with_plugin("[keys]\nfnd = \"x\"\nsave = \"F2\"\n")
+        assert e.find_commands("w")[0].keys == "F2"
+    }
+}
+
+test "saving the settings changes the keys, and the list can go into the settings" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("[keys]\nundo = \"U\"\n[plugins.demo.keys]\nclash = \"\"\n")
+        e.run(Cmd.Shortcuts)
+        let text = e.bufs[e.at].to_text()
+        assert text.contains("\nundo = \"U\"") && text.contains("\nsplit_right = [\"Ctrl w v\", \"Space w v\"]") && text.contains("\n[keys.demo]\ntest_here = \"Space a t\"") && text.contains("\nclash = \"\"")
+        assert e.open("/c/config.toml")
+        let b = Buffer.from_text("/c/config.toml", text)
+        b.stamp = e.bufs[e.at].stamp
+        e.bufs[e.at] = move b
+        assert e.save(e.at, true)
+        std.test.assert_eq_str("message", e.msg, "Settings saved and in use")
+        e.run(Cmd.Shortcuts)
+        std.test.assert_eq_str("the same list", e.bufs[e.at].to_text(), text)
+        assert e.bufs.len() == 2 || e.bufs.len() == 3
+    }
+}
+
+test "jumping to labels works with another key" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("jump = \"s\"\nfind_file = \"Space 1\"\nfirst_line = \"th\"\n", "one\ntwo\nthree\nfour\n")
+        let g = terminal.new_grid(60, 12)
+        draw(mut e, mut g)
+        // What follows is text, also where it is a shortcut.
+        e.press_all("sth<Enter>")
+        assert e.bufs[e.at].cur.r == 2
+        e.press_all("gs")
+        assert e.msg == "gs is not a command"
+        e.press_all("thdH<Esc>")
+        assert e.bufs[e.at].cur.r == 0
+        // After an operator `s` stays with quotes and brackets, but the menu has it.
+        e.press_all(" 1")
+        assert e.over is .Some(_)
+    }
+}
+
+test "pasting reads the clipboard with other keys, too" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("paste = \"g p\"\n", "one\n")
+        assert !e.wants_clip("g")
+        e.key("g")
+        assert e.wants_clip("p")
+    }
+}

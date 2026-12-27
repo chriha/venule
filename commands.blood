@@ -28,7 +28,7 @@ pub enum Cmd {
     Split { beside: bool, path: str, fresh: bool },
     /// The snippets for this file, and the file with your own.
     Snippets, OwnSnippets,
-    Settings, NoHighlight, Format, Comment,
+    Settings, Shortcuts, NoHighlight, Format, Comment,
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output,
@@ -43,124 +43,126 @@ pub enum Cmd {
     Substitute { all: bool, find: str, put: str, every: bool },
 }
 
-pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
+pub struct Command { pub title: str, pub name: str = "", pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
 /// Keys in the Space menu that open more keys.
 pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"), ("l", "language"), ("a", "actions")]
 
-/// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
+/// `name` is what the settings call it under `[keys]`, so it never changes. `keys` is what the
+/// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 109] = [
-    Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
-    Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
-    Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
-    Command { title: "Next open file", cmd: Cmd.Turn { next: true }, ex: "bn", keys: "Space f n", menu: "fn", hint: "next file" },
-    Command { title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
-    Command { title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
-    Command { title: "Close file", cmd: Cmd.Close, ex: "bd", keys: "Space f x", menu: "fx", hint: "close" },
-    Command { title: "Pin file, or take its pin away", cmd: Cmd.Pin { n: 0 }, ex: "pin", keys: "Space f i", menu: "fi", hint: "pin, or not any more" },
-    Command { title: "Reopen the files and panes of the last time", cmd: Cmd.Reopen, ex: "session", keys: "Space f r", menu: "fr", hint: "reopen last session" },
-    Command { title: "Split into left and right", cmd: Cmd.Pane { k: "v", n: 0 }, ex: "vs", keys: "Ctrl w v", menu: "wv", hint: "split left, right" },
-    Command { title: "Split into top and bottom", cmd: Cmd.Pane { k: "s", n: 0 }, ex: "sp", keys: "Ctrl w s", menu: "ws", hint: "split top, bottom" },
-    Command { title: "New file in a new pane", cmd: Cmd.Pane { k: "n", n: 0 }, ex: "new", keys: "Ctrl w n", menu: "wn", hint: "new file" },
-    Command { title: "Go to the pane on the left", cmd: Cmd.Pane { k: "h", n: 0 }, keys: "Ctrl w h", menu: "wh", hint: "go left" },
-    Command { title: "Go to the pane below", cmd: Cmd.Pane { k: "j", n: 0 }, keys: "Ctrl w j", menu: "wj", hint: "go down" },
-    Command { title: "Go to the pane above", cmd: Cmd.Pane { k: "k", n: 0 }, keys: "Ctrl w k", menu: "wk", hint: "go up" },
-    Command { title: "Go to the pane on the right", cmd: Cmd.Pane { k: "l", n: 0 }, keys: "Ctrl w l", menu: "wl", hint: "go right" },
-    Command { title: "Go to the next pane", cmd: Cmd.Pane { k: "w", n: 0 }, keys: "Ctrl w w", menu: "ww", hint: "next" },
-    Command { title: "Go back to the last pane", cmd: Cmd.Pane { k: "p", n: 0 }, keys: "Ctrl w p", menu: "wp", hint: "last one" },
-    Command { title: "Close pane, keep its file open", cmd: Cmd.Pane { k: "c", n: 0 }, ex: "clo", keys: "Ctrl w c", menu: "wc", hint: "close pane" },
-    Command { title: "Close all other panes", cmd: Cmd.Pane { k: "o", n: 0 }, ex: "on", keys: "Ctrl w o", menu: "wo", hint: "close others" },
-    Command { title: "Make all panes the same size", cmd: Cmd.Pane { k: "=", n: 0 }, keys: "Ctrl w =", menu: "w=", hint: "same size" },
-    Command { title: "Make pane higher", cmd: Cmd.Pane { k: "+", n: 0 }, keys: "Ctrl w +", menu: "w+", hint: "higher" },
-    Command { title: "Make pane lower", cmd: Cmd.Pane { k: "-", n: 0 }, keys: "Ctrl w -", menu: "w-", hint: "lower" },
-    Command { title: "Make pane wider", cmd: Cmd.Pane { k: ">", n: 0 }, keys: "Ctrl w >", menu: "w>", hint: "wider" },
-    Command { title: "Make pane narrower", cmd: Cmd.Pane { k: "<", n: 0 }, keys: "Ctrl w <", menu: "w<", hint: "narrower" },
-    Command { title: "Make pane as high as possible", cmd: Cmd.Pane { k: "_", n: 0 }, keys: "Ctrl w _", menu: "w_", hint: "full height" },
-    Command { title: "Make pane as wide as possible", cmd: Cmd.Pane { k: "|", n: 0 }, keys: "Ctrl w |", menu: "w|", hint: "full width" },
-    Command { title: "Swap with the next pane", cmd: Cmd.Pane { k: "x", n: 0 }, keys: "Ctrl w x", menu: "wx", hint: "swap with next" },
-    Command { title: "Move pane to the far left", cmd: Cmd.Pane { k: "H", n: 0 }, keys: "Ctrl w H", menu: "wH", hint: "move left" },
-    Command { title: "Move pane to the bottom", cmd: Cmd.Pane { k: "J", n: 0 }, keys: "Ctrl w J", menu: "wJ", hint: "move down" },
-    Command { title: "Move pane to the top", cmd: Cmd.Pane { k: "K", n: 0 }, keys: "Ctrl w K", menu: "wK", hint: "move up" },
-    Command { title: "Move pane to the far right", cmd: Cmd.Pane { k: "L", n: 0 }, keys: "Ctrl w L", menu: "wL", hint: "move right" },
-    Command { title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format JSON", only: Lang.Json },
-    Command { title: "Format TOML", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format TOML", only: Lang.Toml },
-    Command { title: "Format file", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" },
-    Command { title: "Git status", cmd: Cmd.GitStatus, ex: "git", keys: "Space g g", menu: "gg", hint: "status" },
-    Command { title: "Commit", cmd: Cmd.GitCommit { amend: false }, ex: "commit", keys: "Space g c", menu: "gc", hint: "commit" },
-    Command { title: "Change the last commit", cmd: Cmd.GitCommit { amend: true }, ex: "amend", keys: "Space g C", menu: "gC", hint: "change last commit" },
-    Command { title: "Show the change here", cmd: Cmd.GitShow, keys: "Space g d", menu: "gd", hint: "show change" },
-    Command { title: "Stage the change here", cmd: Cmd.GitStage, keys: "Space g s", menu: "gs", hint: "stage change" },
-    Command { title: "Discard the change here", cmd: Cmd.GitDiscard, keys: "Space g x", menu: "gx", hint: "discard change" },
-    Command { title: "History of this file", cmd: Cmd.GitLog { file: true }, ex: "history", keys: "Space g h", menu: "gh", hint: "file history" },
-    Command { title: "All commits", cmd: Cmd.GitLog { file: false }, ex: "log", keys: "Space g l", menu: "gl", hint: "all commits" },
-    Command { title: "Who changed this line", cmd: Cmd.GitBlame, ex: "blame", keys: "Space g b", menu: "gb", hint: "who changed this" },
-    Command { title: "Switch branch, or make one", cmd: Cmd.GitBranches, ex: "branch", keys: "Space g w", menu: "gw", hint: "switch branch" },
-    Command { title: "Pull from the server", cmd: Cmd.GitPull, ex: "pull", keys: "Space g p", menu: "gp", hint: "pull" },
-    Command { title: "Push to the server", cmd: Cmd.GitPush, ex: "push", keys: "Space g P", menu: "gP", hint: "push" },
-    Command { title: "Go to definition", cmd: Cmd.Places { find: Find.Definition }, keys: "g d", menu: "ld", hint: "definition" },
-    Command { title: "Find uses", cmd: Cmd.Places { find: Find.Uses }, keys: "g r", menu: "lr", hint: "uses" },
-    Command { title: "Find implementations", cmd: Cmd.Places { find: Find.Implementations }, keys: "Space l i", menu: "li", hint: "implementations" },
-    Command { title: "Rename in all files", cmd: Cmd.Rename, keys: "Space l n", menu: "ln", hint: "rename" },
-    Command { title: "Quick fixes for this place", cmd: Cmd.Fixes, keys: "Space l f", menu: "lf", hint: "quick fixes" },
-    Command { title: "What is in this file", cmd: Cmd.Outline, keys: "Space l o", menu: "lo", hint: "what is in this file" },
-    Command { title: "Go back to before the jump", cmd: Cmd.Hop { forward: false, n: 1 }, keys: "Ctrl o" },
-    Command { title: "Go forward again after going back", cmd: Cmd.Hop { forward: true, n: 1 }, keys: "Ctrl i" },
-    Command { title: "Marks", cmd: Cmd.Marks, ex: "marks", keys: "'" },
-    Command { title: "Start the language server, or start it again", cmd: Cmd.ServerStart, keys: "Space l s", menu: "ls", hint: "start or restart" },
-    Command { title: "Stop the language server", cmd: Cmd.ServerStop, keys: "Space l x", menu: "lx", hint: "stop" },
-    Command { title: "Show the language server's log", cmd: Cmd.ServerLog, keys: "Space l g", menu: "lg", hint: "log" },
-    Command { title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
-    Command { title: "Search in all files for the word here", cmd: Cmd.GrepHere, keys: "Space *", menu: "*", hint: "search for this word" },
-    Command { title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
-    Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
-    Command { title: "Jump to text on the screen", cmd: Cmd.Keys { keys: "gs" }, keys: "g s", menu: "j", hint: "jump to text" },
-    Command { title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
-    Command { title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
-    Command { title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
-    Command { title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
-    Command { title: "Insert a snippet", cmd: Cmd.Snippets, ex: "snippets" },
-    Command { title: "Write your own snippets", cmd: Cmd.OwnSnippets, ex: "mysnippets" },
-    Command { title: "Close pane, or quit in the last one", cmd: Cmd.Leave, ex: "q" },
-    Command { title: "Save, then close pane or quit", cmd: Cmd.SaveQuit, ex: "wq" },
-    Command { title: "Close pane, or quit without saving", cmd: Cmd.LeaveForce, ex: "q!" },
-    Command { title: "Save over changes on disk", cmd: Cmd.SaveForce, ex: "w!" },
-    Command { title: "Close file without saving", cmd: Cmd.CloseForce, ex: "bd!" },
-    Command { title: "Quit", cmd: Cmd.Quit, ex: "qa" },
-    Command { title: "Quit without saving", cmd: Cmd.QuitForce, ex: "qa!" },
-    Command { title: "Find in this file", cmd: Cmd.Keys { keys: "/" }, keys: "/" },
-    Command { title: "Next match", cmd: Cmd.Keys { keys: "n" }, keys: "n" },
-    Command { title: "Previous match", cmd: Cmd.Keys { keys: "N" }, keys: "N" },
-    Command { title: "Find word under cursor", cmd: Cmd.Keys { keys: "*" }, keys: "*" },
-    Command { title: "Clear search highlight", cmd: Cmd.NoHighlight, ex: "noh", keys: "Esc" },
-    Command { title: "Next problem", cmd: Cmd.Keys { keys: "]d" }, keys: "] d" },
-    Command { title: "Previous problem", cmd: Cmd.Keys { keys: "[d" }, keys: "[ d" },
-    Command { title: "Explain the problem or the name here", cmd: Cmd.Keys { keys: "K" }, keys: "K" },
-    Command { title: "Next change since the last commit", cmd: Cmd.Keys { keys: "]h" }, keys: "] h" },
-    Command { title: "Previous change since the last commit", cmd: Cmd.Keys { keys: "[h" }, keys: "[ h" },
-    Command { title: "Undo", cmd: Cmd.Keys { keys: "u" }, keys: "u" },
-    Command { title: "Undo history", cmd: Cmd.Past, ex: "undolist", keys: "Space u", menu: "u", hint: "undo history" },
-    Command { title: "Redo", cmd: Cmd.Press { key: "C-r" }, keys: "Ctrl r" },
-    Command { title: "Repeat last change", cmd: Cmd.Keys { keys: "." }, keys: "." },
-    Command { title: "Delete line", cmd: Cmd.Keys { keys: "dd" }, keys: "d d" },
-    Command { title: "Copy line", cmd: Cmd.Keys { keys: "yy" }, keys: "y y" },
-    Command { title: "Paste after cursor", cmd: Cmd.Keys { keys: "p" }, keys: "p" },
-    Command { title: "Join with next line", cmd: Cmd.Keys { keys: "J" }, keys: "J" },
-    Command { title: "Change inside quotes", cmd: Cmd.Keys { keys: "ci\"" }, keys: "c i \"" },
-    Command { title: "Indent line", cmd: Cmd.Keys { keys: ">>" }, keys: "> >" },
-    Command { title: "Outdent line", cmd: Cmd.Keys { keys: "<<" }, keys: "< <" },
-    Command { title: "Comment out, or back in", cmd: Cmd.Comment, keys: "g c" },
-    Command { title: "Go to first line", cmd: Cmd.Keys { keys: "gg" }, keys: "g g" },
-    Command { title: "Go to last line", cmd: Cmd.Keys { keys: "G" }, keys: "G" },
-    Command { title: "Go to matching bracket", cmd: Cmd.Keys { keys: "%" }, keys: "%" },
-    Command { title: "Half a page down", cmd: Cmd.Press { key: "C-d" }, keys: "Ctrl d" },
-    Command { title: "Half a page up", cmd: Cmd.Press { key: "C-u" }, keys: "Ctrl u" },
-    Command { title: "Select text", cmd: Cmd.Keys { keys: "v" }, keys: "v" },
-    Command { title: "Select a block of columns", cmd: Cmd.Press { key: "C-v" }, keys: "Ctrl v" },
-    Command { title: "Put quotes around the word", cmd: Cmd.Keys { keys: "ysiw\"" }, keys: "y s i w \"" },
-    Command { title: "Take the quotes around this away", cmd: Cmd.Keys { keys: "ds\"" }, keys: "d s \"" },
-    Command { title: "Change double quotes to single ones", cmd: Cmd.Keys { keys: "cs\"'" }, keys: "c s \" '" },
+pub const COMMANDS: [Command; 110] = [
+    Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
+    Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
+    Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
+    Command { name: "next_file", title: "Next open file", cmd: Cmd.Turn { next: true }, ex: "bn", keys: "Space f n", menu: "fn", hint: "next file" },
+    Command { name: "save", title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
+    Command { name: "save_all", title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
+    Command { name: "close_file", title: "Close file", cmd: Cmd.Close, ex: "bd", keys: "Space f x", menu: "fx", hint: "close" },
+    Command { name: "pin_file", title: "Pin file, or take its pin away", cmd: Cmd.Pin { n: 0 }, ex: "pin", keys: "Space f i", menu: "fi", hint: "pin, or not any more" },
+    Command { name: "reopen_session", title: "Reopen the files and panes of the last time", cmd: Cmd.Reopen, ex: "session", keys: "Space f r", menu: "fr", hint: "reopen last session" },
+    Command { name: "split_right", title: "Split into left and right", cmd: Cmd.Pane { k: "v", n: 0 }, ex: "vs", keys: "Ctrl w v", menu: "wv", hint: "split left, right" },
+    Command { name: "split_down", title: "Split into top and bottom", cmd: Cmd.Pane { k: "s", n: 0 }, ex: "sp", keys: "Ctrl w s", menu: "ws", hint: "split top, bottom" },
+    Command { name: "new_pane", title: "New file in a new pane", cmd: Cmd.Pane { k: "n", n: 0 }, ex: "new", keys: "Ctrl w n", menu: "wn", hint: "new file" },
+    Command { name: "pane_left", title: "Go to the pane on the left", cmd: Cmd.Pane { k: "h", n: 0 }, keys: "Ctrl w h", menu: "wh", hint: "go left" },
+    Command { name: "pane_down", title: "Go to the pane below", cmd: Cmd.Pane { k: "j", n: 0 }, keys: "Ctrl w j", menu: "wj", hint: "go down" },
+    Command { name: "pane_up", title: "Go to the pane above", cmd: Cmd.Pane { k: "k", n: 0 }, keys: "Ctrl w k", menu: "wk", hint: "go up" },
+    Command { name: "pane_right", title: "Go to the pane on the right", cmd: Cmd.Pane { k: "l", n: 0 }, keys: "Ctrl w l", menu: "wl", hint: "go right" },
+    Command { name: "next_pane", title: "Go to the next pane", cmd: Cmd.Pane { k: "w", n: 0 }, keys: "Ctrl w w", menu: "ww", hint: "next" },
+    Command { name: "last_pane", title: "Go back to the last pane", cmd: Cmd.Pane { k: "p", n: 0 }, keys: "Ctrl w p", menu: "wp", hint: "last one" },
+    Command { name: "close_pane", title: "Close pane, keep its file open", cmd: Cmd.Pane { k: "c", n: 0 }, ex: "clo", keys: "Ctrl w c", menu: "wc", hint: "close pane" },
+    Command { name: "close_other_panes", title: "Close all other panes", cmd: Cmd.Pane { k: "o", n: 0 }, ex: "on", keys: "Ctrl w o", menu: "wo", hint: "close others" },
+    Command { name: "same_size", title: "Make all panes the same size", cmd: Cmd.Pane { k: "=", n: 0 }, keys: "Ctrl w =", menu: "w=", hint: "same size" },
+    Command { name: "pane_higher", title: "Make pane higher", cmd: Cmd.Pane { k: "+", n: 0 }, keys: "Ctrl w +", menu: "w+", hint: "higher" },
+    Command { name: "pane_lower", title: "Make pane lower", cmd: Cmd.Pane { k: "-", n: 0 }, keys: "Ctrl w -", menu: "w-", hint: "lower" },
+    Command { name: "pane_wider", title: "Make pane wider", cmd: Cmd.Pane { k: ">", n: 0 }, keys: "Ctrl w >", menu: "w>", hint: "wider" },
+    Command { name: "pane_narrower", title: "Make pane narrower", cmd: Cmd.Pane { k: "<", n: 0 }, keys: "Ctrl w <", menu: "w<", hint: "narrower" },
+    Command { name: "pane_full_height", title: "Make pane as high as possible", cmd: Cmd.Pane { k: "_", n: 0 }, keys: "Ctrl w _", menu: "w_", hint: "full height" },
+    Command { name: "pane_full_width", title: "Make pane as wide as possible", cmd: Cmd.Pane { k: "|", n: 0 }, keys: "Ctrl w |", menu: "w|", hint: "full width" },
+    Command { name: "swap_panes", title: "Swap with the next pane", cmd: Cmd.Pane { k: "x", n: 0 }, keys: "Ctrl w x", menu: "wx", hint: "swap with next" },
+    Command { name: "move_pane_left", title: "Move pane to the far left", cmd: Cmd.Pane { k: "H", n: 0 }, keys: "Ctrl w H", menu: "wH", hint: "move left" },
+    Command { name: "move_pane_down", title: "Move pane to the bottom", cmd: Cmd.Pane { k: "J", n: 0 }, keys: "Ctrl w J", menu: "wJ", hint: "move down" },
+    Command { name: "move_pane_up", title: "Move pane to the top", cmd: Cmd.Pane { k: "K", n: 0 }, keys: "Ctrl w K", menu: "wK", hint: "move up" },
+    Command { name: "move_pane_right", title: "Move pane to the far right", cmd: Cmd.Pane { k: "L", n: 0 }, keys: "Ctrl w L", menu: "wL", hint: "move right" },
+    Command { name: "format", title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format JSON", only: Lang.Json },
+    Command { name: "format", title: "Format TOML", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format TOML", only: Lang.Toml },
+    Command { name: "format", title: "Format file", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" },
+    Command { name: "git_status", title: "Git status", cmd: Cmd.GitStatus, ex: "git", keys: "Space g g", menu: "gg", hint: "status" },
+    Command { name: "git_commit", title: "Commit", cmd: Cmd.GitCommit { amend: false }, ex: "commit", keys: "Space g c", menu: "gc", hint: "commit" },
+    Command { name: "git_amend", title: "Change the last commit", cmd: Cmd.GitCommit { amend: true }, ex: "amend", keys: "Space g C", menu: "gC", hint: "change last commit" },
+    Command { name: "git_show_change", title: "Show the change here", cmd: Cmd.GitShow, keys: "Space g d", menu: "gd", hint: "show change" },
+    Command { name: "git_stage_change", title: "Stage the change here", cmd: Cmd.GitStage, keys: "Space g s", menu: "gs", hint: "stage change" },
+    Command { name: "git_discard_change", title: "Discard the change here", cmd: Cmd.GitDiscard, keys: "Space g x", menu: "gx", hint: "discard change" },
+    Command { name: "git_file_history", title: "History of this file", cmd: Cmd.GitLog { file: true }, ex: "history", keys: "Space g h", menu: "gh", hint: "file history" },
+    Command { name: "git_commits", title: "All commits", cmd: Cmd.GitLog { file: false }, ex: "log", keys: "Space g l", menu: "gl", hint: "all commits" },
+    Command { name: "git_blame", title: "Who changed this line", cmd: Cmd.GitBlame, ex: "blame", keys: "Space g b", menu: "gb", hint: "who changed this" },
+    Command { name: "git_branches", title: "Switch branch, or make one", cmd: Cmd.GitBranches, ex: "branch", keys: "Space g w", menu: "gw", hint: "switch branch" },
+    Command { name: "git_pull", title: "Pull from the server", cmd: Cmd.GitPull, ex: "pull", keys: "Space g p", menu: "gp", hint: "pull" },
+    Command { name: "git_push", title: "Push to the server", cmd: Cmd.GitPush, ex: "push", keys: "Space g P", menu: "gP", hint: "push" },
+    Command { name: "go_to_definition", title: "Go to definition", cmd: Cmd.Places { find: Find.Definition }, keys: "g d", menu: "ld", hint: "definition" },
+    Command { name: "find_uses", title: "Find uses", cmd: Cmd.Places { find: Find.Uses }, keys: "g r", menu: "lr", hint: "uses" },
+    Command { name: "find_implementations", title: "Find implementations", cmd: Cmd.Places { find: Find.Implementations }, keys: "Space l i", menu: "li", hint: "implementations" },
+    Command { name: "rename", title: "Rename in all files", cmd: Cmd.Rename, keys: "Space l n", menu: "ln", hint: "rename" },
+    Command { name: "quick_fixes", title: "Quick fixes for this place", cmd: Cmd.Fixes, keys: "Space l f", menu: "lf", hint: "quick fixes" },
+    Command { name: "outline", title: "What is in this file", cmd: Cmd.Outline, keys: "Space l o", menu: "lo", hint: "what is in this file" },
+    Command { name: "go_back", title: "Go back to before the jump", cmd: Cmd.Hop { forward: false, n: 1 }, keys: "Ctrl o" },
+    Command { name: "go_forward", title: "Go forward again after going back", cmd: Cmd.Hop { forward: true, n: 1 }, keys: "Ctrl i" },
+    Command { name: "marks", title: "Marks", cmd: Cmd.Marks, ex: "marks", keys: "'" },
+    Command { name: "start_server", title: "Start the language server, or start it again", cmd: Cmd.ServerStart, keys: "Space l s", menu: "ls", hint: "start or restart" },
+    Command { name: "stop_server", title: "Stop the language server", cmd: Cmd.ServerStop, keys: "Space l x", menu: "lx", hint: "stop" },
+    Command { name: "server_log", title: "Show the language server's log", cmd: Cmd.ServerLog, keys: "Space l g", menu: "lg", hint: "log" },
+    Command { name: "search_in_files", title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
+    Command { name: "search_word_in_files", title: "Search in all files for the word here", cmd: Cmd.GrepHere, keys: "Space *", menu: "*", hint: "search for this word" },
+    Command { name: "problems", title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
+    Command { name: "file_tree", title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
+    Command { name: "jump", title: "Jump to text on the screen", cmd: Cmd.Keys { keys: "gs" }, keys: "g s", menu: "j", hint: "jump to text" },
+    Command { name: "commands", title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
+    Command { name: "shell_command", title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
+    Command { name: "shell_output", title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
+    Command { name: "settings", title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
+    Command { name: "shortcuts", title: "List all shortcuts", cmd: Cmd.Shortcuts, ex: "keys" },
+    Command { name: "insert_snippet", title: "Insert a snippet", cmd: Cmd.Snippets, ex: "snippets" },
+    Command { name: "own_snippets", title: "Write your own snippets", cmd: Cmd.OwnSnippets, ex: "mysnippets" },
+    Command { name: "quit_pane", title: "Close pane, or quit in the last one", cmd: Cmd.Leave, ex: "q" },
+    Command { name: "save_and_quit_pane", title: "Save, then close pane or quit", cmd: Cmd.SaveQuit, ex: "wq" },
+    Command { name: "quit_pane_without_saving", title: "Close pane, or quit without saving", cmd: Cmd.LeaveForce, ex: "q!" },
+    Command { name: "save_anyway", title: "Save over changes on disk", cmd: Cmd.SaveForce, ex: "w!" },
+    Command { name: "close_file_without_saving", title: "Close file without saving", cmd: Cmd.CloseForce, ex: "bd!" },
+    Command { name: "quit", title: "Quit", cmd: Cmd.Quit, ex: "qa" },
+    Command { name: "quit_without_saving", title: "Quit without saving", cmd: Cmd.QuitForce, ex: "qa!" },
+    Command { name: "find", title: "Find in this file", cmd: Cmd.Keys { keys: "/" }, keys: "/" },
+    Command { name: "next_match", title: "Next match", cmd: Cmd.Keys { keys: "n" }, keys: "n" },
+    Command { name: "previous_match", title: "Previous match", cmd: Cmd.Keys { keys: "N" }, keys: "N" },
+    Command { name: "find_word", title: "Find word under cursor", cmd: Cmd.Keys { keys: "*" }, keys: "*" },
+    Command { name: "clear_search", title: "Clear search highlight", cmd: Cmd.NoHighlight, ex: "noh", keys: "Esc" },
+    Command { name: "next_problem", title: "Next problem", cmd: Cmd.Keys { keys: "]d" }, keys: "] d" },
+    Command { name: "previous_problem", title: "Previous problem", cmd: Cmd.Keys { keys: "[d" }, keys: "[ d" },
+    Command { name: "explain", title: "Explain the problem or the name here", cmd: Cmd.Keys { keys: "K" }, keys: "K" },
+    Command { name: "next_change", title: "Next change since the last commit", cmd: Cmd.Keys { keys: "]h" }, keys: "] h" },
+    Command { name: "previous_change", title: "Previous change since the last commit", cmd: Cmd.Keys { keys: "[h" }, keys: "[ h" },
+    Command { name: "undo", title: "Undo", cmd: Cmd.Keys { keys: "u" }, keys: "u" },
+    Command { name: "undo_history", title: "Undo history", cmd: Cmd.Past, ex: "undolist", keys: "Space u", menu: "u", hint: "undo history" },
+    Command { name: "redo", title: "Redo", cmd: Cmd.Press { key: "C-r" }, keys: "Ctrl r" },
+    Command { name: "repeat", title: "Repeat last change", cmd: Cmd.Keys { keys: "." }, keys: "." },
+    Command { name: "delete_line", title: "Delete line", cmd: Cmd.Keys { keys: "dd" }, keys: "d d" },
+    Command { name: "copy_line", title: "Copy line", cmd: Cmd.Keys { keys: "yy" }, keys: "y y" },
+    Command { name: "paste", title: "Paste after cursor", cmd: Cmd.Keys { keys: "p" }, keys: "p" },
+    Command { name: "join_lines", title: "Join with next line", cmd: Cmd.Keys { keys: "J" }, keys: "J" },
+    Command { name: "change_in_quotes", title: "Change inside quotes", cmd: Cmd.Keys { keys: "ci\"" }, keys: "c i \"" },
+    Command { name: "indent_line", title: "Indent line", cmd: Cmd.Keys { keys: ">>" }, keys: "> >" },
+    Command { name: "outdent_line", title: "Outdent line", cmd: Cmd.Keys { keys: "<<" }, keys: "< <" },
+    Command { name: "comment", title: "Comment out, or back in", cmd: Cmd.Comment, keys: "g c" },
+    Command { name: "first_line", title: "Go to first line", cmd: Cmd.Keys { keys: "gg" }, keys: "g g" },
+    Command { name: "last_line", title: "Go to last line", cmd: Cmd.Keys { keys: "G" }, keys: "G" },
+    Command { name: "matching_bracket", title: "Go to matching bracket", cmd: Cmd.Keys { keys: "%" }, keys: "%" },
+    Command { name: "half_page_down", title: "Half a page down", cmd: Cmd.Press { key: "C-d" }, keys: "Ctrl d" },
+    Command { name: "half_page_up", title: "Half a page up", cmd: Cmd.Press { key: "C-u" }, keys: "Ctrl u" },
+    Command { name: "select_text", title: "Select text", cmd: Cmd.Keys { keys: "v" }, keys: "v" },
+    Command { name: "select_block", title: "Select a block of columns", cmd: Cmd.Press { key: "C-v" }, keys: "Ctrl v" },
+    Command { name: "surround_word", title: "Put quotes around the word", cmd: Cmd.Keys { keys: "ysiw\"" }, keys: "y s i w \"" },
+    Command { name: "delete_quotes", title: "Take the quotes around this away", cmd: Cmd.Keys { keys: "ds\"" }, keys: "d s \"" },
+    Command { name: "change_quotes", title: "Change double quotes to single ones", cmd: Cmd.Keys { keys: "cs\"'" }, keys: "c s \" '" },
 ]
 
 pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
@@ -245,6 +247,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Pane { k, n } => e.pane(k, n),
         .Split { beside, path, fresh } => e.split_with(beside, path, fresh),
         .Settings => e.open_settings(),
+        .Shortcuts => e.list_shortcuts(),
         .Shell { line } => e.start_shell(line),
         .AskShell => { e.open_over(Kind.Commands); e.over_type("!") },
         .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.shell.on = true },
@@ -252,8 +255,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Format => e.format(),
         .Comment => e.toggle_comment(),
         .Plugin { p, run } => e.run_plugin(p, run),
-        .Keys { keys } => for c in keys.chars() { e.key(std.text.from_scalar(c.to_u64().to_u32())) },
-        .Press { key } => e.key(key),
+        .Keys { keys } => { let list: Vec<str> = []; for c in keys.chars() { list.push(std.text.from_scalar(c.to_u64().to_u32())) }; e.press_plain(list) },
+        .Press { key } => e.press_plain([key.clone()]),
         .Line { n } => { e.leave_mark(); let g = e.bufs[i].motion("G", n, false); if g is .Some(to) { e.go(Pos { r: to.r, c: to.c }) } },
         .Jump { path, r, c } => if e.open(path) {
             e.go(Pos { r, c })
@@ -463,7 +466,7 @@ fn Editor.server_formats(e: Editor) -> bool {
 }
 
 /// Command `i`, counting Venule's own first and then the ones from plugins.
-pub fn Editor.command(e: Editor, i: u64) -> Command { if i < COMMANDS.len { COMMANDS[i].clone() } else { e.extra[i - COMMANDS.len].cmd.clone() } }
+pub fn Editor.command(e: Editor, i: u64) -> Command { if i < COMMANDS.len { e.own[i].clone() } else { e.extra[i - COMMANDS.len].cmd.clone() } }
 
 pub fn Editor.has_command(e: Editor, i: u64) -> bool {
     if i < COMMANDS.len { return e.has(COMMANDS[i]) }
@@ -482,8 +485,9 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
         }
         for x in e.pin_items() { out.push(x.clone()) }
     }
-    for c in COMMANDS {
-        if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has(c) { continue }
+    for i in 0..e.own.len() {
+        let c: view Command = e.own[i]
+        if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has_command(i) { continue }
         out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
     }
     for i in 0..e.extra.len() {
@@ -492,12 +496,15 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
         out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
     }
     if typed == "f" { out.push(MenuItem { key: "1 to $MOST_PINS", label: "pin as this number", group: false }) }
+    e.add_menu_items(typed, mut out)
     out
 }
 
 pub fn Editor.menu_command(e: Editor, typed: str) -> Option<Cmd> {
-    for c in COMMANDS { if c.menu == typed && !typed.is_empty() && e.has(c) { return .Some(c.cmd.clone()) } }
-    for i in 0..e.extra.len() { if e.extra[i].cmd.menu == typed && !typed.is_empty() && e.has_command(COMMANDS.len + i) { return .Some(e.extra[i].cmd.cmd.clone()) } }
+    if typed.is_empty() { return .None }
+    for b in e.binds { if b.keys[0] == " " && std.text.join(keys_from(b.keys, 1), "") == typed && e.has_command(b.at) && e.reaches(b.at, false) { return .Some(e.command(b.at).cmd) } }
+    for i in 0..e.own.len() { if e.own[i].menu == typed && e.has_command(i) { return .Some(e.own[i].cmd.clone()) } }
+    for i in 0..e.extra.len() { if e.extra[i].cmd.menu == typed && e.has_command(COMMANDS.len + i) { return .Some(e.extra[i].cmd.cmd.clone()) } }
     pin_command(typed)
 }
 

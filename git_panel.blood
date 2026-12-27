@@ -48,8 +48,8 @@ pub fn Editor.git_open_commit(mut e: Editor, amend: bool) needs { std.sys.Fs } {
     if !amend && e.git.op == "rebase" { e.git_go_on(); return }
     if amend && e.git.oid.is_empty() { e.say("There is no commit to change yet", Tone.Plain); return }
     if e.git.committing { e.say("The last commit is still running", Tone.Plain); return }
-    if !amend && e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. Space g g shows them", Tone.Bad); return }
-    if !amend && e.git_staged() == 0 && e.git.op.is_empty() { e.say("Nothing is staged yet. s stages in Space g g", Tone.Plain); return }
+    if !amend && e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. ${e.keys_for("git_status")} shows them", Tone.Bad); return }
+    if !amend && e.git_staged() == 0 && e.git.op.is_empty() { e.say("Nothing is staged yet. s stages in ${e.keys_for("git_status")}", Tone.Plain); return }
     e.git_open(View.Commit)
     e.git.amend = amend
     while e.git.notes.len() < 2 { e.git.notes.push(Buffer.from_text("", "")) }
@@ -213,7 +213,7 @@ fn Editor.git_status_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             e.git_discard(s, .None)
         },
         "Enter" => {
-            if s.path.ends_with("/") { e.say("This is a folder. Space e shows it", Tone.Plain); return }
+            if s.path.ends_with("/") { e.say("This is a folder. ${e.keys_for("file_tree")} shows it", Tone.Plain); return }
             if s.group == Group.Clash { e.git_go_clash(file); return }
             e.git_go(file, if e.git.diff.hunks.is_empty() { .None } else { .Some(e.git.diff.hunks[0].b) })
         },
@@ -409,7 +409,7 @@ fn Editor.git_commit_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             "Tab" => { e.git.pick = true; return },
             // Commands for files have no business in a message.
             " " | ":" | "/" | "?" | "C-s" | "K" | "[" | "]" => return,
-            _ => if is_escape(k) || k == "q" { e.git_close(); e.say("Not committed. The text waits in Space g c", Tone.Plain); return },
+            _ => if is_escape(k) || k == "q" { e.git_close(); e.say("Not committed. The text waits in ${e.keys_for("git_commit")}", Tone.Plain); return },
         }
     }
     // Labels are for the text on the screen.

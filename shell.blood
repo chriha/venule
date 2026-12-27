@@ -104,7 +104,7 @@ pub fn Editor.shell_done(mut e: Editor, end: str, good: bool) needs { std.sys.Fs
             return
         }
     }
-    if !e.shell.on { e.say("“${e.shell.line}”: $end. Space o shows the output", if good { Tone.Good } else { Tone.Bad }) }
+    if !e.shell.on { e.say("“${e.shell.line}”: $end. ${e.keys_for("shell_output")} shows the output", if good { Tone.Good } else { Tone.Bad }) }
 }
 
 fn Editor.reload(mut e: Editor) needs { std.sys.Fs } {

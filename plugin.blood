@@ -58,6 +58,7 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     e.tasks = []
     e.backs = []
     e.events = []
+    let bad_keys = e.fit_keys()
     let dir = plugins_dir(e.config)
     let names: Vec<str> = []
     if !dir.is_empty() { for x in std.sys.Fs.list(dir) ?? [] { if (std.sys.Fs.exists("$dir/${x.name}/plugin.toml") ?? false) { names.push(x.name.clone()) } } }
@@ -76,6 +77,9 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
         e.bufs[i].states.clear()
     }
     e.follow_specs()
+    let bad_extra = e.fit_plugin_keys()
+    if !bad_extra.is_empty() && bad_keys.is_empty() { bad_keys = move bad_extra }
+    if !bad_keys.is_empty() { wrong = move bad_keys }
     if !wrong.is_empty() { e.say(wrong, Tone.Bad) }
 }
 
@@ -138,7 +142,7 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
         let run = v.get_str("run") ?? ""
         let title = v.get_str("title") ?? ""
         if run.is_empty() || title.is_empty() { wrong = "a command needs a title and `run`"; continue }
-        let menu = keys.get_str(run) ?? (v.get_str("menu") ?? "")
+        let menu = if e.set.has_wish(p.name, run) { "" } else { keys.get_str(run) ?? (v.get_str("menu") ?? "") }
         let langs = texts(v, "languages")
         let trouble = e.menu_trouble(menu, langs)
         if !trouble.is_empty() { wrong = "Space ${spaced(menu)} for “$title” $trouble"; menu = "" }
@@ -193,7 +197,7 @@ fn Editor.menu_trouble(e: Editor, menu: str, langs: Vec<str>) -> str {
     let group = menu[0..1]
     if menu.len() == 2 && !GROUPS.any({ g => g.0 == group }) { return "starts with a key that is no group" }
     if menu.len() == 1 && GROUPS.any({ g => g.0 == group }) { return "is a group" }
-    for c in COMMANDS { if c.menu == menu && !(c.cmd is .Format && c.only == Lang.Text) && (c.only == Lang.Text || e.langs.overlap(langs, [c.only.name()])) { return "is taken by “${c.title}”" } }
+    for c in e.own { if c.menu == menu && !(c.cmd is .Format && c.only == Lang.Text) && (c.only == Lang.Text || e.langs.overlap(langs, [c.only.name()])) { return "is taken by “${c.title}”" } }
     for x in e.extra {
         if x.cmd.menu == menu && e.langs.overlap(x.langs, langs) { return "is taken by “${x.cmd.title}”" }
     }

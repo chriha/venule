@@ -1,0 +1,429 @@
+/// Shortcuts of your own: the `[keys]` table in the settings gives an action other keys. What is
+/// set there wins over Venule's own shortcuts and over those of plugins.
+///
+/// An action that is a key itself, such as undo, has its new keys turned into the old ones before
+/// they are read. So counts, operators and `.` work with them, too.
+namespace venule
+
+/// One line under `[keys]`: a command's name, its plugin or nothing, and the shortcuts as written.
+pub struct Wish { pub plugin: str, pub name: str, pub keys: Vec<str> }
+
+/// Keys that lead to the command at `at`, counted as in `Editor.command`.
+pub struct Bind { pub keys: Vec<str>, pub at: u64 }
+
+// --- How shortcuts are written ---
+
+const KEY_NAMES: [(str, str); 13] = [("Space", " "), ("Enter", "Enter"), ("Tab", "Tab"), ("Shift Tab", "S-Tab"), ("Backspace", "BS"), ("Delete", "Del"), ("Esc", "Esc"),
+    ("Left", "Left"), ("Right", "Right"), ("Up", "Up"), ("Down", "Down"), ("Home", "Home"), ("End", "End")]
+
+/// The keys that `Space f f`, `Ctrl p`, `gd` or `F5` stand for, or what is wrong with it.
+pub fn read_shortcut(s: str) -> Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    let held = ""
+    for word in s.split(" ") {
+        if word.is_empty() { continue }
+        let w = word.clone()
+        if held.is_empty() {
+            let low = w.lower()
+            if low == "ctrl" || low == "alt" || low == "shift" { held = if low == "ctrl" { "C-" } else if low == "alt" { "A-" } else { "S-" }; continue }
+            for (start, mod) in [("ctrl-", "C-"), ("ctrl+", "C-"), ("alt-", "A-"), ("alt+", "A-"), ("shift-", "S-"), ("shift+", "S-"), ("c-", "C-"), ("a-", "A-")] {
+                if held.is_empty() && low.len() > start.len() && low.starts_with(start) { held = mod.clone(); w = w[start.len()..w.len()].clone() }
+            }
+        }
+        let low = w.lower()
+        let key = ""
+        for (name, k) in KEY_NAMES { if name.lower() == low { key = k.clone() } }
+        if low.len() > 1 && low.starts_with("f") && all_digits(low[1..low.len()].clone()) { let n = std.text.parse_u64(low[1..low.len()]) ?? 0; if n >= 1 && n <= 12 { key = "F$n" } }
+        if held == "S-" {
+            if key != "Tab" { return .Err("Shift is only for Tab. Write a capital letter instead") }
+            out.push("S-Tab")
+            held = ""
+            continue
+        }
+        if !held.is_empty() {
+            if key.is_empty() && is_text(w) { key = w.clone() }
+            if !is_text(key) { return .Err("${if held == "C-" { "Ctrl" } else { "Alt" }} needs a letter or a sign after it") }
+            out.push(if held == "C-" { "C-${key.lower()}" } else { "A-$key" })
+            held = ""
+            continue
+        }
+        if !key.is_empty() { out.push(move key); continue }
+        // `gd` is short for `g d`.
+        let n: u64 = 0
+        for c in w.chars() { out.push(std.text.from_scalar(c.to_u64().to_u32())); n += 1 }
+        if n > 2 { return .Err("there is no key called $w") }
+    }
+    if !held.is_empty() { return .Err("${if held == "C-" { "Ctrl" } else if held == "A-" { "Alt" } else { "Shift" }} needs a key after it") }
+    if out.is_empty() { return .Err("it is empty") }
+    if out.any({ k => is_escape(k) }) { return .Err("Esc and Ctrl c always cancel") }
+    if out[0].len() == 1 && out[0] >= "1" && out[0] <= "9" { return .Err("a number in front is a count") }
+    for i in 1..out.len() { if out[i] == "BS" { return .Err("Backspace can only come first") } }
+    .Ok(out)
+}
+
+/// Terminals send the same for some keys.
+fn same_key(k: str) -> str { match k { "C-i" => "Tab", "C-m" => "Enter", _ => k.clone() } }
+
+/// `keys` as people read them: `Space f f`.
+pub fn show_keys(keys: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for k in keys {
+        let name = if k.len() > 2 && k.starts_with("C-") { "Ctrl ${k[2..k.len()]}" } else if k.len() > 2 && k.starts_with("A-") { "Alt ${k[2..k.len()]}" } else { k.clone() }
+        if name.ends_with("  ") { name = "${name.trim_end()} Space" }
+        for (long, short) in KEY_NAMES { if short == k { name = long.clone() } }
+        out.push(move name)
+    }
+    std.text.join(out, " ")
+}
+
+fn begins(keys: Vec<str>, start: Vec<str>) -> bool {
+    if start.len() > keys.len() { return false }
+    for i in 0..start.len() { if keys[i] != start[i] && same_key(keys[i]) != same_key(start[i]) { return false } }
+    true
+}
+
+fn keys_from(keys: Vec<str>, a: u64) -> Vec<str> { let out: Vec<str> = []; for i in a..keys.len() { out.push(keys[i].clone()) }; out }
+
+/// The keys a command has in Venule: its shortcut, and its place in the Space menu.
+fn first_keys(c: Command) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    if read_shortcut(c.keys) is .Ok(k) { out.push(k.clone()) }
+    if !c.menu.is_empty() && c.keys != "Space ${spaced(c.menu)}" && read_shortcut("Space ${spaced(c.menu)}") is .Ok(k) { out.push(k.clone()) }
+    out
+}
+
+/// `'` waits for a mark and Esc cancels, whatever else shows the marks or clears the search.
+fn keeps_keys(c: Cmd) -> bool { match c { .Marks | .NoHighlight => true, _ => false } }
+
+// --- Taking in the settings ---
+
+/// What is wrong with the shortcuts of Venule's own commands, once they are in place. The ones for
+/// plugins follow in `fit_plugin_keys`, because plugins look at these first.
+pub fn Editor.fit_keys(mut e: Editor) -> str {
+    e.own = COMMANDS.to_vec()
+    e.binds = []
+    e.gone = []
+    let wrong = ""
+    let wishes = e.set.keys.clone()
+    for w in wishes {
+        if !w.plugin.is_empty() { continue }
+        let list: Vec<u64> = []
+        for i in 0..COMMANDS.len { if COMMANDS[i].name == w.name { list.push(i) } }
+        let bad = if list.is_empty() { "[keys] ${w.name}: there is no such action. :keys lists them" } else { e.bind(w, list) }
+        if wrong.is_empty() { wrong = move bad }
+    }
+    e.make_room(0)
+    wrong
+}
+
+pub fn Editor.fit_plugin_keys(mut e: Editor) -> str {
+    let wrong = ""
+    let wishes = e.set.keys.clone()
+    for w in wishes {
+        let list: Vec<u64> = []
+        for i in 0..e.extra.len() {
+            let c: view Command = e.extra[i].cmd
+            let fits = match c.cmd { .Plugin { p, run } => !w.plugin.is_empty() && run == w.name && p < e.plugins.len() && e.plugins[p].name == w.plugin, .Format => w.plugin.is_empty() && w.name == "format", _ => false }
+            if fits { list.push(COMMANDS.len + i) }
+        }
+        let bad = ""
+        if !list.is_empty() { bad = e.bind(w, list) }
+        else if !w.plugin.is_empty() && !e.set.plugins.any({ c => c.name == w.plugin && c.body.get_bool("enabled") == Option.Some(false) }) {
+            bad = if e.plugins.any({ p => p.name == w.plugin }) { "[keys.${w.plugin}] ${w.name}: the plugin has no such action. :keys lists them" } else { "[keys.${w.plugin}]: there is no plugin called ${w.plugin}" }
+        }
+        if wrong.is_empty() { wrong = move bad }
+    }
+    e.make_room(COMMANDS.len)
+    wrong
+}
+
+/// Whether the settings say which keys this command of a plugin has.
+fn Settings.has_wish(s: Settings, plugin: str, name: str) -> bool { s.keys.any({ w => w.plugin == plugin && w.name == name }) }
+
+/// Gives the commands in `list`, which share a name, the shortcuts in `w` and takes their old ones away.
+fn Editor.bind(mut e: Editor, w: Wish, list: Vec<u64>) -> str {
+    let wrong = ""
+    let label = if w.plugin.is_empty() { "[keys] ${w.name}" } else { "[keys.${w.plugin}] ${w.name}" }
+    for i in list {
+        let c = e.command(i)
+        if !keeps_keys(c.cmd) { for k in first_keys(c) { if k[0] != " " { e.gone.push(Bind { keys: k.clone(), at: i }) } } }
+        e.set_shown(i, "", "")
+    }
+    for s in w.keys {
+        let keys = match read_shortcut(s) { .Ok(k) => k.clone(), .Err(m) => { if wrong.is_empty() { wrong = "$label = “$s”: $m" }; continue } }
+        if e.clash(keys, list) is .Some(other) { if wrong.is_empty() { wrong = "$label: ${show_keys(keys)} is in the way of “$other”" }; continue }
+        for i in list {
+            if e.command(i).keys.is_empty() { e.set_shown(i, show_keys(keys), "") }
+            e.binds.push(Bind { keys: keys.clone(), at: i })
+        }
+    }
+    wrong
+}
+
+fn Editor.set_shown(mut e: Editor, i: u64, move keys: str, move menu: str) {
+    if i < COMMANDS.len { e.own[i].keys = keys; e.own[i].menu = menu } else { e.extra[i - COMMANDS.len].cmd.keys = keys; e.extra[i - COMMANDS.len].cmd.menu = menu }
+}
+
+/// The title of another command that `keys` were given to, or whose keys begin the same.
+fn Editor.clash(e: Editor, keys: Vec<str>, list: Vec<u64>) -> Option<str> {
+    for b in e.binds {
+        if !begins(b.keys, keys) && !begins(keys, b.keys) { continue }
+        if list.contains(b.at) && b.keys.len() == keys.len() { continue }
+        if !list.contains(b.at) && list.all({ i => e.apart(i, b.at) }) { continue }
+        return .Some(e.command(b.at).title)
+    }
+    .None
+}
+
+/// Whether two commands never exist at the same place, because they are for different languages.
+fn Editor.apart(e: Editor, a: u64, b: u64) -> bool {
+    if a < COMMANDS.len || b < COMMANDS.len { return a < COMMANDS.len && b >= COMMANDS.len && COMMANDS[a].cmd is .Format && e.extra[b - COMMANDS.len].cmd.cmd is .Format || b < COMMANDS.len && a >= COMMANDS.len && COMMANDS[b].cmd is .Format && e.extra[a - COMMANDS.len].cmd.cmd is .Format }
+    let x: view Extra = e.extra[a - COMMANDS.len]
+    let y: view Extra = e.extra[b - COMMANDS.len]
+    !e.langs.overlap(x.langs, y.langs)
+}
+
+/// Takes the shortcuts away that are in the way of the ones from the settings, from command `from` on.
+fn Editor.make_room(mut e: Editor, from: u64) {
+    if e.binds.is_empty() { return }
+    for i in from..COMMANDS.len + e.extra.len() {
+        if e.is_moved(i) { continue }
+        let c = e.command(i)
+        let menu = c.menu.clone()
+        let keys = c.keys.clone()
+        for k in first_keys(c) {
+            if !e.binds.any({ b => begins(b.keys, k) || begins(k, b.keys) }) { continue }
+            let text = show_keys(k)
+            if text == "Space ${spaced(menu)}" { menu = "" }
+            if read_shortcut(keys) is .Ok(x) && show_keys(x) == text { keys = "" }
+        }
+        if keys.is_empty() && !menu.is_empty() { keys = "Space ${spaced(menu)}" }
+        e.set_shown(i, keys, menu)
+    }
+}
+
+/// Whether the settings say which shortcuts command `i` has.
+fn Editor.is_moved(e: Editor, i: u64) -> bool {
+    match e.command(i).cmd {
+        .Plugin { p, run } => p < e.plugins.len() && e.set.has_wish(e.plugins[p].name, run),
+        _ => e.set.has_wish("", if i < COMMANDS.len { COMMANDS[i].name.clone() } else { "format" }),
+    }
+}
+
+// --- Reading keys ---
+
+/// Whether `keys` are a motion, and so work after an operator and with a selection.
+fn is_move(keys: str) -> bool { match keys { "gg" | "gs" | "]d" | "[d" | "]h" | "[h" => true, _ => is_motion(keys) } }
+
+/// Whether the shortcut of command `at` counts now. With a selection `u` or `K` mean something
+/// else or nothing, so commands that press such keys are for normal mode only.
+fn Editor.reaches(e: Editor, at: u64, op: bool) -> bool {
+    let keys = match e.command(at).cmd { .Keys { keys: k } => k.clone(), .Press { key } => key.clone(), _ => return !op }
+    if op || is_move(keys) { return is_move(keys) }
+    e.mode == Mode.Normal || match keys { "/" | "v" | "C-v" | "J" | "p" | "C-d" | "C-u" => true, _ => false }
+}
+
+/// What the settings make of the keys pressed so far: nothing, or an action, or no command.
+enum Taken { No, Does { act: Act }, Off }
+
+/// Looks for `e.keys` among the shortcuts from the settings.
+fn Editor.take_keys(mut e: Editor) -> Taken {
+    if e.raw || (e.binds.is_empty() && e.gone.is_empty()) { return .No }
+    let from: u64 = 0
+    let count = read_count(e.keys, mut from)
+    if from == e.keys.len() { return .No }
+    // The keys so far only began a shortcut. On their own they may be a command, but not with more.
+    let none = if e.ask == Ask.More { Taken.Off } else { Taken.No }
+    let op = false
+    for _ in 0..2 {
+        let keys = keys_from(e.keys, from)
+        let more = false
+        let away = FAR
+        let hit = FAR
+        for b in e.binds {
+            if !begins(b.keys, keys) || !e.reaches(b.at, op) { continue }
+            if b.keys.len() > keys.len() { more = true }
+            else if hit == FAR && e.has_command(b.at) { hit = b.at }
+            else { away = b.at }
+        }
+        if hit != FAR { return e.take_command(hit, from, count) }
+        if away != FAR {
+            let c = e.command(away)
+            if c.cmd is .Plugin { .. } { e.say("“${c.title}” is not for ${e.langs.name(e.block().lang)}", Tone.Plain); return .Does { act: .Run { cmd: Cmd.Keys { keys: "" } } } }
+            // It says itself what is missing.
+            return .Does { act: .Run { cmd: c.cmd.clone() } }
+        }
+        if more { return .Does { act: .Wait { ask: if e.parse() is .Some(.Wait { ask }) { ask } else { Ask.More } } } }
+        if e.gone.any({ g => g.keys.len() == keys.len() && begins(g.keys, keys) && e.reaches(g.at, op) }) { return .Off }
+        // After an operator the shortcuts of motions count.
+        if op || e.mode != Mode.Normal || !is_op(keys[0]) { return none }
+        op = true
+        from += 1
+        let _ = read_count(e.keys, mut from)
+        if from < e.keys.len() && e.keys[from] == "s" && keys[0] == "y" { from += 1 }
+        if from >= e.keys.len() || e.keys[from] == "s" || e.keys[from] == "i" || e.keys[from] == "a" { return none }
+    }
+    none
+}
+
+/// Runs command `at`, or puts the keys it stands for in the place of the ones from key `from` on.
+fn Editor.take_command(mut e: Editor, at: u64, from: u64, count: u64) -> Taken {
+    let c = e.command(at)
+    let put: Vec<str> = []
+    match c.cmd {
+        .Keys { keys } => for x in keys.chars() { put.push(std.text.from_scalar(x.to_u64().to_u32())) },
+        .Press { key } => put.push(key.clone()),
+        .Pane { k, .. } => return .Does { act: .Run { cmd: Cmd.Pane { k: k.clone(), n: count } } },
+        .Hop { forward, .. } => return .Does { act: .Run { cmd: Cmd.Hop { forward, n: count } } },
+        _ => return .Does { act: .Run { cmd: c.cmd.clone() } },
+    }
+    let old = e.keys.len() - from
+    e.keys.truncate(from)
+    if e.rec_on { let n = e.rec.len(); e.rec.truncate(n - std.num.min(n, old)) }
+    for k in put { if e.rec_on { e.rec.push(k.clone()) }; e.keys.push(k.clone()) }
+    .No
+}
+
+/// The keys that a shortcut stands for which `k` completes, if it is one for keys.
+fn Editor.meant(e: Editor, k: str) -> Option<str> {
+    let keys = e.keys.clone()
+    keys.push(k.clone())
+    let from: u64 = 0
+    let _ = read_count(keys, mut from)
+    let rest = keys_from(keys, from)
+    for b in e.binds { if b.keys.len() == rest.len() && begins(b.keys, rest) && e.reaches(b.at, false) && e.command(b.at).cmd is .Keys { keys: put } { return .Some(put.clone()) } }
+    .None
+}
+
+/// Presses keys that mean what they always do, whatever the settings say.
+fn Editor.press_plain(mut e: Editor, keys: Vec<str>) needs { std.sys.Fs } {
+    let was = e.raw
+    e.raw = true
+    for k in keys { e.key(k) }
+    e.raw = was
+}
+
+// --- Showing them ---
+
+/// The shortcut of the command `name` for a message, or its `:` name if it has none.
+pub fn Editor.keys_for(e: Editor, name: str) -> str {
+    let i = e.own.find_index({ c => c.name == name }) ?? 0
+    let c: view Command = e.own[i]
+    if !c.keys.is_empty() { c.keys.clone() } else if !c.ex.is_empty() { ":${c.ex}" } else { "“${c.title}”" }
+}
+
+/// Every shortcut of command `i`.
+fn Editor.all_keys(e: Editor, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.is_moved(i) { for b in e.binds { if b.at == i { out.push(show_keys(b.keys)) } }; return out }
+    let c = e.command(i)
+    if keeps_keys(c.cmd) { return out }
+    if !c.keys.is_empty() { out.push(c.keys.clone()) }
+    if !c.menu.is_empty() { let s = "Space ${spaced(c.menu)}"; if !out.contains(s) { out.push(move s) } }
+    out
+}
+
+/// Adds the shortcuts from the settings that follow `typed` in the Space menu, groups first.
+fn Editor.add_menu_items(e: Editor, typed: str, mut out: Vec<MenuItem>) {
+    for b in e.binds {
+        if b.keys[0] != " " || !e.has_command(b.at) || !e.reaches(b.at, false) { continue }
+        let at = ""
+        let i: u64 = 1
+        while i < b.keys.len() && at.len() < typed.len() { at.push(b.keys[i]); i += 1 }
+        if at != typed || i >= b.keys.len() { continue }
+        let key = show_keys([b.keys[i].clone()])
+        out.retain({ m => m.group || m.key != key })
+        if i + 1 == b.keys.len() { out.push(MenuItem { key: move key, label: label_of(e.command(b.at)), group: false }); continue }
+        if out.any({ m => m.group && m.key == key }) || (typed.is_empty() && GROUPS.any({ g => g.0 == key })) { continue }
+        let n: u64 = 0
+        while n < out.len() && out[n].group { n += 1 }
+        let _ = try out.insert(n, MenuItem { key: move key, label: "more", group: true })
+    }
+}
+
+fn label_of(c: Command) -> str { if c.hint.is_empty() { "${c.title[0..1].lower()}${c.title[1..c.title.len()]}" } else { c.hint.clone() } }
+
+/// The hints with the shortcuts from the settings in them.
+fn Editor.refit(e: Editor, move h: Hints) -> Hints {
+    if e.binds.is_empty() && e.gone.is_empty() { return h }
+    if e.over is .Some(_) || e.tree.on || e.shell.on || e.git_on() || e.review is .Some(_) || e.parting != Parting.No || e.mode == Mode.Insert || e.ask == Ask.Menu { return h }
+    let items: Vec<(str, str)> = []
+    if e.ask == Ask.Nothing || e.ask == Ask.Count {
+        for (k, label) in h.items {
+            let at = COMMANDS.find_index({ c => !c.keys.is_empty() && c.keys.replace(" ", "") == k.replace(" ", "") })
+            let new = if at is .Some(i) { if e.own[i].keys == COMMANDS[i].keys { k.clone() } else { e.own[i].keys.clone() } } else { k.clone() }
+            if !new.is_empty() { items.push((move new, label.clone())) }
+        }
+        h.items = move items
+        return h
+    }
+    let from: u64 = 0
+    let _ = read_count(e.keys, mut from)
+    let ways: Vec<(u64, bool)> = [(from, false)]
+    if e.mode == Mode.Normal && from < e.keys.len() && is_op(e.keys[from]) {
+        from += 1
+        let _ = read_count(e.keys, mut from)
+        ways.push((from, true))
+    }
+    items = h.items.clone()
+    for (a, op) in ways {
+        let typed = keys_from(e.keys, a)
+        let start = std.text.join(typed, "")
+        items.retain({ x => !e.gone.any({ g => e.reaches(g.at, op) && std.text.join(g.keys, "") == "$start${x.0}" }) })
+        for b in e.binds {
+            if b.keys.len() <= typed.len() || !begins(b.keys, typed) || !e.reaches(b.at, op) || !e.has_command(b.at) || (op && typed.is_empty() && e.ask != Ask.Operator) { continue }
+            let item = (show_keys(keys_from(b.keys, typed.len())), label_of(e.command(b.at)))
+            if !items.contains(item) { items.retain({ x => x.0 != item.0 }); items.push(move item) }
+        }
+    }
+    h.items = move items
+    h
+}
+
+/// Opens a list of every action with its name and its shortcuts, written as in the settings.
+fn Editor.list_shortcuts(mut e: Editor) {
+    let title = "Shortcuts"
+    let out: Vec<str> = ["# Every action with its shortcuts. To change one, copy its line into your settings (${e.keys_for("settings")}).",
+        "# \"\" takes the shortcut away, and [\"Ctrl p\", \"Space p\"] gives it two.", "", "[keys]"]
+    let rows: Vec<(str, str)> = []
+    let last = ""
+    for i in 0..COMMANDS.len {
+        let c: view Command = COMMANDS[i]
+        if i + 1 < COMMANDS.len && COMMANDS[i + 1].name == c.name { continue }
+        rows.push(("${c.name} = ${as_toml(e.all_keys(i))}", c.title.clone()))
+    }
+    for i in 0..e.extra.len() {
+        let .Plugin { p, run } = e.extra[i].cmd.cmd else { continue }
+        let name = e.plugins[p].name.clone()
+        if name != last { rows.push(("", "")); rows.push(("[keys.${quoted_name(name)}]", "")); last = move name }
+        rows.push(("${quoted_name(run)} = ${as_toml(e.all_keys(COMMANDS.len + i))}", e.extra[i].cmd.title.clone()))
+    }
+    let wide: u64 = 0
+    for (l, _) in rows { wide = std.num.max(wide, l.str_width()) }
+    wide = std.num.min(wide, 48)
+    for (l, about) in rows { out.push(if about.is_empty() { l.clone() } else { "$l${std.text.repeat(" ", wide - std.num.min(wide, l.str_width()))}  # $about" }) }
+    out.push("")
+    let b = Buffer.from_text("", std.text.join(out, "\n"))
+    b.title = title.clone()
+    b.lang = Lang.Toml
+    e.leave_mark()
+    let at = e.bufs.find_index({ x => x.title == title && x.path.is_empty() })
+    if at is .Some(i) { b.rests = e.bufs[i].rests.clone(); e.bufs[i] = move b; e.at = i }
+    else if e.is_fresh_text() { e.bufs[0] = move b }
+    else { e.bufs.push(move b); e.at = e.bufs.len() - 1 }
+    e.set_want()
+}
+
+priv fn as_toml(keys: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for k in keys { out.push("\"${k.replace("\\", "\\\\").replace("\"", "\\\"")}\"") }
+    if out.is_empty() { "\"\"" } else if out.len() == 1 { out[0].clone() } else { "[${std.text.join(out, ", ")}]" }
+}
+
+priv fn quoted_name(s: str) -> str {
+    for i in 0..s.len() { let c = s.byte(i); if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return "\"$s\"" } }
+    s.clone()
+}
+
+/// Whether `k` can do something. Function keys and Alt do only what the settings say.
+pub fn Editor.uses(e: Editor, k: str) -> bool { !(k.len() > 1 && (k.starts_with("F") || k.starts_with("A-"))) || e.binds.any({ b => b.keys.contains(k) }) }

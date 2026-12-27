@@ -364,7 +364,7 @@ fn Editor.git_open_version(mut e: Editor, c: Commit) {
     e.bufs.push(move b)
     e.at = e.bufs.len() - 1
     e.set_want()
-    e.say("$title, from ${ago(e.now, c.when)}. Space f x closes it", Tone.Plain)
+    e.say("$title, from ${ago(e.now, c.when)}. ${e.keys_for("close_file")} closes it", Tone.Plain)
 }
 
 // --- Who wrote it ---
@@ -519,7 +519,7 @@ fn Editor.git_log_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         },
         "o" => e.git_open_show(c),
         "=" => {
-            if !file || e.git.past.lines is .Some(_) { e.say("This compares versions of one file. Space g h shows them", Tone.Plain); return }
+            if !file || e.git.past.lines is .Some(_) { e.say("This compares versions of one file. ${e.keys_for("git_file_history")} shows them", Tone.Plain); return }
             e.git.past.now = !e.git.past.now
             e.git.diff = Diff {}
         },

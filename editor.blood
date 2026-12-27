@@ -10,7 +10,7 @@ pub enum Mode { Normal, Insert, Visual, Lines, Block }
 
 /// What the keys pressed so far are waiting for. The hint line reads this too.
 @derive(Copy, Eq, Show)
-pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous, Pane, Mark, SetMark, Pair, With, Tag, Label }
+pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous, Pane, Mark, SetMark, Pair, With, Tag, Label, More }
 
 /// The keys that leave insert mode have to follow each other within this time.
 const LEAVE_NS: u64 = 500_000_000
@@ -60,6 +60,12 @@ pub struct Editor {
     pub msg: str = "",
     pub tone: Tone = Tone.Plain,
     pub set: Settings = Settings {},
+    /// Venule's commands with the shortcuts they have now, and those from the settings. `gone` are
+    /// keys that no longer do what they did, and with `raw` keys mean what they always do.
+    pub own: Vec<Command>,
+    pub binds: Vec<Bind> = [],
+    pub gone: Vec<Bind> = [],
+    pub raw: bool = false,
     /// The settings file.
     pub config: str = "",
     /// How much of `set.leave` was just typed, when, and the line and its version before that.
@@ -151,7 +157,7 @@ pub struct Editor {
     pub quit: bool = false,
 }
 
-pub fn Editor.new(move b: Buffer) -> Editor { Editor { bufs: [move b] } }
+pub fn Editor.new(move b: Buffer) -> Editor { Editor { bufs: [move b], own: COMMANDS.to_vec() } }
 
 /// What a finished command does. `Wait` is the exception: it needs another key.
 enum Act {
@@ -250,7 +256,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.rec_on && !replay { e.rec.push(if e.ask == Ask.Label { target_again(k) } else { k.clone() }) }
     e.keys.push(k.clone())
     let was_normal = e.mode == Mode.Normal
-    let act = e.parse()
+    let act: Option<Act> = match if replay { Taken.No } else { e.take_keys() } { .No => e.parse(), .Does { act: x } => .Some(move x), .Off => .None }
     if act is .Some(.Wait { ask }) { e.ask = ask; return }
     let typed = std.text.join(e.keys, "")
     let op = e.op.clone()
@@ -261,7 +267,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
         if typed == " a" { e.say("No actions for ${e.langs.name(e.block().lang)} yet", Tone.Plain); return }
         if typed.starts_with(" l") && e.servers_for(e.at).is_empty() { e.say("There is no language server for this file", Tone.Plain); return }
         if typed.starts_with(" g") && !e.git_here() { e.say("This file is not in a git repository", Tone.Plain); return }
-        e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
+        e.say("${typed.replace(" ", "Space ").replace("C-", "Ctrl ").replace("A-", "Alt ")} is not a command", Tone.Plain)
         return
     }
     // Undo, redo and `.` change the text without being changes to repeat.

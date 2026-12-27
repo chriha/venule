@@ -158,6 +158,28 @@ sessions = true             # ven without a file name opens what was open here
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 ```
 
+### Shortcuts
+
+Every action in the command search can have other keys, also the ones of plugins:
+
+```toml
+[keys]
+find_file = "Ctrl p"
+undo = ["u", "U"]               # several
+file_tree = ""                  # none
+split_right = "Space |"         # in the Space menu
+
+[keys.venule-php]               # the commands of a plugin
+test_here = "F5"
+```
+
+`:keys` lists every action with its name and its keys, ready to copy. What you set replaces all shortcuts the action had, so name the old one too if you want to keep it. The menu, the key hints and the command search show the new keys.
+
+- Write keys with spaces between them: `Space f f`, `Ctrl w v`, `g d`, `Alt x`, `F1` to `F12`, `Enter`, `Tab`, `Shift Tab`, `Backspace`, `Delete`, `Home`, `End`, `Up`, `Down`, `Left`, `Right`. On a Mac, `Alt` works if your terminal sends Option as Alt or Meta.
+- Your shortcuts win over the ones that are there. If `s` or `s f` is yours, `s` no longer does what it does in vim, and the same goes for a group in the menu.
+- They work in normal mode and, where the action makes sense there, with a selection. Motions such as `last_line` also work after `d`, `c` and `y`, and with a count.
+- vim's keys that are not in the list, such as `w`, `d` or `i`, cannot move, but you can use them for something else. `Esc` and `Ctrl c` always cancel, and panels such as the file tree and git keep their own keys.
+
 ## Plugins
 
 ```sh
@@ -213,6 +235,7 @@ Macros.
 | `git_sync.blood` | branches, pulling and pushing, and choosing between both sides |
 | `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |
+| `shortcuts.blood` | shortcuts from the settings |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
 | `syntax.blood` | colours from the syntax files of plugins |
 | `plugin.blood`, `script.blood` | what plugins add, and running their Lua code |
