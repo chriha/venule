@@ -430,7 +430,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
         .Grep => "type text to find in every file",
         .Problems => "type part of a message or a file name",
         .Places => "type part of a line or a file name",
-        .Pick => "type part of a name",
+        .Pick => if o.plugin.is_empty() { "type part of a fix" } else { "type part of a name" },
         _ => "type a command, or :w  :42  :%s/old/new/g  :! ls",
     }
     if o.q.is_empty() { let _ = put(mut g, l, x + 1, ask, t.of(Ink.Dim)) }

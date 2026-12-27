@@ -91,6 +91,9 @@ pub struct Editor {
     pub places: Vec<Item> = [],
     pub places_title: str = "",
     pub trail: Vec<(str, Pos)> = [],
+    /// The quick fixes to choose from, and the files as they were when the server was asked.
+    pub fixes: Vec<Fix> = [],
+    pub fixes_then: Vec<(str, u64)> = [],
     /// Where servers' logs go.
     pub cache: str = "",
     /// Where programs may be started.
@@ -299,8 +302,8 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
     }
     if k == "g" && next == Option.Some("c") { return .Some(.Run { cmd: Cmd.Comment }) }
     if k == "g" && !visual {
-        if next == Option.Some("d") { return .Some(.Run { cmd: Cmd.Places { refs: false } }) }
-        if next == Option.Some("r") { return .Some(.Run { cmd: Cmd.Places { refs: true } }) }
+        if next == Option.Some("d") { return .Some(.Run { cmd: Cmd.Places { find: Find.Definition } }) }
+        if next == Option.Some("r") { return .Some(.Run { cmd: Cmd.Places { find: Find.Uses } }) }
     }
     match k {
         "C-o" => .Some(.Run { cmd: Cmd.Back }),

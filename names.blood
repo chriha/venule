@@ -75,15 +75,23 @@ fn Editor.no_server(mut e: Editor, what: str) {
     e.say("${e.servers[all[0]].spec.name} cannot $what", Tone.Plain)
 }
 
-pub fn Editor.find_places(mut e: Editor, refs: bool) needs { std.sys.Fs } {
+/// What to look for from the name under the cursor.
+@derive(Copy, Eq, Show)
+pub enum Find { Definition, Uses, Implementations }
+
+pub fn Editor.find_places(mut e: Editor, find: Find) needs { std.sys.Fs } {
     e.flush(e.at, true)
-    let got = if refs { e.server_that({ s => s.references }) } else { e.server_that({ s => s.definition }) }
-    let .Some(k) = got else { e.no_server(if refs { "find uses" } else { "find definitions" }); return }
-    let p = e.spot(k, if refs { ",\"context\":{\"includeDeclaration\":true}" } else { "" })
+    let (got, what, method, title) = match find {
+        .Definition => (e.server_that({ s => s.definition }), "find definitions", "definition", "Definitions"),
+        .Uses => (e.server_that({ s => s.references }), "find uses", "references", "Uses"),
+        .Implementations => (e.server_that({ s => s.implementation }), "find implementations", "implementation", "Implementations"),
+    }
+    let .Some(k) = got else { e.no_server(what); return }
+    let p = e.spot(k, if find == Find.Uses { ",\"context\":{\"includeDeclaration\":true}" } else { "" })
     if p.is_empty() { return }
     e.servers[k].forget({ x => x.want is .Places { .. } })
     let b: view Buffer = e.bufs[e.at]
-    e.servers[k].ask(if refs { "textDocument/references" } else { "textDocument/definition" }, p, .Some(b), Want.Places { title: if refs { "Uses" } else { "Definitions" } })
+    e.servers[k].ask("textDocument/$method", p, .Some(b), Want.Places { title })
 }
 
 /// Asks for the documentation of what is under the cursor. False if nobody can tell.
@@ -149,7 +157,7 @@ fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: boo
     let same = !q.path.is_empty() && e.bufs[e.at].path == q.path && e.bufs[e.at].cur == q.cur && e.bufs[e.at].ver == q.ver
     match q.want {
         .Hello => {
-            if failed { e.stop_server(k, false); e.say("${e.servers[k].spec.name} refused to start. Space l o shows its log", Tone.Bad); return }
+            if failed { e.stop_server(k, false); e.say("${e.servers[k].spec.name} refused to start. Space l g shows its log", Tone.Bad); return }
             if r.get_view("capabilities") is .Some(c) { e.servers[k].learn(c) }
             e.servers[k].phase = Phase.Ready
             e.servers[k].tell("initialized", "{}")
@@ -176,6 +184,12 @@ fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: boo
             e.edit_above(more)
         },
         .Signature => if e.mode == Mode.Insert && e.bufs[e.at].path == q.path && e.bufs[e.at].cur.r == q.cur.r { e.hear_signature(k, r) },
+        .Change { then, done } => if failed { e.say("${e.servers[k].spec.name} cannot do that here", Tone.Bad) } else { let _ = e.make_change(k, r, then, done) },
+        .Fixes { then } => if same && e.mode == Mode.Normal && e.over is .None { e.hear_fixes(k, r, then) },
+        .Fix { then, title } => e.carry_out(k, r, then, title),
+        .Run { .. } => if failed { e.say("${e.servers[k].spec.name} could not do that", Tone.Bad) },
+        .Format { seen } => if failed { e.say("${e.servers[k].spec.name} cannot format this file", Tone.Bad) } else { e.hear_format(k, q.path, seen, r) },
+        .Outline => if same && e.over is .None { e.hear_outline(k, r) },
         .Nothing => (),
     }
 }
@@ -269,7 +283,7 @@ fn Editor.hear_places(mut e: Editor, k: u64, title: str, v: std.json.Value) need
         let text = lines[at.r][0..lines[at.r].floor_char_boundary(std.num.min(lines[at.r].len(), 400))].clone()
         found.push(Item { title: move text, path: short.clone(), line: .Some(at.r), col: at.c, cmd: Cmd.Jump { path: short, r: at.r, c: at.c } })
     }
-    if found.is_empty() { e.say(if title == "Uses" { "Nothing uses this" } else { "No definition found" }, Tone.Plain); return }
+    if found.is_empty() { e.say(if title == "Uses" { "Nothing uses this" } else { "No ${title.lower()} found" }, Tone.Plain); return }
     if found.len() == 1 && title != "Uses" {
         let cmd = found[0].cmd.clone()
         e.leave_mark()

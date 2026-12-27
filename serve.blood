@@ -129,7 +129,7 @@ fn Links.drop(mut l: Links, mut e: Editor, i: u64) needs { std.sys.Process, std.
             let end = child.wait_within(20_000_000) ?? .None
             child.abort()
             let how = match end { .Some(.Code { code }) => " with exit code $code", .Some(.Signal { number }) => " by signal $number", _ => "" }
-            e.server_gone(k, "ended$how. Space l o shows its log", true)
+            e.server_gone(k, "ended$how. Space l g shows its log", true)
         },
     }
     l.watch()

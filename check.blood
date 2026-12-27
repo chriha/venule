@@ -9,6 +9,8 @@ pub struct Problem {
     pub level: Level, pub a: Pos, pub z: Pos, pub msg: str, pub from: str,
     /// The language server that said so, counted from 1, or 0 for the built-in check.
     pub by: u64 = 0,
+    /// The server's own words, which it wants back when it is asked for a fix.
+    pub raw: str = "",
 }
 
 /// A problem as a check reports it: bytes `at..end` of the text. Without an `end` it is the word

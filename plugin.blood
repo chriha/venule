@@ -182,7 +182,7 @@ fn Editor.menu_trouble(e: Editor, menu: str, langs: Vec<Lang>) -> str {
     let group = menu[0..1]
     if menu.len() == 2 && !GROUPS.any({ g => g.0 == group }) { return "starts with a key that is no group" }
     if menu.len() == 1 && GROUPS.any({ g => g.0 == group }) { return "is a group" }
-    for c in COMMANDS { if c.menu == menu && (c.only == Lang.Text || langs.is_empty() || langs.contains(c.only)) { return "is taken by “${c.title}”" } }
+    for c in COMMANDS { if c.menu == menu && !(c.cmd is .Format && c.only == Lang.Text) && (c.only == Lang.Text || langs.is_empty() || langs.contains(c.only)) { return "is taken by “${c.title}”" } }
     for x in e.extra {
         if x.cmd.menu == menu && (x.langs.is_empty() || langs.is_empty() || x.langs.any({ l => langs.contains(l) })) { return "is taken by “${x.cmd.title}”" }
     }

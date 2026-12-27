@@ -42,6 +42,14 @@ pub enum Want {
     /// More about a name that was put in when the cursor was on line `r` of `lines`.
     Extra { r: u64, lines: u64 },
     Signature,
+    /// A change to files, which were in the state `then`. `done` is what to say about it.
+    Change { then: Vec<(str, u64)>, done: str },
+    Fixes { then: Vec<(str, u64)> },
+    /// The rest of a fix that was chosen, and the end of one that the server carries out itself.
+    Fix { then: Vec<(str, u64)>, title: str },
+    Run { title: str },
+    Format { seen: str },
+    Outline,
     Nothing,
 }
 
@@ -78,6 +86,12 @@ pub struct Server {
     pub names: bool = false,
     pub extra: bool = false,
     pub signature: bool = false,
+    pub implementation: bool = false,
+    pub rename: bool = false,
+    pub fixes: bool = false,
+    pub fill_fixes: bool = false,
+    pub format: bool = false,
+    pub symbols: bool = false,
     pub triggers: Vec<str> = [],
     pub sign_triggers: Vec<str> = [],
 }
@@ -202,7 +216,7 @@ fn Server.forget(mut s: Server, old: Asked -> bool) {
     for id in gone { s.tell("$$/cancelRequest", "{\"id\":$id}") }
 }
 
-const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"didChangeConfiguration\":{},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"labelDetailsSupport\":true,\"insertReplaceSupport\":true,\"documentationFormat\":[\"plaintext\"],\"resolveSupport\":{\"properties\":[\"additionalTextEdits\",\"detail\"]}},\"contextSupport\":true}}}"
+const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"applyEdit\":true,\"executeCommand\":{},\"workspaceEdit\":{\"documentChanges\":true},\"didChangeConfiguration\":{},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false,\"dataSupport\":true},\"diagnostic\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"implementation\":{\"linkSupport\":true},\"rename\":{},\"formatting\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"source\"]}},\"isPreferredSupport\":true,\"disabledSupport\":true,\"dataSupport\":true,\"resolveSupport\":{\"properties\":[\"edit\"]}},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"labelDetailsSupport\":true,\"insertReplaceSupport\":true,\"documentationFormat\":[\"plaintext\"],\"resolveSupport\":{\"properties\":[\"additionalTextEdits\",\"detail\"]}},\"contextSupport\":true}}}"
 
 /// The first words to a server that was just started.
 pub fn Server.hello(mut s: Server) {
@@ -242,6 +256,12 @@ fn Server.learn(mut s: Server, caps: std.json.Value) {
     s.hover = can(caps, "hoverProvider")
     s.definition = can(caps, "definitionProvider")
     s.references = can(caps, "referencesProvider")
+    s.implementation = can(caps, "implementationProvider")
+    s.rename = can(caps, "renameProvider")
+    s.fixes = can(caps, "codeActionProvider")
+    if caps.get_view("codeActionProvider") is .Some(x) { s.fill_fixes = can(x, "resolveProvider") }
+    s.format = can(caps, "documentFormattingProvider")
+    s.symbols = can(caps, "documentSymbolProvider")
     if caps.get_view("completionProvider") is .Some(x) {
         s.names = !x.is_null()
         s.triggers = texts_at(x, "triggerCharacters")
@@ -508,7 +528,7 @@ fn Editor.hear(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
 }
 
 /// The answer to a question from the server, as JSON. Empty for one Venule does not know.
-fn Editor.reply(mut e: Editor, k: u64, method: str, p: std.json.Value) -> str {
+fn Editor.reply(mut e: Editor, k: u64, method: str, p: std.json.Value) -> str needs { std.sys.Fs } {
     match method {
         "workspace/configuration" => {
             let all = std.json.Value.parse(e.servers[k].spec.settings) ?? std.json.Value.Null
@@ -520,7 +540,7 @@ fn Editor.reply(mut e: Editor, k: u64, method: str, p: std.json.Value) -> str {
         },
         "workspace/workspaceFolders" => "[{\"uri\":${js(uri_of(e.servers[k].root))},\"name\":${js(name_of(e.servers[k].root))}}]",
         "workspace/diagnostic/refresh" => { for d in 0..e.servers[k].docs.len() { e.servers[k].docs[d].pull = true }; "null" },
-        "workspace/applyEdit" => "{\"applied\":false}",
+        "workspace/applyEdit" => "{\"applied\":${e.asked_to_change(k, p)}}",
         "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" | "window/showMessageRequest" => "null",
         "window/showDocument" => "{\"success\":false}",
         _ => "",
@@ -580,7 +600,7 @@ fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value) 
         all.push(Problem {
             level: match num_at(x, "severity") { 2 => Level.Warn, 3 | 4 => Level.Hint, _ => Level.Bad },
             a, z, msg: text_at(x, "message").trim().replace("\r", "").replace("\n", " "),
-            from: if code.is_empty() || code == "null" { source } else { "$source ($code)" }, by: k + 1,
+            from: if code.is_empty() || code == "null" { source } else { "$source ($code)" }, by: k + 1, raw: x.encode(),
         })
     }
     e.bufs[i].heard = move all
