@@ -722,24 +722,25 @@ fn draw_commit(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
 }
 
 /// The marks beside the line numbers of the text on screen.
-fn draw_marks(mut g: terminal.Grid, e: Editor, x0: u64, h: u64, t: Theme) {
+fn draw_marks(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
     let b: view Buffer = e.bufs[e.at]
     let m: view Marks = e.git.marks
     if m.hunks.is_empty() && m.staged.is_empty() { return }
     let gw = gutter(b, e.set.numbers)
-    let x = x0 + (if e.set.numbers == Numbers.Off { 1 } else { gw - 2 })
+    let h = area.h
+    let x = area.x + (if e.set.numbers == Numbers.Off { 1 } else { gw - 2 })
     let bg = lit_ground(t)
     for (a, z, new) in m.staged {
-        for r in std.num.max(a, b.top)..std.num.min(z + 1, b.top + h) { let _ = put(mut g, Line { y: r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, "┃", mix(t.of(if new { Ink.Green } else { Ink.Yellow }), t.base, 55)) }
+        for r in std.num.max(a, b.top)..std.num.min(z + 1, b.top + h) { let _ = put(mut g, Line { y: area.y + r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, "┃", mix(t.of(if new { Ink.Green } else { Ink.Yellow }), t.base, 55)) }
     }
     for k in m.hunks {
         if k.bn == 0 {
             let r = k.row()
-            if r >= b.top && r < b.top + h { let _ = put(mut g, Line { y: r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, if k.b == 0 { "▔" } else { "▁" }, t.of(Ink.Red)) }
+            if r >= b.top && r < b.top + h { let _ = put(mut g, Line { y: area.y + r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, if k.b == 0 { "▔" } else { "▁" }, t.of(Ink.Red)) }
             continue
         }
         let both = std.num.min(k.an, k.bn)
-        for r in std.num.max(k.b, b.top)..std.num.min(k.b + k.bn, b.top + h) { let _ = put(mut g, Line { y: r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, "┃", t.of(if r < k.b + both { Ink.Yellow } else { Ink.Green })) }
+        for r in std.num.max(k.b, b.top)..std.num.min(k.b + k.bn, b.top + h) { let _ = put(mut g, Line { y: area.y + r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, "┃", t.of(if r < k.b + both { Ink.Yellow } else { Ink.Green })) }
     }
 }
 

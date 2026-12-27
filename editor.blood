@@ -10,7 +10,7 @@ pub enum Mode { Normal, Insert, Visual, Lines }
 
 /// What the keys pressed so far are waiting for. The hint line reads this too.
 @derive(Copy, Eq, Show)
-pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous }
+pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous, Pane }
 
 /// The keys that leave insert mode have to follow each other within this time.
 const LEAVE_NS: u64 = 500_000_000
@@ -23,6 +23,7 @@ pub struct Editor {
     pub bufs: Vec<Buffer>,
     /// The index in `bufs` of the file on screen.
     pub at: u64 = 0,
+    pub panes: Panes = Panes {},
     pub mode: Mode = Mode.Normal,
     pub anchor: Pos = Pos { r: 0, c: 0 },
     /// Keys of a command that is not complete yet, what it waits for, and its operator.
@@ -81,6 +82,8 @@ pub struct Editor {
     /// The open question whether a program may start in a folder, more of them, and the folders
     /// for which the answer was "not now".
     pub asking: Option<Question> = .None,
+    /// The open question whether to save before closing something.
+    pub parting: Parting = Parting.No,
     pub to_ask: Vec<Question> = [],
     pub not_now: Vec<str> = [],
     /// Documentation from a server, shown under `detail` in the same panel, and how far it is scrolled.
@@ -162,6 +165,7 @@ pub fn Editor.key(mut e: Editor, k: str) needs { std.sys.Fs } { e.press(k, false
 fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.over is .None && e.mode != Mode.Insert { e.say("", Tone.Plain) }
     e.flash = .None
+    if e.parting != Parting.No { e.parting_key(k); return }
     if e.over is .Some(_) { e.over_key(k); return }
     if e.tree.on { e.tree_key(k); return }
     if e.shell.on { e.shell_key(k); return }
@@ -215,7 +219,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     }
     // Undo, redo and `.` change the text without being changes to repeat.
     let repeats = match todo { .Plain { k: x, .. } => !(x == "u" || x == "C-r" || x == "."), .Run { .. } => false, _ => true }
-    let keeps_want = match todo { .Move { .. } => true, .Plain { k: x, .. } => x == "C-d" || x == "C-u", _ => false }
+    let keeps_want = match todo { .Move { .. } => true, .Run { cmd } => cmd is .Pane { .. }, .Plain { k: x, .. } => x == "C-d" || x == "C-u", _ => false }
     e.perform(move todo, op, around)
     if e.quit { return }
     e.clamp()
@@ -263,6 +267,11 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
         // Without a repository or a server the group is not there, but its keys must not turn into others.
         if typed == "g" || typed == "l" { return .Some(.Wait { ask: Ask.Menu }) }
         return if e.menu_items(typed).is_empty() { .None } else { .Some(.Wait { ask: Ask.Menu }) }
+    }
+    if k == "C-w" {
+        let more = read_count(e.keys, mut i)
+        let .Some(x) = e.keys.get_cloned(i) else { return .Some(.Wait { ask: Ask.Pane }) }
+        return .Some(.Run { cmd: Cmd.Pane { k: pane_key(x)?, n: if more > 0 { more } else { count } } })
     }
     if visual {
         match k {
@@ -776,6 +785,7 @@ pub fn Editor.insert_text(mut e: Editor, at: Pos, text: str) -> Pos {
 /// Text pasted into the terminal: typed as it is, never run as commands.
 pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+    if e.parting != Parting.No { return }
     if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
     if e.tree.on || e.shell.on { return }
     if e.git_on() { e.git_paste(text); return }

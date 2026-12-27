@@ -5,6 +5,7 @@ namespace venule
 /// A place to write: cells from `x` to before `end` on row `y`, on background `bg`.
 priv struct Line { y: u64, end: u64, bg: u32 }
 
+@derive(Copy)
 priv struct Box { x: u64, y: u64, w: u64, h: u64 }
 
 fn Box.at(x: u64, y: u64, w: u64, h: u64) -> Box { Box { x, y, w, h } }
@@ -65,6 +66,7 @@ pub fn shorten_front(s: str, w: u64) -> str {
 }
 
 pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
+    if e.parting != Parting.No { return ("ASK", Ink.Yellow) }
     if e.over is .Some(o) { return if o.kind == Kind.Search { ("FIND", Ink.Yellow) } else if o.kind == Kind.Ask { ("ASK", Ink.Peach) } else { ("PICK", Ink.Peach) } }
     if e.tree.on { return ("TREE", Ink.Teal) }
     if e.shell.on { return ("SHELL", Ink.Sky) }
@@ -112,6 +114,7 @@ fn Editor.menu_hints(e: Editor, typed: str) -> Hints {
 fn op_name(op: str) -> str { match op { "d" => "Delete", "c" => "Change", "y" => "Copy", ">" => "Indent", "<" => "Outdent", _ => "" } }
 
 fn Editor.hint_info(e: Editor) -> Hints {
+    if e.parting != Parting.No { return Hints { items: [("Enter", "save"), ("n", "do not save"), ("Esc", "go back")] } }
     if e.over is .Some(o) {
         return match o.kind {
             .Problems => Hints { items: [("Enter", "go there"), ("↑ ↓", "move"), ("Esc", "close")] },
@@ -155,6 +158,11 @@ fn Editor.hint_info(e: Editor) -> Hints {
         .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses"), ("c", "comment")] } else { [("g", "first line")] } },
         .Next => return Hints { title, head: "Next…", items: [("d", "problem"), ("h", "change")] },
         .Previous => return Hints { title, head: "Previous…", items: [("d", "problem"), ("h", "change")] },
+        .Pane => {
+            let items: Vec<(str, str)> = []
+            for m in e.menu_items("w") { items.push((m.key.clone(), m.label.clone())) }
+            return Hints { title: title.replace("C-w", "Ctrl w"), head: "Pane…", items, panel: true }
+        },
         .Scroll => return Hints { title, head: "Scroll cursor line to…", items: [("z", "middle"), ("t", "top"), ("b", "bottom")] },
         .Char => return Hints { title, head: "Jump to…", items: [("any key", "the character")] },
         .Replace => return Hints { title, head: "Replace with…", items: [("any key", "the character")] },
@@ -193,6 +201,7 @@ pub fn Editor.wants_panel(e: Editor) -> bool { e.set.hints && !e.panel && e.over
 /// How many rows the panel over the hint line takes on a screen of `w` by `h`.
 pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     let most = h - std.num.min(h, 10)
+    if e.parting != Parting.No { return std.num.min(e.parting_rows(w).len() + 2, most) }
     if e.over is .Some(o) { return if o.kind.is_line() { 0 } else { std.num.min(17, most) } }
     if e.panel && e.set.hints {
         let info = e.hint_info()
@@ -532,7 +541,7 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
         return
     }
     if e.git_on() && !(e.git.view is .Change) { let _ = put(mut g, l, x, shorten(e.git_summary(), lim - x), t.of(Ink.Sub)); return }
-    x = put(mut g, l, x, shorten_front(if b.path.is_empty() { if b.title.is_empty() { "no name yet" } else { b.title.clone() } } else { b.path.clone() }, lim - x), t.of(Ink.Text))
+    x = put(mut g, l, x, shorten_front(b.name(), lim - x), t.of(Ink.Text))
     if b.dirty() { x = put(mut g, l, x, " ●", t.of(Ink.Peach)) }
     for c in b.crumbs() {
         if x + c.str_width() + 3 >= lim { continue }
@@ -545,11 +554,12 @@ fn kind_ink(kind: str) -> Ink {
     match kind { "method" | "function" | "constructor" => Ink.Blue, "class" | "interface" | "enum" | "struct" | "type" => Ink.Yellow, "keyword" | "operator" => Ink.Mauve, "constant" | "enum member" | "value" => Ink.Peach, "module" | "folder" | "file" => Ink.Teal, _ => Ink.Red }
 }
 
-/// The names to choose from and the call being typed, beside the cursor on a text `h` rows high.
-fn draw_help(mut g: terminal.Grid, mut e: Editor, h: u64, hue: u32, t: Theme) {
+/// The names to choose from and the call being typed, beside the cursor in the pane at `area`. They may cover
+/// other panes, down to row `h`.
+fn draw_help(mut g: terminal.Grid, mut e: Editor, area: Box, h: u64, hue: u32, t: Theme) {
     let b: view Buffer = e.bufs[e.at]
-    let row = b.cur.r - std.num.min(b.cur.r, b.top)
-    let gw = gutter(b, e.set.numbers)
+    let row = area.y + b.cur.r - std.num.min(b.cur.r, b.top)
+    let gw = area.x + gutter(b, e.set.numbers)
     let above = false
     if e.names.take() is .Some(n) {
         let room = h - std.num.min(h, row + 1)
@@ -642,11 +652,22 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let y = h - 2 - ph
 
     // The text.
-    e.view_h = y
+    e.panes.w = w
+    e.panes.h = h - 2
+    let boxes = e.pane_boxes(w, y)
+    let many = boxes.len() > 1
+    let area = Box.at(0, 0, w, y)
+    for (id, p) in boxes { if id == e.panes.on { area = p } else { draw_resting(mut g, mut e, id, p, hue, t) } }
+    if many {
+        draw_pane_edges(mut g, boxes, t)
+        draw_pane_name(mut g, e, e.at, area, true, hue, t)
+        area.h -= 1
+    }
+    e.view_h = area.h
     let i = e.at
-    let bw = e.blame_w(w)
-    e.bufs[i].follow(w - bw, y, e.mode == Mode.Insert, e.set)
-    e.bufs[i].know_states(e.langs, std.num.max(e.bufs[i].top + y, e.bufs[i].cur.r + 1))
+    let bw = e.blame_w(area.w)
+    e.bufs[i].follow(area.w - bw, area.h, e.mode == Mode.Insert, e.set)
+    e.bufs[i].know_states(e.langs, std.num.max(e.bufs[i].top + area.h, e.bufs[i].cur.r + 1))
     if e.search.on && !e.search.q.is_empty() { e.count_hits() }
     e.git_marks()
     let b: view Buffer = e.bufs[i]
@@ -659,16 +680,17 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
-    if fresh { draw_start(mut g, y, t) } else { draw_text(mut g, e.langs, b, Box.at(bw, 0, w - bw, y), k, t); draw_marks(mut g, e, bw, y, t); draw_authors(mut g, e, bw, y, t) }
+    if fresh { draw_start(mut g, y, t) } else { let text = Box.at(area.x + bw, area.y, area.w - bw, area.h); draw_text(mut g, e.langs, b, text, k, t); draw_marks(mut g, e, text, t); draw_authors(mut g, e, Box.at(area.x, area.y, bw, area.h), t) }
     if e.set.author && k.say && !fresh && b.problem_here() is .None {
-        let x = gutter(b, e.set.numbers) + display_col(b.line(), FAR) - std.num.min(b.left, display_col(b.line(), FAR)) + 3
+        let end = area.x + area.w
+        let x = area.x + gutter(b, e.set.numbers) + display_col(b.line(), FAR) - std.num.min(b.left, display_col(b.line(), FAR)) + 3
         let who = e.git_line_author()
-        if !who.is_empty() && x + 12 < w && b.cur.r >= b.top { let _ = put(mut g, Line { y: b.cur.r - b.top, end: w - 1, bg: lit_ground(t) }, x, shorten(who, w - 1 - x), t.of(Ink.Dim), Face.Italic) }
+        if !who.is_empty() && x + 12 < end && b.cur.r >= b.top { let _ = put(mut g, Line { y: area.y + b.cur.r - b.top, end: end - 1, bg: lit_ground(t) }, x, shorten(who, end - 1 - x), t.of(Ink.Dim), Face.Italic) }
     }
-    let cx = bw + gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
-    terminal.set_cursor(mut g, std.num.min(cx, w - 1), b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && (!e.git_on() || e.git.view is .Blame) && !fresh)
+    let cx = area.x + bw + gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
+    terminal.set_cursor(mut g, std.num.min(cx, area.x + area.w - 1), area.y + b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && (!e.git_on() || e.git.view is .Blame) && !fresh)
 
-    if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, y, hue, t) }
+    if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, area, y, hue, t) }
 
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "${if e.shell.is_text() { "" } else { "! " }}${shorten(e.shell.line, w / 2)}" } else { "Files" }
@@ -677,9 +699,10 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let git_note = ""
     if git { let (name, note) = e.git_title(); titled = name; git_note = note }
     let plain = e.over is .None && !git && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
-    let rows: Vec<(str, Ink)> = if !plain { [] } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
+    let rows: Vec<(str, Ink)> = if !plain { [] } else if e.parting != Parting.No { e.parting_rows(w) } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
     if plain {
-        if e.asking is .Some(q) { titled = "Start ${q.name} in this folder?"; hue = t.of(Ink.Yellow) }
+        if e.parting != Parting.No { titled = e.parting_title() }
+        else if e.asking is .Some(q) { titled = "Start ${q.name} in this folder?"; hue = t.of(Ink.Yellow) }
         else if e.detail is .Some(p) { titled = p.level.name(); hue = t.of(p.level.ink()) }
         else { titled = "Documentation" }
     }
@@ -799,8 +822,11 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
     let ph = e.panel_rows(w, h)
     let edge = h - 2 - ph
     if y < edge {
-        let bw = e.blame_w(w)
+        let (id, p) = e.pane_at(x, y, w, edge)
+        let named = e.pane_boxes(w, edge).len() > 1
+        let bw = e.blame_w(p.w)
         e.over = .None
+        e.parting = Parting.No
         e.tree.on = false
         e.shell.on = false
         e.detail = .None
@@ -813,10 +839,13 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         e.ask = Ask.Nothing
         e.op = ""
         if e.mode != Mode.Insert { e.mode = Mode.Normal }
+        e.go_pane(id)
+        // The line with the name only takes the keys to its pane.
+        if named && y == p.y + p.h - 1 { return }
         let i = e.at
-        let r = std.num.min(e.bufs[i].top + y, e.bufs[i].last())
+        let r = std.num.min(e.bufs[i].top + y - p.y, e.bufs[i].last())
         let gw = gutter(e.bufs[i], e.set.numbers)
-        let col = if x > gw + bw { x - gw - bw + e.bufs[i].left } else { 0 }
+        let col = if x > p.x + gw + bw { x - p.x - gw - bw + e.bufs[i].left } else { 0 }
         let past = col >= display_col(e.bufs[i].lines[r], FAR)
         e.go(Pos { r, c: if past { e.bufs[i].lines[r].len() } else { at_display_col(e.bufs[i].lines[r], col) } })
         e.clamp()
@@ -828,12 +857,23 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
     }
 }
 
-/// The wheel moves the text, and the cursor only as far as it must to stay on screen.
-pub fn Editor.wheel(mut e: Editor, down: bool) needs { std.sys.Fs } {
+/// The wheel over cell (`x`, `y`) of a screen of `w` by `h` moves the text there and its cursor.
+pub fn Editor.wheel(mut e: Editor, down: bool, x: u64, y: u64, w: u64, h: u64) needs { std.sys.Fs } {
+    if e.parting != Parting.No { return }
     if e.over is .Some(o) { if !o.kind.is_line() { e.key(if down { "Down" } else { "Up" }) }; return }
     if e.tree.on { e.key(if down { "j" } else { "k" }); return }
     if e.shell.on { for _ in 0..3 { e.key(if down { "j" } else { "k" }) }; return }
     if e.git_on() { let look = e.git.view is .Commit; if !look || e.git.pick { e.git_key(if down { "j" } else { "k" }) }; return }
+    let (id, _) = e.pane_at(x, y, w, h - std.num.min(h, 2) - e.panel_rows(w, h))
+    if id != e.panes.on {
+        // The keys stay where they are.
+        let i = e.pane_file(id)
+        let was = e.bufs[i].wake(id)
+        e.bufs[i].scroll(3, down)
+        e.bufs[i].clamp(false)
+        e.bufs[i].lull(was)
+        return
+    }
     e.bufs[e.at].scroll(3, down)
     e.clamp()
 }

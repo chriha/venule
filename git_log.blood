@@ -364,7 +364,7 @@ fn Editor.git_open_version(mut e: Editor, c: Commit) {
     e.bufs.push(move b)
     e.at = e.bufs.len() - 1
     e.set_want()
-    e.say("$title, from ${ago(e.now, c.when)}. :q closes it", Tone.Plain)
+    e.say("$title, from ${ago(e.now, c.when)}. Space f x closes it", Tone.Plain)
 }
 
 // --- Who wrote it ---
@@ -630,27 +630,28 @@ fn Editor.blame_w(e: Editor, w: u64) -> u64 {
     if !on || w < 60 { 0 } else { std.num.min(28, w / 4) }
 }
 
-fn draw_authors(mut g: terminal.Grid, e: Editor, w: u64, h: u64, t: Theme) {
+fn draw_authors(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
+    let (w, h) = (area.w, area.h)
     if w == 0 { return }
     let b: view Buffer = e.bufs[e.at]
     let who: view Who = e.git.blame.who
     let here = e.git.blame.commit(b.cur.r) ?? FAR
-    fill(mut g, 0, 0, w, h, t.mantle)
-    if who.key.is_empty() { let _ = put(mut g, Line { y: 0, end: w, bg: t.mantle }, 1, "Looking…", t.of(Ink.Dim)); return }
+    fill(mut g, area.x, area.y, w, h, t.mantle)
+    if who.key.is_empty() { let _ = put(mut g, Line { y: area.y, end: area.x + w, bg: t.mantle }, area.x + 1, "Looking…", t.of(Ink.Dim)); return }
     for y in 0..h {
         let r = b.top + y
         let .Some(i) = e.git.blame.commit(r) else { break }
         let same = i == here
         let bg = if same { mix(t.mantle, t.of(Ink.Pink), 20) } else { t.mantle }
-        if same { fill(mut g, 0, y, w - 1, 1, bg) }
+        if same { fill(mut g, area.x, area.y + y, w - 1, 1, bg) }
         if y > 0 && e.git.blame.commit(r - 1) == Option.Some(i) { continue }
         let c: view Commit = who.commits[i]
         let mine = no_blob(c.id)
         let when = if mine { "not committed" } else { ago(e.now, c.when) }
         let x = w - 2 - std.num.min(w - 2, when.str_width())
-        let l = Line { y, end: w - 1, bg }
-        let _ = put(mut g, l, 1, shorten(if mine { "You" } else { c.who.clone() }, x - std.num.min(x, 2)), t.of(if mine { Ink.Pink } else if same { Ink.Text } else { Ink.Sub }), if same { Face.Bold } else { Face.Plain })
-        let _ = put(mut g, l, x, when, t.of(if same { Ink.Text } else { Ink.Dim }))
+        let l = Line { y: area.y + y, end: area.x + w - 1, bg }
+        let _ = put(mut g, l, area.x + 1, shorten(if mine { "You" } else { c.who.clone() }, x - std.num.min(x, 2)), t.of(if mine { Ink.Pink } else if same { Ink.Text } else { Ink.Sub }), if same { Face.Bold } else { Face.Plain })
+        let _ = put(mut g, l, area.x + x, when, t.of(if same { Ink.Text } else { Ink.Dim }))
     }
 }
 

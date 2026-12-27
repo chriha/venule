@@ -70,6 +70,8 @@ pub struct Buffer {
     /// Its servers, by their place in `Editor.servers`, and for which path and language.
     pub serves: Vec<u64> = [],
     pub served: str = "",
+    /// The panes without the keys that show this file, and where in it they are.
+    pub rests: Vec<Rest> = [],
 }
 
 pub fn Buffer.from_text(path: str, text: str) -> Buffer {
@@ -192,9 +194,11 @@ pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     }
 }
 
-/// Keeps given problems on their lines when `del` lines from `at` became `put`.
+/// Keeps given problems and resting panes on their lines when `del` lines from `at` became `put`.
 fn Buffer.shift(mut b: Buffer, at: u64, del: u64, put: u64) {
-    if b.given.is_empty() || del == put { return }
+    if del == put { return }
+    b.shift_rests(at, del, put)
+    if b.given.is_empty() { return }
     let kept: Vec<Problem> = []
     for p in b.given {
         if p.a.r >= at + del { let r = p.a.r + put - del; let q = p.clone(); q.a.r = r; q.z.r = r; kept.push(move q) }

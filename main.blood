@@ -175,8 +175,8 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
-                    else if kind == terminal.MOUSE_SCROLL_UP { e.wheel(false) }
-                    else if kind == terminal.MOUSE_SCROLL_DOWN { e.wheel(true) }
+                    else if kind == terminal.MOUSE_SCROLL_UP { e.wheel(false, col.to_u64(), row.to_u64(), g.cols, g.rows) }
+                    else if kind == terminal.MOUSE_SCROLL_DOWN { e.wheel(true, col.to_u64(), row.to_u64(), g.cols, g.rows) }
                     else { continue }
                 },
                 .Paste { span } => { let text = std.text.from_utf8_lossy(rx.view_range(span.off.to_u64(), (span.off + span.len).to_u64())); e.paste_text(text) },

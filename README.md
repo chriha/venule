@@ -48,9 +48,26 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `K`, `gd`, `gr`, `Ctrl o`, `Space l` | with a language server: documentation, definition, uses, back again, and more in the menu |
 | `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
+| `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
 `/` looks for plain text. `:s` takes a regular expression, with `$1` or `\1` for groups.
+
+## Panes
+
+`Ctrl w` works as in vim, and `Space w` opens the same keys as a menu.
+
+| Keys after `Ctrl w` | What they do |
+| --- | --- |
+| `v`, `s`, `n` | split into left and right, into top and bottom, or for a new file. `:vs name` and `:sp name` open a file in the new pane |
+| `h j k l`, `w W p t b` | go to another pane: by direction, next, previous, the last one, first, final |
+| `c`, `o` | close this pane, or all others. Their files stay open |
+| `+ - < >`, `_ \|`, `=` | change the size, as large as possible, all the same. `10 Ctrl w >` makes it 10 columns wider |
+| `H J K L`, `x` | move the pane to an edge, swap it with the next one |
+
+A click goes to a pane, and the wheel scrolls the one under the pointer. When there is no room for all panes, only the one you are in shows.
+
+`:q` closes the pane, or the editor in the last one. Before the editor closes it asks whether to save every file with unsaved changes, also the ones that are not on screen. `Space f x` closes a file and its panes. `:q!` closes the editor without asking, but with several panes only the pane.
 
 ## Problems
 
@@ -123,7 +140,7 @@ A plugin can add languages with their colours, a language server, a formatter an
 
 ## Not there yet
 
-Split windows, macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
+Macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
 
 ## Code
 
@@ -132,6 +149,7 @@ Split windows, macros and the system clipboard for `y` and `p`. Pasting from the
 | `text.blood` | the lines of a file, the one way to change them, undo |
 | `motion.blood` | motions and text objects |
 | `editor.blood` | modes, and what each key does |
+| `panes.blood` | split panes: their layout, keys and names |
 | `commands.blood` | the table of commands, files, replace |
 | `pickers.blood` | file, text and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
