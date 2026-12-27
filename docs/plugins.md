@@ -134,12 +134,15 @@ Rows and columns count from 1, and columns count bytes. An `end_col` is the firs
 | `ven.edit({ [path] = changes })` | change several files, as one step for `u` |
 | `ven.create(path, text)` | open a new file with this text, not saved yet |
 | `ven.open(path, row, col)` | show a file |
-| `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }` |
+| `ven.review(title, { [path] = changes }, done)` | show what the changes would do, as lines that go and lines that come. `Enter` makes them, `Esc` does not. `done`, which you can leave out, gets `true` or `false` |
+| `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }`. Answers a number for `ven.stop` |
+| `ven.stop(number)` | end a program that `ven.run` started. Its `done` is called as if it had failed |
 | `ven.problems(source, list)` | mark lines; replaces what `source` reported before |
 | `ven.ask(title, done, text)` | ask for a line of text |
 | `ven.pick(title, items, done)` | offer a list of texts or of `{ title, note }` |
 | `ven.say(text, tone)` | a message; `tone` is `"good"`, `"bad"` or nothing |
 | `ven.panel(title, lines, "keep")` | show longer text; with `"keep"` it waits for `Space o` |
+| `ven.width()` | how many columns a line in the panel has |
 | `ven.setting(name)` | one of the plugin's settings |
 | `ven.json(text)` | JSON as Lua tables, or `nil` |
 
@@ -151,11 +154,13 @@ Rows and columns count from 1, and columns count bytes. An `end_col` is the firs
 { row = 3, end_row = 2, lines = { "above line 3" } }           -- new lines
 ```
 
-All of them count from the text as it was. They are applied after the function returns, all or none. If you changed the file in the meantime, nothing is changed and a message says so.
+All of them count from the text as it was. They are applied after the function returns, all or none. If you changed the file in the meantime, nothing is changed and a message says so. `ven.edit` and `ven.review` count from the text that `ven.read` gave last, so read the file again after a program that took long.
 
 **Problems** are `{ path, row, message }`, with `col`, `end_col` and `level` (`"error"`, `"warning"`, `"hint"`) if you know them.
 
-**Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start.
+**Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start or was stopped.
+
+Programs run one after the other. One that may take long gets `beside = true`, so that a formatter does not have to wait for it. Up to four of those run at once. `ven.stop` does not end a program with `output`; `Ctrl c` in the panel does.
 
 ## Rules
 
@@ -198,4 +203,4 @@ code = 1
 out = "1 test failed"
 ```
 
-`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).
+`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `review` (the lines of `ven.review`, with `- ` or `+ ` in front), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).

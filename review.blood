@@ -1,0 +1,86 @@
+/// A change that a plugin proposes: shown as a difference, and made only if you say so.
+namespace venule
+
+pub struct Review {
+    pub title: str,
+    pub list: Vec<FileChange>,
+    pub rows: Vec<Row>,
+    pub top: u64 = 0,
+    /// Lines that come and lines that go.
+    pub add: u64 = 0, pub del: u64 = 0,
+    /// The function to call with the answer.
+    pub plugin: str, pub dir: str, pub back: u64 = 0,
+}
+
+/// Shows what the changes in `list` would do. Answers what stands against it.
+fn Editor.start_review(mut e: Editor, title: str, move list: Vec<FileChange>, plugin: str, dir: str, back: u64) -> str needs { std.sys.Fs } {
+    let rows: Vec<Row> = []
+    let (add, del) = (0u64, 0u64)
+    for i in 0..list.len() {
+        let path = list[i].path.clone()
+        if !list[i].seen.is_empty() && e.version_of(path) != list[i].seen { return "${if path.is_empty() { "the file" } else { path }} has changed meanwhile" }
+        // What a file that is not open yet has now is what these changes are for.
+        if list[i].seen.is_empty() { list[i].seen = e.version_of(path) }
+        let old = e.langs.buffer(path, if e.bufs.find_index({ b => b.path == path }) is .Some(j) { e.bufs[j].to_text() } else { std.sys.Fs.read_text(path) ?? "" })
+        let new = e.langs.buffer(path, old.to_text())
+        if !old.takes_all(mut list[i].patches) { return "a change does not fit ${old.path}" }
+        let k = list[i].patches.len()
+        while k > 0 { k -= 1; new.patch(list[i].patches[k]) }
+        new.empty = false
+        let hunks = hunks_of(old, new)
+        for h in hunks { add += h.bn; del += h.an }
+        if list.len() > 1 && !hunks.is_empty() { rows.push(Row { side: .File, text: path }) }
+        for r in rows_of(e.langs, mut old, mut new, hunks) { rows.push(r.clone()) }
+    }
+    if add + del == 0 { e.say("There is nothing to change", Tone.Plain); e.answer_review(plugin, dir, back, false); return "" }
+    e.tree.on = false
+    e.shell.on = false
+    e.detail = .None
+    e.about.clear()
+    if e.mode != Mode.Normal { e.mode = Mode.Normal }
+    e.review = .Some(Review { title: title.clone(), list: move list, rows: move rows, add, del, plugin: plugin.clone(), dir: dir.clone(), back })
+    ""
+}
+
+fn Editor.answer_review(mut e: Editor, plugin: str, dir: str, back: u64, yes: bool) { e.call_back(plugin, back, dir, .Bool(yes)) }
+
+fn Editor.review_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let .Some(r) = e.review.take() else { return }
+    let page = std.num.max(e.shell_h / 2, 1)
+    match k {
+        "Enter" => {
+            let Review { list, plugin, dir, back, .. } = move r
+            let n = list.len()
+            let wrong = e.change_files(move list)
+            if wrong.is_empty() { e.say("Changed${if n > 1 { " in $n files, :wa saves them" } else { "" }}. u takes it back", Tone.Good) } else { e.say("$wrong, so nothing was changed", Tone.Bad) }
+            e.clamp()
+            e.answer_review(plugin, dir, back, wrong.is_empty())
+            return
+        },
+        "q" => { e.drop_review(move r); return },
+        "j" | "Down" | "C-n" => r.top += 1,
+        "k" | "Up" | "C-p" => r.top -= std.num.min(r.top, 1),
+        "C-d" | " " => r.top += page,
+        "C-u" => r.top -= std.num.min(r.top, page),
+        "g" | "Home" => r.top = 0,
+        "G" | "End" => r.top = r.rows.len(),
+        _ => if is_escape(k) { e.drop_review(move r); return },
+    }
+    r.top = std.num.min(r.top, r.rows.len() - std.num.min(r.rows.len(), std.num.max(e.shell_h, 2) - 1))
+    e.review = .Some(move r)
+}
+
+fn Editor.drop_review(mut e: Editor, move r: Review) {
+    e.say("Nothing was changed", Tone.Plain)
+    e.answer_review(r.plugin, r.dir, r.back, false)
+}
+
+fn draw_review(mut g: terminal.Grid, e: Editor, r: Review, area: Box, t: Theme) {
+    let high: u64 = 1
+    for k in r.top..std.num.min(r.rows.len(), r.top + area.h) { high = std.num.max(high, std.num.max(r.rows[k].a, r.rows[k].b) + 1) }
+    let digits = std.num.max(digits_of(high), 3)
+    for k in 0..area.h {
+        if r.top + k >= r.rows.len() { break }
+        draw_row(mut g, e.langs, area, area.y + k, r.rows[r.top + k], digits, false, false, t)
+    }
+}
