@@ -2,7 +2,7 @@
 /// or broken undo stops the test.
 namespace venule
 
-const POOL: [str; 92] = ["h", "j", "k", "l", "w", "b", "e", "0", "^", "$$", "G", "g", "{", "}", "%", "n", "N", "*", ";", ",", "d", "d", "c", "y", "y", "x", "p", "P", "u", "u", "J", "~", "r", "v", "V", "o", "O", "i", "a", "I", "A", "s", "S", "D", "C", "Y", ".", ">", "<", "f", "F", "t", "T", "z", "/", "?", ":", " ", "1", "2", "3", "\"", "'", "(", "[", "m", "ä", "日", "q", "B", "U", "Esc", "Esc", "Esc", "Esc", "Enter", "Enter", "BS", "Tab", "Up", "Down", "Left", "Right", "C-d", "C-u", "C-r", "C-w", "C-n", "Del", "Home", "End", "\t"]
+const POOL: [str; 97] = ["j", " ", "f", "!", "C-c", "h", "j", "k", "l", "w", "b", "e", "0", "^", "$$", "G", "g", "{", "}", "%", "n", "N", "*", ";", ",", "d", "d", "c", "y", "y", "x", "p", "P", "u", "u", "J", "~", "r", "v", "V", "o", "O", "i", "a", "I", "A", "s", "S", "D", "C", "Y", ".", ">", "<", "f", "F", "t", "T", "z", "/", "?", ":", " ", "1", "2", "3", "\"", "'", "(", "[", "m", "ä", "日", "q", "B", "U", "Esc", "Esc", "Esc", "Esc", "Enter", "Enter", "BS", "Tab", "Up", "Down", "Left", "Right", "C-d", "C-u", "C-r", "C-w", "C-n", "Del", "Home", "End", "\t"]
 
 const TEXTS: [(str, str); 5] = [
     ("a.md", "# Tïtle\n\ntext `code` **b**\n\n```json\n{\"a\": 1}\n```\n- [x](y)\n"),
@@ -20,6 +20,8 @@ test "random keys never break the text, undo or the screen" {
             let e = Editor.new(Buffer.from_text("", ""))
             let (name, text) = TEXTS[round % 5]
             assert e.open(name)
+            e.set.center = round % 4 == 1
+            e.set.numbers = if round % 7 == 0 { Numbers.Off } else { Numbers.Relative }
             let g = if round % 3 == 0 { terminal.new_grid(40, 12) } else if round % 3 == 1 { terminal.new_grid(100, 30) } else { terminal.new_grid(25, 5) }
             let log = ""
             for _ in 0..200 {
@@ -28,6 +30,7 @@ test "random keys never break the text, undo or the screen" {
                 log = "$log $k"
                 e.key(k)
                 if e.quit { break }
+                if !e.shell.want.is_empty() { e.shell.want = ""; e.shell_print(text, "ü"); e.shell_done("done", true) }
                 e.panel = seed % 2 == 0
                 draw(mut e, mut g)
                 let b: view Buffer = e.bufs[e.at]

@@ -22,11 +22,11 @@ Blood is young and changes quickly, so stay on 0.0.23 until Venule is updated.
 ```sh
 ven                 # start with the file search
 ven config/app.toml # open files
-ven +42 README.md   # open at line 42
+ven README.md:42    # open at line 42 (:42:7 for the column too)
 ven src             # start in a folder's file tree
 ```
 
-Press `Space` and wait a moment for the menu, or `:` to search every command. Commands show their shortcut and their `:` name.
+Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` are groups: they open more keys, and `Backspace` goes back. Press `:` to search every command. Commands show their shortcut and their `:` name.
 
 | Keys | What they do |
 | --- | --- |
@@ -36,15 +36,34 @@ Press `Space` and wait a moment for the menu, or `:` to search every command. Co
 | `v V` | select text or lines |
 | `/ ? n N *` | search; capitals make it exact |
 | `u`, `Ctrl r`, `.` | undo, redo, repeat |
-| `Space f`, `Space /`, `Space e`, `Space b` | find file, search in all files, file tree, open files |
-| `Space s`, `Space x`, `Space t`, `Space m` | save, close, next theme, format JSON |
+| `jj` | leaves insert mode, like `Esc` |
+| `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
+| `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block |
+| `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
+| `Space !`, `Space o` | run a shell command, show its output again |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
 `/` looks for plain text. `:s` takes a regular expression, with `$1` or `\1` for groups.
 
+## Shell commands
+
+`:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, unless they have unsaved changes. Programs that ask questions do not work here, because they get no input.
+
+## Settings
+
+They live in `~/.config/venule/config.toml` (or under `$XDG_CONFIG_HOME`) and nowhere else. `Space ,` opens the file, or a new one with every setting in it, and saving it applies it.
+
+```toml
+theme = "mocha"             # mocha, macchiato, frappe or latte
+line_numbers = "relative"   # relative, absolute or off
+center_cursor = false       # true keeps the cursor's line in the middle
+key_hints = true            # the line of keys at the bottom, and the menu
+leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
+```
+
 ## Not there yet
 
-Plugins, a config file (the theme is Mocha again after a restart), split windows, macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
+Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
 
 ## Code
 
@@ -55,8 +74,10 @@ Plugins, a config file (the theme is Mocha again after a restart), split windows
 | `editor.blood` | modes, and what each key does |
 | `commands.blood` | the table of commands, files, replace |
 | `pickers.blood` | file, text and command search, the file tree |
+| `shell.blood` | shell commands and the panel with their output |
+| `settings.blood` | the settings file |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
 | `theme.blood`, `view.blood` | Catppuccin, and drawing the screen |
-| `main.blood` | the terminal |
+| `main.blood` | the terminal, and starting shell commands |
 
 Run the tests with `blood test`.

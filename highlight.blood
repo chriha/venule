@@ -208,18 +208,22 @@ fn yaml(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
     0
 }
 
+fn is_fence(s: str) -> bool { let i = indent_of(s); s[i..s.len()].starts_with("```") || s[i..s.len()].starts_with("~~~") }
+
+fn fence_lang(state: u32) -> Lang { match (state >> 16) & 255 { 1 => Lang.Json, 2 => Lang.Toml, 3 => Lang.Yaml, _ => Lang.Text } }
+
 /// Inside a code block the state is `FENCE`, its language, and that language's own state.
 fn markdown(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
     let ind = indent_of(s)
     let body = s[ind..s.len()]
-    if body.starts_with("```") || body.starts_with("~~~") {
+    if is_fence(s) {
         rest(s, Ink.Dim, mut out)
         if state != 0 { return 0 }
         let lang: u32 = match lang_named(body[3..body.len()].trim()) { .Json => 1u32, .Toml => 2, .Yaml => 3, _ => 0 }
         return FENCE | (lang << 16)
     }
     if state != 0 {
-        let lang = match (state >> 16) & 255 { 1 => Lang.Json, 2 => Lang.Toml, 3 => Lang.Yaml, _ => Lang.Text }
+        let lang = fence_lang(state)
         return (state & 0xffff_0000) | (highlight(s, lang, state & 0xffff, mut out) & 0xffff)
     }
     let level: u64 = 0
