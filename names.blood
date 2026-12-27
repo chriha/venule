@@ -149,7 +149,7 @@ fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: boo
     let same = !q.path.is_empty() && e.bufs[e.at].path == q.path && e.bufs[e.at].cur == q.cur && e.bufs[e.at].ver == q.ver
     match q.want {
         .Hello => {
-            if failed { e.servers[k].crashes = 9; e.servers[k].phase = Phase.Off; e.say("${e.servers[k].spec.name} refused to start", Tone.Bad); return }
+            if failed { e.stop_server(k, false); e.say("${e.servers[k].spec.name} refused to start. Space l o shows its log", Tone.Bad); return }
             if r.get_view("capabilities") is .Some(c) { e.servers[k].learn(c) }
             e.servers[k].phase = Phase.Ready
             e.servers[k].tell("initialized", "{}")
@@ -210,7 +210,7 @@ fn plain_doc(s: str) -> Vec<str> {
     out
 }
 
-/// Without `**`, backticks, backslashes before marks, and with links as their text.
+/// Without `**` and `_`, backticks, backslashes before marks, and with links as their text.
 fn unmarked(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let i: u64 = 0
@@ -219,7 +219,12 @@ fn unmarked(s: str) -> str {
         let y: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
         if x == '\\' && y != 0 && class_at(s, i + 1) == 2 { out.push_byte(y); i += 2; continue }
         if x == '`' { i += 1; continue }
-        if (x == '*' && y == '*') || (x == '_' && y == '_' && (i == 0 || class_at(s, i - 1) != 1)) { i += 2; continue }
+        if x == '*' && y == '*' { i += 2; continue }
+        // `_word_`, but not the ones in `my_name`.
+        if x == '_' && y != 0 && (i == 0 || class_at(s, i - 1) != 1) && y != ' ' && y != '_' {
+            let z = s.find_from("_", i + 1) ?? FAR
+            if z != FAR && class_at(s, z + 1) != 1 && s.byte(z - 1) != ' ' { let inner = s[i + 1..z].clone(); out.push_str(inner); i = z + 1; continue }
+        }
         if x == '[' {
             let z = s.find_from("](", i) ?? FAR
             let end = if z == FAR { FAR } else { s.find_from(")", z) ?? FAR }
@@ -428,6 +433,8 @@ fn Editor.fit_names(mut e: Editor) {
         if s > 0 { found.push((s, i)) }
     }
     if found.is_empty() { return }
+    // Scattered letters are only worth a look when nothing better is there.
+    if found.any({ x => x.0 > 3 }) { found = found.filter({ x => x.0 > 2 }) }
     found.sort_by({ x, y => if x.0 != y.0 { if x.0 > y.0 { .Less } else { .Greater } } else if n.all[x.1].order != n.all[y.1].order { if n.all[x.1].order < n.all[y.1].order { .Less } else { .Greater } } else if x.1 < y.1 { .Less } else { .Greater } })
     // One that is typed already has nothing to offer.
     if found.len() == 1 && n.all[found[0].1].put == word && n.all[found[0].1].more.is_empty() { return }

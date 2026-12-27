@@ -3,7 +3,7 @@
 namespace venule
 
 /// A server that runs. `fd` is where its output arrives, `sent` how much of its `out` is gone.
-struct Link { k: u64, run: u64, fd: i32, sent: u64, full: bool, until: u64, child: std.sys.IoChild }
+struct Link { k: u64, fd: i32, sent: u64, full: bool, until: u64, child: std.sys.IoChild }
 
 struct Links {
     list: Vec<Link>,
@@ -69,7 +69,7 @@ fn Links.start(mut l: Links, mut e: Editor, k: u64) needs { std.sys.Process, std
     } }
     close_fd(p.write)
     e.servers[k].hello()
-    l.list.push(Link { k, run: e.servers[k].run, fd: p.read, sent: 0, full: false, until: 0, child: move child })
+    l.list.push(Link { k, fd: p.read, sent: 0, full: false, until: 0, child: move child })
     l.watch()
 }
 
