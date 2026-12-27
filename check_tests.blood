@@ -1,0 +1,157 @@
+/// What the checks find, where they put it, and what the keys do with it.
+namespace venule
+
+/// `line:column-end message` for each problem, counted from 1.
+fn problems(path: str, text: str) -> str {
+    let b = Buffer.from_text(path, text)
+    b.check(false, true)
+    listed(b)
+}
+
+fn listed(b: Buffer) -> str {
+    let out: Vec<str> = []
+    for p in b.problems { out.push("${p.a.r + 1}:${p.a.c + 1}-${p.z.c + 1} ${p.msg}") }
+    std.text.join(out, "; ")
+}
+
+test "JSON" {
+    std.test.assert_eq_str("fine", problems("a.json", "{\"a\": [1, -2.5e3, true, null, \"x\\n\\u00e9\"], \"b\": {}, \"c\": []}\n"), "")
+    std.test.assert_eq_str("nothing in it yet", problems("a.json", "\n"), "")
+    std.test.assert_eq_str("comma", problems("a.json", "{\n  \"a\": \"b\" \"c\": 1\n}\n"), "2:12-15 Expected `,` or `}`")
+    std.test.assert_eq_str("last comma", problems("a.json", "[\n  1,\n]\n"), "2:4-5 No comma after the last item")
+    std.test.assert_eq_str("not closed", problems("a.json", "{\n  \"a\": [1, 2\n"), "2:8-9 This `[` is never closed")
+    std.test.assert_eq_str("string", problems("a.json", "{\"a\": \"b\n}"), "1:7-9 This string is never closed")
+    std.test.assert_eq_str("word", problems("a.json", "{\"a\": yes}"), "1:7-10 Expected a value; text needs double quotes")
+    std.test.assert_eq_str("number", problems("a.json", "[01]"), "1:2-4 Not a valid number")
+    std.test.assert_eq_str("two values", problems("a.json", "{} {}"), "1:4-5 Nothing may follow the end of the value")
+    std.test.assert_eq_str("no value", problems("a.json", "{\"a\": }"), "1:7-8 Expected a value")
+    std.test.assert_eq_str("same keys", problems("a.json", "{\"a\": 1, \"b\": {\"a\": 1}, \"a\": 2, \"a\": 3}"), "1:25-28 Duplicate key, the last one wins; 1:33-36 Duplicate key, the last one wins")
+    let loose = "{\n  // why\n  \"a\": 1, /* x */\n}\n"
+    std.test.assert_eq_str("comments", problems("tsconfig.json", loose), "")
+    std.test.assert_eq_str("comments", problems("x/.vscode/settings.json", loose), "")
+    std.test.assert_eq_str("comments", problems("a.json", "{\n  // why\n  \"a\": 1\n}\n"), "2:3-5 Plain JSON has no comments, so most programs refuse this")
+    std.test.assert_eq_str("json5", problems("a.json5", "{a: 1}"), "")
+}
+
+test "JSON is right about the same texts as Blood's own parser" {
+    let base = "{\"a\": [1, 2.5, -3e2, true, \"x\\n\"], \"b\": {\"c\": null, \"d\": []}, \"e\": \"日\"}"
+    let bits: [str; 14] = [",", ":", "\"", "{", "}", "[", "]", "0", "-", ".", "e", " ", "null", "\\"]
+    let seed: u64 = 3
+    for _ in 0..4000u64 {
+        let s = base.clone()
+        for _ in 0..1 + seed % 2 {
+            seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
+            let a = s.floor_char_boundary((seed >> 6) % s.len())
+            let z = if seed % 3 == 0 { a } else { next_char(s, a) }
+            s = "${s[0..a]}${if seed % 5 == 0 { "" } else { bits[(seed >> 16) % 14] }}${s[z..s.len()]}"
+        }
+        let theirs = try { let _ = std.json.Doc.parse(s)?; true } catch { std.json.Bad { .. } => false }
+        let ours = !check_json(s, false).any({ f => f.level == Level.Bad })
+        std.test.assert_eq_str(s, "$ours", "$theirs")
+    }
+}
+
+test "TOML and YAML" {
+    std.test.assert_eq_str("toml", problems("a.toml", "[a]\nport = 1\nport = 2\n"), "3:1-5 Duplicate key `port`")
+    std.test.assert_eq_str("toml", problems("a.toml", "a = 1\n[b]\nc = 2026-01-02\n"), "")
+    std.test.assert_eq_str("yaml", problems("a.yml", "a:\n  b: 1\n  b: 2\n"), "3:3-4 Duplicate key `b`")
+    std.test.assert_eq_str("yaml", problems("a.yaml", "a: 1\n---\nb: !Ref x\n"), "")
+    std.test.assert_eq_str("template", problems("a.yaml", "a: 1\n{{- if .x }}\nb: 1\n{{- end }}\n"), "")
+    assert !problems("a.yaml", "a:\n    b: 1\n   c: 2\n").is_empty()
+    std.test.assert_eq_str("text", problems("a.txt", "{"), "")
+}
+
+test "places" {
+    std.test.assert_eq_str("wide characters", problems("a.json", "{\"日本\": x}"), "1:12-13 Expected a value; text needs double quotes")
+    std.test.assert_eq_str("CRLF", problems("a.json", "{\r\n  \"a\": 1,\r\n  \"b\" 2\r\n}\r\n"), "3:7-8 Expected `:` after the key")
+}
+
+fn press(mut e: Editor, keys: str) needs { std.sys.Fs } { for k in typed(keys) { e.key(k); e.check(false) } }
+
+test "a new problem waits until insert mode ends, a fixed one goes at once" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.json", "{\n  \"a\": 1\n}"))
+        press(mut e, "")
+        e.check(false)
+        press(mut e, "jA,")
+        std.test.assert_eq_str("typing", listed(e.bufs[0]), "")
+        press(mut e, "<Esc>")
+        std.test.assert_eq_str("done", listed(e.bufs[0]), "2:9-10 No comma after the last item")
+        // It stays, and moves along, while a line is added above it.
+        press(mut e, "O")
+        std.test.assert_eq_str("moved", listed(e.bufs[0]), "3:9-10 No comma after the last item")
+        press(mut e, "<Esc>uA<BS>")
+        std.test.assert_eq_str("fixed", listed(e.bufs[0]), "")
+    }
+}
+
+test "a big file is checked when the keys pause" {
+    let b = Buffer.from_text("a.json", "[${std.text.repeat("1,\n", 80_000)}]")
+    b.check(false, false)
+    assert b.waits && b.problems.is_empty()
+    b.check(false, true)
+    assert !b.waits && b.problems.len() == 1 && b.problems[0].a.r == 79_999
+    b.set_line(79_999, "1")
+    b.check(true, false)
+    assert b.waits && b.problems.is_empty()
+    b.set_line(80_000, "]")
+    b.check(true, true)
+    std.test.assert_eq_str("fixed", listed(b), "")
+}
+
+test "keys for problems" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.json", "{\"a\": 1,\n\"a\": 2,\n\"a\": 3\n}"))
+        e.bufs.push(Buffer.from_text("b.toml", "a = 1\na = 2\n"))
+        press(mut e, "]d")
+        assert e.bufs[0].cur == (Pos { r: 1, c: 0 }) && e.msg == "Problem 1 of 2"
+        press(mut e, "]d")
+        assert e.bufs[0].cur.r == 2
+        press(mut e, "]d")
+        assert e.bufs[0].cur.r == 1
+        press(mut e, "[d")
+        assert e.bufs[0].cur.r == 2
+        press(mut e, "2[d")
+        assert e.bufs[0].cur.r == 2
+        press(mut e, "K")
+        assert e.detail is .Some(_)
+        press(mut e, "y")
+        assert e.detail is .None && e.reg == "Duplicate key, the last one wins"
+        press(mut e, "Kj")
+        assert e.detail is .None && e.bufs[0].cur.r == 3
+        press(mut e, "K")
+        assert e.detail is .None && e.msg == "No problem on this line"
+        // Errors come before warnings, whichever file they are in.
+        press(mut e, " d")
+        assert e.over is .Some(_)
+        if e.over is .Some(o) { assert o.total == 3 && o.items[0].path == "b.toml" && o.items[1].line == .Some(1) }
+        press(mut e, "wins<Enter>")
+        assert e.at == 0 && e.bufs[0].cur.r == 1
+    }
+}
+
+test "saving says how many errors there are" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.json", "[1 2]"))
+        press(mut e, ":w<Enter>")
+        std.test.assert_eq_str("message", e.msg, "Saved a.json, 1 error")
+    }
+}
+
+test "the mark, the message and the count are on the screen" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.toml", "a = 1\na = 2\n"))
+        e.key("j")
+        let g = terminal.new_grid(80, 12)
+        draw(mut e, mut g)
+        let row = ""
+        for x in 0..80u64 { row.push(terminal.cell_text(g, x, 1)) }
+        std.test.assert_eq_str("line", row.trim_end(), "●  2  a = 2   ● Duplicate key `a`")
+    }
+}
+
+test "long messages wrap" { assert wrap("one two three", 7) == ["one two", "three"] && wrap("", 5) == [""] }
+test "a long path keeps its name and line" {
+    assert shorten_front("/a/long/way/x.json:12", 11) == "…/x.json:12"
+    assert shorten_front("x.json:12", 9) == "x.json:12" && shorten_front("é/ü.json", 7) == "…ü.json" && shorten_front("abc", 0) == ""
+}

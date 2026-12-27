@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -14,6 +14,8 @@ pub struct Item {
     pub line: Option<u64> = .None,
     pub col: u64 = 0,
     pub pos: Vec<u64> = [],
+    /// For a problem.
+    pub level: Option<Level> = .None,
     pub cmd: Cmd,
 }
 
@@ -98,6 +100,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
             o.items = rank_paths(o.q, paths)
         },
         Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
+        Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
         Kind.Commands => { o.total = COMMANDS.len; o.items = e.find_commands(o.q) },
     }
     o.sel = 0
@@ -248,7 +251,7 @@ fn Editor.load_preview(mut e: Editor) needs { std.sys.Fs } {
     let same = if o.preview is .Some(p) { p.path == path } else { path.is_empty() }
     if !same {
         o.preview = .None
-        if !path.is_empty() { o.preview = .Some(e.peek(path)) }
+        if !path.is_empty() { let p = e.peek(path); if o.kind == Kind.Problems { p.check(false, true) }; o.preview = .Some(move p) }
     }
     e.over = .Some(move o)
 }

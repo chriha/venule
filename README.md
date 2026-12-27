@@ -39,11 +39,18 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `jj` | leaves insert mode, like `Esc` |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block |
+| `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
 | `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
 `/` looks for plain text. `:s` takes a regular expression, with `$1` or `\1` for groups.
+
+## Problems
+
+Venule checks JSON, TOML and YAML itself while you edit. A line with an error gets a red `●`, one with a warning a yellow `▲`, and the message shows when the cursor is on that line. A new problem waits until you leave insert mode.
+
+The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
 
 ## Shell commands
 
@@ -74,6 +81,7 @@ Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting
 | `editor.blood` | modes, and what each key does |
 | `commands.blood` | the table of commands, files, replace |
 | `pickers.blood` | file, text and command search, the file tree |
+| `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `shell.blood` | shell commands and the panel with their output |
 | `settings.blood` | the settings file |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |

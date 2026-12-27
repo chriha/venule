@@ -35,6 +35,15 @@ pub struct Buffer {
     pub stamp: Option<i64> = .None,
     /// Highlighter state at the start of each line, known up to its length.
     pub states: Vec<u32> = [],
+    /// What is wrong with the text, from the top, for its state `checked` (see `Buffer.check`).
+    pub problems: Vec<Problem> = [],
+    pub checked: u64 = FAR,
+    pub checked_lines: u64 = 0,
+    /// Some were left out because the user was typing.
+    pub held: bool = false,
+    /// Too big to check after every key, so this has to happen when the keys pause.
+    pub waits: bool = false,
+    pub big: bool = false,
 }
 
 pub fn Buffer.from_text(path: str, text: str) -> Buffer {
