@@ -84,6 +84,7 @@ pub struct Editor {
     pub over: Option<Over> = .None,
     pub tree: Tree = Tree {},
     pub shell: Shell = Shell {},
+    pub info: Info = Info {},
     /// The change a plugin proposes, until you have said yes or no.
     pub review: Option<Review> = .None,
     pub git: Git = Git {},

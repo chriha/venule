@@ -15,11 +15,12 @@ ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks } { start() }
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks, UsageSys } { start() }
 }
 
-fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys } {
     let e = Editor.new(Buffer.from_text("", ""))
+    e.info.born = std.perf.now_ns()
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     e.cache = cache_dir(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     if std.os.args().len() > 0 && std.os.args()[0] == "plugin" {
@@ -65,7 +66,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
 fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 
 /// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
-fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys } {
     let ws = h.size()
     let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
     let enc = terminal.new_encoder(true)
@@ -83,6 +84,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let check: u64 = 0
     // This one shows the code for a wavy line as something else.
     e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
+    e.info.term = std.sys.Env.var("TERM_PROGRAM") ?? (std.sys.Env.var("TERM") ?? "")
+    // When the first key was read whose effect is not on screen yet.
+    let typed: u64 = 0
     let job: Option<Job> = .None
     let git: Option<GitJob> = .None
     let far: Option<GitJob> = .None
@@ -100,6 +104,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
         let osc = clip.tend(mut e)
         if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
+        let watching = e.info_shows()
+        if watching && std.perf.now_ns() >= e.info.due {
+            e.info.look(started(e, links, job, git, far, work), std.perf.now_ns())
+            dirty = true
+        }
         if dirty { e.git_follow(); e.serve(false) }
         dirty = links.tend(mut e) || dirty
         git = start_git(move git, mut e)
@@ -115,6 +124,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let hue = THEMES[e.set.theme].of(c)
             if hue != ink { ink = hue; out.push_str("\u{1b}]12;#"); out.push_hex(hue.to_u64(), 6, .Lower); out.push_byte(7) }
             if out.len() > 0 && !h.write(out.view_of()) { break }
+            if typed != 0 { if watching { e.info.time_key(std.perf.now_ns() - typed) }; typed = 0 }
             dirty = false
             pause = if e.wants_panel() { std.perf.now_ns() + PAUSE_NS } else { 0 }
             check = if !e.bufs[e.at].waits && !e.late { 0 } else if check == 0 { std.perf.now_ns() + CHECK_NS } else { check }
@@ -123,6 +133,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         let due = keys.deadline
         let until = if due == 0 || (pause != 0 && pause < due) { pause } else { due }
         if check != 0 && (until == 0 || check < until) { until = check }
+        if watching && (until == 0 || e.info.due < until) { until = e.info.due }
         // Output does not wake the terminal, so look for it often while a command runs.
         if job is .Some(j) {
             let soon = std.perf.now_ns() + (if j.busy { 500_000 } else { 15_000_000 })
@@ -188,7 +199,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
                     let k = key_name(code, mods)
-                    if !k.is_empty() && e.uses(k) { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64(); e.key(k) }
+                    if !k.is_empty() && e.uses(k) { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); if typed == 0 { typed = e.clock }; e.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64(); e.key(k) }
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
@@ -216,6 +227,17 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
     (move h, move e)
+}
+
+/// The programs that run now, for the panel with system information.
+fn started(e: Editor, links: Links, job: Option<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>) -> Vec<Started> needs { std.sys.Process } {
+    let out: Vec<Started> = []
+    for x in links.list { out.push(Started { pid: x.child.pid(), name: e.servers[x.k].spec.name.clone(), what: "language server" }) }
+    if job is .Some(j) { out.push(Started { pid: j.child.pid(), name: e.shell.line.clone(), what: "shell command" }) }
+    if git is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: "" }) }
+    if far is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: e.git.far_what.lower() }) }
+    for w in work { out.push(Started { pid: w.job.child.pid(), name: w.task.args[0].clone(), what: "started by ${w.task.plugin}" }) }
+    out
 }
 
 // --- Shell commands ---

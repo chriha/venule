@@ -1,0 +1,110 @@
+namespace venule
+
+fn one(pid: u32, cpu: u64, mem: u64) -> Usage { Usage { pid, name: "p$pid", cpu, mem, most: mem } }
+
+test "shares of a processor are what was used between two looks" {
+    let s: u64 = 1_000_000_000
+    let mb: u64 = 1_048_576
+    let x = Info { on: true }
+    x.take([Family { name: "ven", what: "", all: [one(1, 5 * s, 20 * mb)] }, Family { name: "intelephense", what: "language server", all: [one(2, 90 * s, 100 * mb), one(3, 10 * s, 50 * mb)] }], 100 * s)
+    assert x.rows.len() == 2
+    assert x.rows[0].share is .None
+    assert x.rows[1].mem == 150 * mb
+    assert x.due == 100 * s + SOON_NS
+    // Two seconds later: ven used 5 ms, the server two seconds and its helper one.
+    x.take([Family { name: "ven", what: "", all: [one(1, 5 * s + 5_000_000, 21 * mb)] }, Family { name: "intelephense", what: "language server", all: [one(2, 92 * s, 100 * mb), one(3, 11 * s, 50 * mb)] }, Family { name: "git", what: "", all: [one(4, s, mb)] }], 102 * s)
+    assert x.rows[0].share == .Some(2)
+    assert x.rows[1].share == .Some(1500)
+    assert x.due == 102 * s + LOOK_NS
+    // Something new has no row before it was there twice.
+    assert x.rows.len() == 2
+    x.take([Family { name: "ven", what: "", all: [one(1, 5 * s + 5_000_000, 21 * mb)] }, Family { name: "git", what: "", all: [one(4, s, mb)] }], 103 * s)
+    assert x.rows.len() == 2
+    std.test.assert_eq_str("the new one", x.rows[1].name, "git")
+    // Another process got the number.
+    x.take([Family { name: "ven", what: "", all: [one(1, 5 * s + 5_000_000, 21 * mb)] }, Family { name: "sh", what: "", all: [one(4, s / 2, mb)] }], 104 * s)
+    assert x.rows[1].share == .Some(500)
+}
+
+test "how numbers are written" {
+    let mb: u64 = 1_048_576
+    for (n, want) in [(0u64, "0.0 MB"), (13 * mb + mb / 2, "13.5 MB"), (312 * mb + mb / 2, "312 MB"), (36 * 1024 * mb, "36.0 GB")] { std.test.assert_eq_str("memory", megabytes(n), want) }
+    std.test.assert_eq_str("share", percent(1013), "101.3 %")
+    std.test.assert_eq_str("fast", millis(420_000), "0.42 ms")
+    std.test.assert_eq_str("slow", millis(23_000_000), "23 ms")
+    std.test.assert_eq_str("long", long_time(7_380_000_000_000), "2 h 3 min")
+}
+
+test "what Linux says about a process" {
+    let u = read_proc(7, "Name:\ta (b) c\nVmHWM:\t    3000 kB\nVmRSS:\t    2000 kB\n", "7 (a (b) c) S 1 7 7 0 -1 4194304 100 0 0 0 150 50 9 9 20 0 1 0 5 6 7\n")
+    assert u is .Some(_)
+    if u is .Some(x) {
+        std.test.assert_eq_str("name", x.name, "a (b) c")
+        assert x.cpu == 2_000_000_000
+        assert x.mem == 2_048_000
+        assert x.most == 3_072_000
+    }
+    assert read_proc(7, "", "7 (gone") is .None
+}
+
+test "the panel stays open while you type and makes room for others" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\ntwo\n"))
+        assert e.panel_rows(80, 40) == 0
+        for k in [" ", "i"] { e.key(k) }
+        assert e.info_shows()
+        let high = e.panel_rows(80, 40)
+        assert high > 0
+        for k in ["i", "x", "Esc", "/", "t"] { e.key(k) }
+        assert e.panel_rows(80, 40) == high
+        std.test.assert_eq_str("typed beside it", e.bufs[0].lines[0], "xone")
+        e.key("Esc")
+        e.key(":")
+        assert !e.info_shows()
+        e.key("Esc")
+        assert e.info_shows()
+        let g = terminal.new_grid(80, 40)
+        draw(mut e, mut g)
+        let small = terminal.new_grid(30, 12)
+        draw(mut e, mut small)
+        for k in [" ", "i"] { e.key(k) }
+        assert e.panel_rows(80, 40) == 0
+    }
+}
+
+test "the system knows this process and counts its time in nanoseconds" {
+    provide { std.sys.Host, std.os.Libc, UsageSys } {
+        let me = own_pid()
+        let a = usage_of(me) ?? Usage { pid: 0 }
+        assert a.mem > 100_000 && a.most >= a.mem / 2
+        let from = std.perf.now_ns()
+        let n: u64 = 0
+        while std.perf.now_ns() - from < 80_000_000 { n += 1 }
+        assert n > 0
+        // Far less than that would be ticks of another clock.
+        assert (usage_of(me) ?? Usage { pid: 0 }).cpu - a.cpu >= 10_000_000
+        assert machine().mem > 100_000_000
+        let x = Info { on: true }
+        x.look([], std.perf.now_ns())
+        assert x.rows[0].pid == me
+    }
+}
+
+test "a narrow panel says when it leaves something out" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        e.toggle_info()
+        e.info.take([Family { name: "ven", what: "", all: [one(1, 5, 2_097_152)] }], 1)
+        e.info.take([Family { name: "ven", what: "", all: [one(1, 5, 2_097_152)] }], 2_000_000_000)
+        for (w, unit, cut) in [(100u64, true, false), (60, false, true)] {
+            let g = terminal.new_grid(w, 30)
+            draw(mut e, mut g)
+            let rows: Vec<str> = []
+            for y in 0..30 { rows.push(row_of(g, y)) }
+            let all = std.text.join(rows, "\n")
+            assert all.contains("processor core") == unit
+            assert all.contains("100 %") == unit
+            assert all.contains("…") == cut
+        }
+    }
+}

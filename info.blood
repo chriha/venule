@@ -1,0 +1,196 @@
+/// The panel with debug and system information. It stays open beside the work, so that it shows
+/// what the editor needs while you type. Nothing here runs while it is closed.
+namespace venule
+
+/// How long to wait for the second look, which the first shares of a processor need, and for
+/// every later one.
+const SOON_NS: u64 = 300_000_000
+const LOOK_NS: u64 = 1_000_000_000
+/// So many of the programs that ven started have a row of their own.
+const MOST_PROGRAMS: u64 = 6
+
+/// A program that ven started, as whoever started it calls it.
+pub struct Started { pub pid: u32, pub name: str, pub what: str }
+
+/// A program with everything it started itself; the first process is the program.
+pub struct Family { pub name: str, pub what: str, pub all: Vec<Usage> }
+
+/// One row. `share` is in tenths of a percent of one processor core, once there were two looks.
+pub struct Program { pub pid: u32, pub name: str, pub what: str, pub many: u64, pub share: Option<u64>, pub mem: u64, pub most: u64, pub cpu: u64 }
+
+pub struct Info {
+    pub on: bool = false,
+    /// When the next look is due, and when the last one was; 0 for none yet.
+    pub due: u64 = 0,
+    pub at: u64 = 0,
+    /// ven itself, then what it started.
+    pub rows: Vec<Program> = [],
+    /// What each process had used at the last look.
+    pub old: Vec<(u32, u64)> = [],
+    pub machine: Machine = Machine {},
+    pub load: u64 = 0,
+    /// How long the last key took until its effect was on its way to the terminal, and the slowest.
+    pub key: u64 = 0,
+    pub slowest: u64 = 0,
+    /// When the editor started, and what it runs in.
+    pub born: u64 = 0,
+    pub term: str = "",
+}
+
+pub fn Editor.toggle_info(mut e: Editor) {
+    let on = !e.info.on
+    e.info = Info { on, machine: e.info.machine.clone(), born: e.info.born, term: e.info.term.clone() }
+}
+
+/// Whether the panel is on screen. Every other one takes its place for as long as it is open.
+pub fn Editor.info_shows(e: Editor) -> bool {
+    if !e.info.on || e.parting != Parting.No || e.tree.on || e.shell.on || e.git_on() || e.review is .Some(_) || e.asking is .Some(_) || e.has_details() { return false }
+    if e.over is .Some(o) { if !o.kind.is_line() { return false } }
+    !(e.panel && e.set.hints && e.hint_info().panel)
+}
+
+/// Asks the system about ven and everything it started.
+pub fn Info.look(mut x: Info, started: Vec<Started>, now: u64) needs { std.sys.Fs, std.os.Libc, UsageSys } {
+    if x.machine.cores == 0 { x.machine = machine() }
+    x.load = load_now()
+    let me = own_pid()
+    let list: Vec<Family> = []
+    if usage_of(me) is .Some(u) { list.push(Family { name: "ven", what: "", all: [u.clone()] }) }
+    for pid in children_of(me) {
+        let all: Vec<Usage> = []
+        let next: Vec<u32> = [pid]
+        let i: u64 = 0
+        while i < next.len() && i < 200 {
+            if usage_of(next[i]) is .Some(u) { all.push(u.clone()); for k in children_of(next[i]) { next.push(k) } }
+            i += 1
+        }
+        if all.is_empty() { continue }
+        let name = all[0].name.clone()
+        let what = ""
+        for s in started { if s.pid == pid { name = s.name.clone(); what = s.what.clone() } }
+        list.push(Family { name, what, all: move all })
+    }
+    x.take(list, now)
+}
+
+/// Makes the rows from what every process has used so far.
+pub fn Info.take(mut x: Info, list: Vec<Family>, now: u64) {
+    let first = x.at == 0
+    let took = std.num.max(now - std.num.min(now, x.at), 1)
+    let rows: Vec<Program> = []
+    let seen: Vec<(u32, u64)> = []
+    for f in list {
+        let p = Program { pid: f.all[0].pid, name: f.name.clone(), what: f.what.clone(), many: f.all.len(), share: .None, mem: 0, most: f.all[0].most, cpu: 0 }
+        let used: u64 = 0
+        for u in f.all {
+            let was: u64 = 0
+            for (pid, cpu) in x.old { if pid == u.pid { was = cpu } }
+            // Less than before is another process with the same number.
+            used += if u.cpu >= was { u.cpu - was } else { u.cpu }
+            p.mem += u.mem
+            p.cpu += u.cpu
+            seen.push((u.pid, u.cpu))
+        }
+        if !first { p.share = .Some(std.sys.telemetry_mul_div(used, 1000, took)) }
+        // Many programs are over in a moment, and the panel would only jump because of them.
+        if first || rows.is_empty() || x.old.any({ o => o.0 == p.pid }) { rows.push(move p) }
+    }
+    x.rows = move rows
+    x.old = move seen
+    x.at = now
+    x.due = now + (if first { SOON_NS } else { LOOK_NS })
+}
+
+pub fn Info.time_key(mut x: Info, ns: u64) { x.key = ns; x.slowest = std.num.max(x.slowest, ns) }
+
+// --- Words ---
+
+pub fn percent(share: u64) -> str { "${share / 10}.${share % 10} %" }
+
+/// Memory as Activity Monitor writes it, where a megabyte has 1024 times 1024 bytes.
+pub fn megabytes(n: u64) -> str {
+    let mb: u64 = 1_048_576
+    if n >= 1024 * mb { let t = n * 10 / (1024 * mb); "${t / 10}.${t % 10} GB" }
+    else if n >= 100 * mb { "${n / mb} MB" }
+    else { let t = n * 10 / mb; "${t / 10}.${t % 10} MB" }
+}
+
+/// Milliseconds with one or two digits after the point.
+fn millis(ns: u64) -> str { let t = ns / 10_000; if t >= 1000 { "${t / 100} ms" } else { "${t / 100}.${if t % 100 < 10 { "0" } else { "" }}${t % 100} ms" } }
+
+fn long_time(ns: u64) -> str {
+    let s = ns / 1_000_000_000
+    if s < 60 { "$s s" } else if s < 3600 { "${s / 60} min" } else { "${s / 3600} h ${s / 60 % 60} min" }
+}
+
+/// What stands below the programs: a name, and what there is to say.
+fn Editor.info_facts(e: Editor, w: u64, h: u64) -> Vec<(str, str)> {
+    let x: view Info = e.info
+    let lines: u64 = 0
+    for b in e.bufs { lines += b.lines.len() }
+    let files = e.bufs.len()
+    let m: view Machine = x.machine
+    let system: Vec<str> = [m.system.clone()]
+    if !m.chip.is_empty() { system.push(m.chip.clone()) }
+    if m.cores > 0 { system.push("${m.cores} ${if m.cores == 1 { "core" } else { "cores" }}") }
+    if m.mem > 0 { system.push(megabytes(m.mem)) }
+    system.push("load ${x.load / 100}.${if x.load % 100 < 10 { "0" } else { "" }}${x.load % 100}")
+    let pid = if x.rows.is_empty() { 0 } else { x.rows[0].pid }
+    let term = if x.term.is_empty() { "" } else { "${x.term}, " }
+    [
+        ("Last key", if x.key == 0 { "type something to see how long it takes" } else { "${millis(x.key)} until drawn, the slowest ${millis(x.slowest)}" }),
+        ("Open", "$files ${if files == 1 { "file" } else { "files" }}, $lines ${if lines == 1 { "line" } else { "lines" }}"),
+        ("Venule", "$VERSION, process $pid, open for ${long_time(x.at - std.num.min(x.at, x.born))}"),
+        ("Terminal", "$term$w × $h"),
+        ("System", std.text.join(system, ", ")),
+    ]
+}
+
+/// Rows of the panel with its edge: the heading, the programs, an empty one, and the facts.
+fn Editor.info_rows(e: Editor) -> u64 {
+    let n = std.num.max(e.info.rows.len(), 1)
+    1 + 1 + (if n > MOST_PROGRAMS + 1 { MOST_PROGRAMS + 2 } else { n }) + 1 + 5
+}
+
+fn draw_info(mut g: terminal.Grid, e: Editor, area: Box, hue: u32, t: Theme) {
+    let x: view Info = e.info
+    let end = area.x + area.w - 1
+    let low = area.y + area.h
+    let wide: u64 = 12
+    for p in x.rows { wide = std.num.max(wide, p.name.str_width()) }
+    wide = std.num.min(wide, 28)
+    let cpu = 2 + wide + 11
+    let mem = cpu + 11
+    let y = area.y
+    let l = Line { y, end, bg: t.mantle }
+    let _ = put(mut g, l, cpu - 3, "CPU", t.of(Ink.Dim))
+    let _ = put(mut g, l, mem - 6, "Memory", t.of(Ink.Dim))
+    let room = end - std.num.min(end, mem + 3)
+    let unit = "100 % is one processor core"
+    if unit.str_width() <= room { let _ = put(mut g, l, mem + 3, unit, t.of(Ink.Dim)) }
+    y += 1
+    for i in 0..x.rows.len() {
+        if y >= low { return }
+        let l = Line { y, end, bg: t.mantle }
+        y += 1
+        if i > MOST_PROGRAMS { let _ = put(mut g, l, 2, "and ${x.rows.len() - i} more", t.of(Ink.Dim)); break }
+        let p: view Program = x.rows[i]
+        let _ = put(mut g, l, 2, shorten(p.name, wide), if i == 0 { hue } else { t.of(Ink.Text) }, if i == 0 { Face.Bold } else { Face.Plain })
+        let share = if p.share is .Some(n) { percent(n) } else { "…" }
+        let busy = p.share ?? 0
+        let _ = put(mut g, l, cpu - share.str_width(), share, t.of(if busy >= 800 { Ink.Red } else if busy >= 300 { Ink.Yellow } else { Ink.Text }))
+        let size = megabytes(p.mem)
+        let _ = put(mut g, l, mem - size.str_width(), size, t.of(Ink.Text))
+        let note = if i == 0 { "at most ${megabytes(p.most)}, ${seconds(p.cpu)} of processor time so far" } else if p.many == 1 { p.what.clone() } else if p.what.is_empty() { "${p.many} processes" } else { "${p.what}, ${p.many} processes" }
+        let _ = put(mut g, l, mem + 3, shorten(note, room), t.of(Ink.Sub))
+    }
+    // Without room for everything, the empty row goes first.
+    if area.h + 1 >= e.info_rows() { y += 1 }
+    for (name, text) in e.info_facts(g.cols, g.rows) {
+        if y >= low { return }
+        let l = Line { y, end, bg: t.mantle }
+        let _ = put(mut g, l, 2, name, t.of(Ink.Dim))
+        let _ = put(mut g, l, 14, shorten(text, end - std.num.min(end, 14)), t.of(Ink.Text))
+        y += 1
+    }
+}

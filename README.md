@@ -57,6 +57,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
 | `Space e`, `Space ,` | file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
+| `Space i` | debug and system info: the processor time and memory Venule uses, see below |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
@@ -142,6 +143,12 @@ Git cannot ask for a password from inside Venule, so use a key agent or a creden
 ## Shell commands
 
 `:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, unless they have unsaved changes. Programs that ask questions do not work here, because they get no input.
+
+## Debug and system info
+
+`Space i` or `:info` opens a panel that stays there while you work, and closes it again. It shows how much of the processor and how much memory `ven` uses, and the same for every program it started, such as language servers, together with what they started themselves. Below are the time from the last key to the screen, the open files, the version and the computer.
+
+100 % is one processor core, so a program that keeps two of them busy shows 200 %. On a Mac the memory is the number that Activity Monitor shows. The panel looks once per second, and while it is closed nothing is measured.
 
 ## Settings
 
@@ -229,6 +236,8 @@ Macros.
 | `serve.blood` | starting language servers and moving bytes |
 | `folders.blood` | which folders may start programs |
 | `shell.blood` | shell commands and the panel with their output |
+| `info.blood` | the panel with debug and system info |
+| `usage.blood` | what the system knows about running programs |
 | `git.blood` | what is known about the repository, and what git gets asked |
 | `git_panel.blood` | keys and looks of the git panels, and the marks |
 | `git_log.blood` | file history, all commits, one commit, and who wrote each line |
