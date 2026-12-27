@@ -34,7 +34,7 @@ fn told(mut e: Editor) -> Vec<std.json.Value> {
     out
 }
 
-fn said(list: Vec<std.json.Value>) -> str {
+fn methods(list: Vec<std.json.Value>) -> str {
     let out: Vec<str> = []
     for v in list { out.push(text_at(v, "method")) }
     std.text.join(out, " ")
@@ -93,19 +93,19 @@ test "opens, changes, saves and closes files at the server" {
         let e = with_server("{\n  \"ä\": 1\n}\n")
         greet(mut e, CAN)
         let list = told(mut e)
-        std.test.assert_eq_str("first", said(list), "initialized workspace/didChangeConfiguration textDocument/didOpen")
+        std.test.assert_eq_str("first", methods(list), "initialized workspace/didChangeConfiguration textDocument/didOpen")
         keys(mut e, "jx")
         let v = told(mut e)[0].clone()
         std.test.assert_eq_str("change", v.encode(), r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///p/a.json","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"text":" \"ä\": 1\n"}]}}"#)
         let _ = e.save(0, false)
         e.serve(false)
-        std.test.assert_eq_str("save", said(told(mut e)), "textDocument/didSave")
+        std.test.assert_eq_str("save", methods(told(mut e)), "textDocument/didSave")
         let _ = e.open("b.json")
         e.serve(false)
         e.at = 0
         e.run(Cmd.Close)
         e.serve(false)
-        std.test.assert_eq_str("close", said(told(mut e)), "textDocument/didOpen textDocument/didClose")
+        std.test.assert_eq_str("close", methods(told(mut e)), "textDocument/didOpen textDocument/didClose")
         // Questions from the server.
         server_says(mut e, r#"{"jsonrpc":"2.0","id":"x","method":"workspace/configuration","params":{"items":[{"section":"a.b"},{"section":"c"}]}}"#)
         std.test.assert_eq_str("settings", told(mut e)[0].encode(), r#"{"jsonrpc":"2.0","id":"x","result":[1,null]}"#)
@@ -277,13 +277,13 @@ test "messages in pieces, and a server that counts in bytes" {
         for i in 0..whole.len() { e.heard(0, std.bytes.of_str(whole[i..i + 1]).view_of()) }
         assert e.servers[0].utf8 && e.servers[0].sync == 1 && e.servers[0].phase == Phase.Ready
         let list = told(mut e)
-        assert said(list).ends_with("textDocument/didOpen textDocument/diagnostic")
+        assert methods(list).ends_with("textDocument/didOpen textDocument/diagnostic")
         // It wants the whole text each time, so that waits until the keys rest.
         keys(mut e, "xx")
         assert told(mut e).is_empty() && e.late
         e.serve(true)
         let list = told(mut e)
-        std.test.assert_eq_str("all at once", said(list), "textDocument/didChange $$/cancelRequest textDocument/diagnostic")
+        std.test.assert_eq_str("all at once", methods(list), "textDocument/didChange $$/cancelRequest textDocument/diagnostic")
         answers(mut e, list, "textDocument/diagnostic", r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":4}},"message":"m"}]}"#)
         e.check(true)
         assert e.bufs[0].problems.any({ p => p.msg == "m" && p.a.c == 2 })
