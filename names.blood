@@ -1,0 +1,531 @@
+/// What to do with the answers of language servers: documentation, places to go to, names to
+/// complete and the call being typed.
+namespace venule
+
+
+/// One name a server offers.
+pub struct Name {
+    pub label: str,
+    pub kind: str = "",
+    pub detail: str = "",
+    /// What `typed` is compared with, and what orders equally good ones.
+    pub filter: str,
+    pub order: str,
+    pub put: str,
+    /// The columns it replaces, if the server said so.
+    pub from: u64,
+    pub to: u64,
+    /// Changes elsewhere in the file, such as an import: from, to, text.
+    pub more: Vec<(Pos, Pos, str)> = [],
+    /// The server's own words, to ask for the rest.
+    pub raw: str = "",
+}
+
+pub struct Names {
+    pub all: Vec<Name>,
+    /// The ones that fit what is typed, best first.
+    pub fit: Vec<u64> = [],
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    /// Whether an arrow was used, so that Enter takes the name.
+    pub moved: bool = false,
+    pub r: u64,
+    /// Where the word starts, and where the cursor was when the server was asked.
+    pub start: u64,
+    pub asked: u64,
+    /// The server has more than it sent.
+    pub partial: bool = false,
+    pub server: u64,
+}
+
+/// The call around the cursor, with the bytes of the argument being typed.
+pub struct Sign { pub text: str, pub a: u64, pub z: u64, pub r: u64 }
+
+const MOST_NAMES: u64 = 5000
+
+// --- Asking ---
+
+/// The first server of the file on screen that can do what `able` asks for.
+fn Editor.server_that(e: Editor, able: Server -> bool) -> Option<u64> {
+    for k in e.servers_for(e.at) { if e.servers[k].phase == Phase.Ready && able(e.servers[k]) { return .Some(k) } }
+    .None
+}
+
+/// The file and the cursor, as most questions want them.
+fn Editor.spot(e: Editor, k: u64, more: str) -> str {
+    let b: view Buffer = e.bufs[e.at]
+    let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
+    if i == FAR { return "" }
+    "{\"textDocument\":{\"uri\":${js(e.servers[k].docs[i].uri)}},\"position\":${e.servers[k].pos_json(b, b.cur)}$more}"
+}
+
+/// Why there is no answer: no server, or one that is not ready or cannot do it.
+fn Editor.no_server(mut e: Editor, what: str) {
+    let all = e.servers_for(e.at)
+    if all.is_empty() { e.say("There is no language server for this file", Tone.Plain); return }
+    for k in all {
+        let name = e.servers[k].spec.name.clone()
+        match e.servers[k].phase {
+            .Unasked => { e.say("$name may not start here yet. Space l s starts it", Tone.Plain); return },
+            .Wanted | .Starting => { e.say("$name is still starting", Tone.Plain); return },
+            .Off => { e.say("$name is not running. Space l s starts it", Tone.Plain); return },
+            .Ready => (),
+        }
+    }
+    e.say("${e.servers[all[0]].spec.name} cannot $what", Tone.Plain)
+}
+
+pub fn Editor.find_places(mut e: Editor, refs: bool) needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let got = if refs { e.server_that({ s => s.references }) } else { e.server_that({ s => s.definition }) }
+    let .Some(k) = got else { e.no_server(if refs { "find uses" } else { "find definitions" }); return }
+    let p = e.spot(k, if refs { ",\"context\":{\"includeDeclaration\":true}" } else { "" })
+    if p.is_empty() { return }
+    e.servers[k].forget({ x => x.want is .Places { .. } })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask(if refs { "textDocument/references" } else { "textDocument/definition" }, p, .Some(b), Want.Places { title: if refs { "Uses" } else { "Definitions" } })
+}
+
+/// Asks for the documentation of what is under the cursor. False if nobody can tell.
+fn Editor.ask_about(mut e: Editor) -> bool needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let .Some(k) = e.server_that({ s => s.hover }) else { return false }
+    let p = e.spot(k, "")
+    if p.is_empty() { return false }
+    e.servers[k].forget({ x => x.want is .Hover })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/hover", p, .Some(b), Want.Hover)
+    true
+}
+
+/// After a key in insert mode: brings the names and the call up to date, or asks for them.
+fn Editor.after_typing(mut e: Editor, k: str) needs { std.sys.Fs } {
+    if e.mode != Mode.Insert { e.names = .None; e.sign = .None; return }
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let typed = is_text(k)
+    if e.sign is .Some(s) { if s.r != cur.r { e.sign = .None } }
+    if e.bufs[i].serves.is_empty() { return }
+    if e.server_that({ s => s.signature }) is .Some(j) {
+        let hit = typed && e.servers[j].sign_triggers.contains(k)
+        if hit || (e.sign is .Some(_) && (typed || k == "BS")) { e.ask_signature(j) }
+    }
+    if !typed && k != "BS" { e.names = .None; return }
+    let l: view str = e.bufs[i].line()
+    let in_word = cur.c > 0 && class_at(l, cur.c - 1) == 1
+    let again = true
+    if e.names is .Some(_) {
+        e.fit_names()
+        if e.names is .Some(n) { again = n.partial && in_word }
+    }
+    let .Some(j) = e.server_that({ s => s.names }) else { return }
+    let hit = typed && e.servers[j].triggers.contains(k) && class_at(k, 0) != 1
+    if hit || (again && in_word && typed) { e.ask_names(j, if hit { k } else { "" }) }
+}
+
+pub fn Editor.ask_names(mut e: Editor, k: u64, trigger: str) needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let how = if trigger.is_empty() { "{\"triggerKind\":1}" } else { "{\"triggerKind\":2,\"triggerCharacter\":${js(trigger)}}" }
+    let p = e.spot(k, ",\"context\":$how")
+    if p.is_empty() { return }
+    e.servers[k].forget({ x => x.want is .Names { .. } })
+    let b: view Buffer = e.bufs[e.at]
+    let cur = b.cur
+    e.servers[k].ask("textDocument/completion", p, .Some(b), Want.Names { r: cur.r, c: cur.c })
+}
+
+fn Editor.ask_signature(mut e: Editor, k: u64) needs { std.sys.Fs } {
+    e.flush(e.at, true)
+    let p = e.spot(k, "")
+    if p.is_empty() { return }
+    e.servers[k].forget({ x => x.want is .Signature })
+    let b: view Buffer = e.bufs[e.at]
+    e.servers[k].ask("textDocument/signatureHelp", p, .Some(b), Want.Signature)
+}
+
+// --- Answers ---
+
+fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: bool) needs { std.sys.Fs } {
+    let same = !q.path.is_empty() && e.bufs[e.at].path == q.path && e.bufs[e.at].cur == q.cur && e.bufs[e.at].ver == q.ver
+    match q.want {
+        .Hello => {
+            if failed { e.servers[k].crashes = 9; e.servers[k].phase = Phase.Off; e.say("${e.servers[k].spec.name} refused to start", Tone.Bad); return }
+            if r.get_view("capabilities") is .Some(c) { e.servers[k].learn(c) }
+            e.servers[k].phase = Phase.Ready
+            e.servers[k].tell("initialized", "{}")
+            if e.servers[k].spec.settings != "{}" { let s = e.servers[k].spec.settings.clone(); e.servers[k].tell("workspace/didChangeConfiguration", "{\"settings\":$s}") }
+            e.serve(true)
+        },
+        .Hover => {
+            if !same || e.mode != Mode.Normal { return }
+            if r.get_view("contents") is .Some(c) { e.about = plain_doc(marked_text(c)) }
+            e.about_top = 0
+            if e.about.is_empty() && e.detail is .None { e.say("${e.servers[k].spec.name} knows nothing about this", Tone.Plain) }
+        },
+        .Places { title } => if same { e.hear_places(k, title, r) },
+        .Problems { path } => {
+            if failed || text_at(r, "kind") == "unchanged" { return }
+            let here = e.here()
+            if r.get_view("items") is .Some(list) { e.hear_problems(k, full_path(here, path), list) }
+        },
+        .Names { r: row, c } => if e.mode == Mode.Insert && e.bufs[e.at].path == q.path && e.bufs[e.at].cur.r == row && e.bufs[e.at].cur.c >= c { e.hear_names(k, row, c, r) },
+        .Extra { r: row, lines } => {
+            // Only while nothing but the cursor's line can have changed.
+            if e.bufs[e.at].path != q.path || e.bufs[e.at].cur.r != row || e.bufs[e.at].lines.len() != lines { return }
+            let more = e.read_edits(k, r.get_view("additionalTextEdits"))
+            e.edit_above(more)
+        },
+        .Signature => if e.mode == Mode.Insert && e.bufs[e.at].path == q.path && e.bufs[e.at].cur.r == q.cur.r { e.hear_signature(k, r) },
+        .Nothing => (),
+    }
+}
+
+/// Text out of the three shapes documentation comes in.
+fn marked_text(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s }
+    if v.is_array() {
+        let out: Vec<str> = []
+        for i in 0..v.len() { if v.at_view(i) is .Some(x) { let s = marked_text(x); if !s.is_empty() { out.push(s) } } }
+        return std.text.join(out, "\n\n")
+    }
+    let s = text_at(v, "value")
+    if text_at(v, "kind") == "plaintext" { std.text.join(s.split("\n").map({ l => "    $l" }), "\n") } else { s }
+}
+
+/// Markdown as plain lines: no fences, no marks, one empty line at a time.
+fn plain_doc(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let code = false
+    for l in s.replace("\r", "").split("\n") {
+        let t = l.trim()
+        if t.starts_with("```") { code = !code; continue }
+        if code { if t != "<?php" || out.is_empty() { if t != "<?php" { out.push(l.trim_end()) } }; continue }
+        if t == "---" || t == "***" || t.is_empty() { if !out.is_empty() && !out[out.len() - 1].is_empty() { out.push("") }; continue }
+        let from: u64 = 0
+        while from < t.len() && t.byte(from) == '#' { from += 1 }
+        let line = unmarked(t[from..t.len()].trim_start())
+        out.push(line)
+    }
+    while !out.is_empty() && out[out.len() - 1].is_empty() { let _ = try out.pop() }
+    out
+}
+
+/// Without `**`, backticks, backslashes before marks, and with links as their text.
+fn unmarked(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let x = s.byte(i)
+        let y: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if x == '\\' && y != 0 && class_at(s, i + 1) == 2 { out.push_byte(y); i += 2; continue }
+        if x == '`' { i += 1; continue }
+        if (x == '*' && y == '*') || (x == '_' && y == '_' && (i == 0 || class_at(s, i - 1) != 1)) { i += 2; continue }
+        if x == '[' {
+            let z = s.find_from("](", i) ?? FAR
+            let end = if z == FAR { FAR } else { s.find_from(")", z) ?? FAR }
+            if end != FAR { let inner = s[i + 1..z].clone(); out.push_str(inner.replace("`", "")); i = end + 1; continue }
+        }
+        out.push_byte(x)
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// The path as the rest of the editor would write it: short inside the working folder.
+fn Editor.short_path(mut e: Editor, path: str) -> str needs { std.sys.Fs } {
+    let here = e.here()
+    for b in e.bufs { if !b.path.is_empty() && full_path(here, b.path) == path { return b.path.clone() } }
+    if here != "/" && is_inside(path, here) && path.len() > here.len() { path[here.len() + 1..path.len()].clone() } else { path.clone() }
+}
+
+fn Editor.hear_places(mut e: Editor, k: u64, title: str, v: std.json.Value) needs { std.sys.Fs } {
+    let found: Vec<Item> = []
+    let one = v.is_object()
+    let path = ""
+    let lines: Vec<str> = []
+    for i in 0..(if one { 1 } else { v.len() }) {
+        if found.len() >= MOST_NAMES { break }
+        let none = std.json.Value.Null
+        let x: view std.json.Value = if one { v } else { if v.at_view(i) is .Some(y) { y } else { none } }
+        let uri = text_at(x, "uri")
+        if uri.is_empty() { uri = text_at(x, "targetUri") }
+        let range: view std.json.Value = if x.get_view("targetSelectionRange") is .Some(y) { y } else { if x.get_view("range") is .Some(y) { y } else { none } }
+        let .Some(start) = range.get_view("start") else { continue }
+        let to = path_of(uri)
+        if to.is_empty() { continue }
+        if to != path || lines.is_empty() {
+            path = to.clone()
+            let short = e.short_path(path)
+            lines = e.peek(short).lines
+        }
+        let at = pos_in(lines, start, e.servers[k].utf8)
+        let short = e.short_path(path)
+        if found.any({ f => f.path == short && f.line == Option.Some(at.r) && f.col == at.c }) { continue }
+        let text = lines[at.r][0..lines[at.r].floor_char_boundary(std.num.min(lines[at.r].len(), 400))].clone()
+        found.push(Item { title: move text, path: short.clone(), line: .Some(at.r), col: at.c, cmd: Cmd.Jump { path: short, r: at.r, c: at.c } })
+    }
+    if found.is_empty() { e.say(if title == "Uses" { "Nothing uses this" } else { "No definition found" }, Tone.Plain); return }
+    if found.len() == 1 && title != "Uses" {
+        let cmd = found[0].cmd.clone()
+        e.leave_mark()
+        e.run(cmd)
+        e.clamp()
+        e.set_want()
+        return
+    }
+    e.places = move found
+    e.places_title = title.clone()
+    e.open_over(Kind.Places)
+}
+
+/// Remembers this place for Ctrl-o.
+pub fn Editor.leave_mark(mut e: Editor) {
+    let here = (e.bufs[e.at].path.clone(), e.bufs[e.at].cur)
+    if e.trail.len() > 0 { let last = e.trail[e.trail.len() - 1].clone(); if last.0 == here.0 && last.1 == here.1 { return } }
+    if e.trail.len() >= 100 { let _ = try e.trail.remove(0) }
+    e.trail.push(here)
+}
+
+pub fn Editor.go_back(mut e: Editor) needs { std.sys.Fs } {
+    let got = try e.trail.pop()
+    let .Ok((path, at)) = move got else { e.say("No place to go back to", Tone.Plain); return }
+    if path.is_empty() { e.go(at) } else { e.run(Cmd.Jump { path, r: at.r, c: at.c }) }
+    e.clamp()
+}
+
+/// The places that fit `q`, for the list.
+fn Editor.fit_places(e: Editor, q: str) -> Vec<Item> {
+    let texts: Vec<str> = []
+    for x in e.places { texts.push("${x.title} ${x.path}") }
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for i in rank(mut m, q, texts) { out.push(e.places[i].clone()) }
+    out
+}
+
+// --- Names ---
+
+fn kind_name(n: u64) -> str {
+    match n {
+        2 => "method", 3 => "function", 4 => "constructor", 5 => "field", 6 => "variable", 7 => "class", 8 => "interface", 9 => "module", 10 => "property",
+        11 => "unit", 12 => "value", 13 => "enum", 14 => "keyword", 15 => "snippet", 16 => "color", 17 => "file", 18 => "reference", 19 => "folder", 20 => "enum member", 21 => "constant",
+        22 => "struct", 23 => "event", 24 => "operator", 25 => "type", _ => "",
+    }
+}
+
+/// A snippet as plain text: `$${1:name}` becomes `name`, `$$0` nothing.
+fn plain_snippet(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let open: u64 = 0
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == '\\' && i + 1 < s.len() { out.push_byte(s.byte(i + 1)); i += 2; continue }
+        if x == '$' && i + 1 < s.len() && is_digit(s, i + 1) { i += 1; while is_digit(s, i) { i += 1 }; continue }
+        if x == '$' && i + 2 < s.len() && s.byte(i + 1) == '{' {
+            i += 2
+            while i < s.len() && s.byte(i) != ':' && s.byte(i) != '}' && s.byte(i) != '|' { i += 1 }
+            if i < s.len() && s.byte(i) == ':' { open += 1; i += 1 } else {
+                while i < s.len() && s.byte(i) != '}' { i += 1 }
+                i += 1
+            }
+            continue
+        }
+        if x == '}' && open > 0 { open -= 1; i += 1; continue }
+        out.push_byte(x)
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+fn Editor.read_edits(e: Editor, k: u64, list: Option<view std.json.Value>) -> Vec<(Pos, Pos, str)> {
+    let out: Vec<(Pos, Pos, str)> = []
+    let .Some(v) = list else { return out }
+    for i in 0..v.len() {
+        let .Some(x) = v.at_view(i) else { break }
+        let .Some(range) = x.get_view("range") else { continue }
+        let .Some(a) = range.get_view("start") else { continue }
+        let .Some(z) = range.get_view("end") else { continue }
+        out.push((pos_in(e.bufs[e.at].lines, a, e.servers[k].utf8), pos_in(e.bufs[e.at].lines, z, e.servers[k].utf8), text_at(x, "newText").replace("\r\n", "\n")))
+    }
+    out
+}
+
+fn Editor.hear_names(mut e: Editor, k: u64, r: u64, c: u64, v: std.json.Value) {
+    let list: view std.json.Value = if v.get_view("items") is .Some(x) { x } else { v }
+    let partial = if v.get_view("isIncomplete") is .Some(x) { x.as_bool() == Option.Some(true) } else { false }
+    let l = e.bufs[e.at].line().to_owned()
+    let start = c
+    while start > 0 && class_at(l, start - 1) == 1 { start -= 1 }
+    let utf8 = e.servers[k].utf8
+    let extra = e.servers[k].extra
+    // Newer servers say once what holds for every name.
+    let whole: Option<(u64, u64)> = .None
+    if v.get_view("itemDefaults") is .Some(d) { if d.get_view("editRange") is .Some(x) { whole = columns(l, x, utf8) } }
+    let all: Vec<Name> = []
+    for i in 0..std.num.min(list.len(), MOST_NAMES) {
+        let .Some(x) = list.at_view(i) else { break }
+        let label = text_at(x, "label")
+        let put = text_at(x, "insertText")
+        let from = start
+        let to = c
+        if whole is .Some((a, z)) { from = a; to = z }
+        if x.get_view("textEdit") is .Some(t) {
+            put = text_at(t, "newText")
+            let got = if t.get_view("insert") is .Some(y) { columns(l, y, utf8) } else { if t.get_view("range") is .Some(y) { columns(l, y, utf8) } else { Option<(u64, u64)>.None } }
+            if got is .Some((a, z)) { from = a; to = z }
+        }
+        if put.is_empty() { put = label.clone() }
+        if num_at(x, "insertTextFormat") == 2 { put = plain_snippet(put) }
+        let filter = text_at(x, "filterText")
+        if filter.is_empty() { filter = label.clone() }
+        let order = text_at(x, "sortText")
+        let detail = text_at(x, "detail")
+        if x.get_view("labelDetails") is .Some(d) { if detail.is_empty() { detail = "${text_at(d, "detail")} ${text_at(d, "description")}".trim() } }
+        let more = e.read_edits(k, x.get_view("additionalTextEdits"))
+        let raw = if extra && more.is_empty() { x.encode() } else { "" }
+        all.push(Name { label: label.trim(), kind: kind_name(num_at(x, "kind")), detail: detail.split("\n")[0].clone(), filter, order: if order.is_empty() { label.clone() } else { order }, put, from: std.num.min(from, c), to: std.num.max(to, c), more, raw })
+    }
+    if all.is_empty() { e.names = .None; return }
+    e.names = .Some(Names { all, r, start, asked: c, partial, server: k })
+    e.fit_names()
+}
+
+fn columns(l: str, v: std.json.Value, utf8: bool) -> Option<(u64, u64)> {
+    let a = v.get_view("start")?
+    let z = v.get_view("end")?
+    .Some((from_units(l, num_at(a, "character"), utf8), from_units(l, num_at(z, "character"), utf8)))
+}
+
+/// How well `name` fits `typed`: 0 not at all, more is better.
+fn fits(name: str, typed: str) -> u64 {
+    if typed.is_empty() { return 1 }
+    if name.starts_with(typed) { return 5 }
+    let low = name.lower()
+    let want = typed.lower()
+    if low.starts_with(want) { return 4 }
+    if low.contains(want) { return 3 }
+    // The letters in order, the first one at the start: `gtb` for `getTableName`.
+    let i: u64 = 0
+    for j in 0..low.len() { if i < want.len() && low.byte(j) == want.byte(i) { i += 1 } else if j == 0 { return 0 } }
+    if i == want.len() { 2 } else { 0 }
+}
+
+/// Picks the names that fit what stands before the cursor now, or closes the list.
+fn Editor.fit_names(mut e: Editor) {
+    let .Some(n) = e.names.take() else { return }
+    let cur = e.bufs[e.at].cur
+    if cur.r != n.r || cur.c < n.start { return }
+    let l: view str = e.bufs[e.at].line()
+    let word = l[n.start..cur.c].clone()
+    for i in 0..word.len() { if class_at(word, i) != 1 { return } }
+    let found: Vec<(u64, u64)> = []
+    for i in 0..n.all.len() {
+        // Some names start before the word, as `$$this` in PHP.
+        let from = n.all[i].from
+        let typed = if from < n.start && cur.c >= from { l[from..cur.c].clone() } else { word.clone() }
+        let s = std.num.max(fits(n.all[i].filter, typed), if from < n.start { fits(n.all[i].filter, word) } else { 0 })
+        if s > 0 { found.push((s, i)) }
+    }
+    if found.is_empty() { return }
+    found.sort_by({ x, y => if x.0 != y.0 { if x.0 > y.0 { .Less } else { .Greater } } else if n.all[x.1].order != n.all[y.1].order { if n.all[x.1].order < n.all[y.1].order { .Less } else { .Greater } } else if x.1 < y.1 { .Less } else { .Greater } })
+    // One that is typed already has nothing to offer.
+    if found.len() == 1 && n.all[found[0].1].put == word && n.all[found[0].1].more.is_empty() { return }
+    n.fit = []
+    for (_, i) in found { n.fit.push(i) }
+    n.sel = 0
+    n.top = 0
+    n.moved = false
+    e.names = .Some(move n)
+}
+
+/// Keys that belong to the open list. False for any other.
+fn Editor.names_key(mut e: Editor, k: str) -> bool needs { std.sys.Fs } {
+    let .Some(n) = e.names.take() else { return false }
+    let many = n.fit.len()
+    match k {
+        "Down" | "C-n" => { n.sel = (n.sel + 1) % many; n.moved = true; e.names = .Some(move n); true },
+        "Up" | "C-p" => { n.sel = (n.sel + many - 1) % many; n.moved = true; e.names = .Some(move n); true },
+        "Tab" => { e.take_name(n); true },
+        "Enter" => if n.moved { e.take_name(n); true } else { false },
+        "C-e" => true,
+        _ => { e.names = .Some(move n); false },
+    }
+}
+
+fn Editor.take_name(mut e: Editor, n: Names) needs { std.sys.Fs } {
+    let x = n.all[n.fit[n.sel]].clone()
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let l = e.bufs[i].line().to_owned()
+    // What was typed since the server was asked goes too.
+    let to = std.num.min(x.to + cur.c - std.num.min(cur.c, n.asked), l.len())
+    to = std.num.max(to, cur.c)
+    let put = x.put.split("\n")
+    // More lines keep the indentation of this one.
+    let ind = l[0..indent_of(l)].clone()
+    for j in 1..put.len() { if !put[j].is_empty() { put[j] = "$ind${put[j]}" } }
+    let text = std.text.join(put, "\n")
+    if e.rec_on {
+        // For `.`: the characters it replaced go, and the name is typed instead.
+        let j = x.from
+        while j < to { e.rec.push(if j < cur.c { "BS" } else { "Del" }); j = next_char(l, j) }
+        for ch in text.chars() { e.rec.push(if ch.to_u64() == 10 { "Enter" } else { std.text.from_scalar(ch.to_u64().to_u32()) }) }
+    }
+    let line = "${l[0..x.from]}${l[to..l.len()]}"
+    e.bufs[i].set_line(cur.r, move line)
+    let end = e.insert_text(Pos { r: cur.r, c: x.from }, text)
+    e.go(end)
+    e.set_want()
+    e.edit_above(x.more)
+    if !x.raw.is_empty() && n.server < e.servers.len() && e.servers[n.server].phase == Phase.Ready {
+        let b: view Buffer = e.bufs[i]
+        e.servers[n.server].ask("completionItem/resolve", x.raw, .Some(b), Want.Extra { r: b.cur.r, lines: b.lines.len() })
+    }
+}
+
+/// Puts in changes that come with a name, such as an import. They belong to the same undo step,
+/// and the cursor stays on its text. Changes on or after its line are left out.
+fn Editor.edit_above(mut e: Editor, more: Vec<(Pos, Pos, str)>) {
+    let list = more.clone()
+    list.sort_by({ x, y => if before(y.0, x.0) { .Less } else if before(x.0, y.0) { .Greater } else { .Equal } })
+    let i = e.at
+    for (a, z, text) in list {
+        let cur = e.bufs[i].cur
+        if z.r > cur.r || (z.r == cur.r && z.c > 0) { continue }
+        let n = e.bufs[i].lines.len()
+        e.bufs[i].replace(a, z, text)
+        e.go(Pos { r: cur.r + e.bufs[i].lines.len() - n, c: cur.c })
+    }
+}
+
+/// Puts `text` in place of everything from `a` to `z`.
+pub fn Buffer.replace(mut b: Buffer, a: Pos, z: Pos, text: str) {
+    let whole = "${b.lines[a.r][0..a.c]}$text${b.lines[z.r][z.c..b.lines[z.r].len()]}"
+    b.splice(a.r, z.r - a.r + 1, whole.split("\n"))
+}
+
+fn Editor.hear_signature(mut e: Editor, k: u64, v: std.json.Value) {
+    let old = e.sign.take()
+    let _ = old
+    let .Some(list) = v.get_view("signatures") else { return }
+    let .Some(s) = list.at_view(num_at(v, "activeSignature")) else { return }
+    let text = text_at(s, "label").split("\n")[0].clone()
+    if text.is_empty() { return }
+    let on = if s.get_view("activeParameter") is .Some(x) { x.as_u64() ?? 0 } else { num_at(v, "activeParameter") }
+    let a: u64 = 0
+    let z: u64 = 0
+    if s.get_view("parameters") is .Some(ps) {
+        if ps.at_view(on) is .Some(p) {
+            if p.get_view("label") is .Some(l) {
+                if l.as_str() is .Some(name) { a = text.find(name) ?? 0; z = if text.contains(name) { a + name.len() } else { 0 } }
+                else if l.len() == 2 {
+                    if l.at_view(0) is .Some(x) { a = from_units(text, x.as_u64() ?? 0, false) }
+                    if l.at_view(1) is .Some(x) { z = from_units(text, x.as_u64() ?? 0, false) }
+                }
+            }
+        }
+    }
+    let _ = k
+    e.sign = .Some(Sign { text, a, z: std.num.max(a, z), r: e.bufs[e.at].cur.r })
+}

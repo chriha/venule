@@ -13,12 +13,13 @@ ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } { start() }
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { start() }
 }
 
-fn start() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+fn start() -> u8 needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let e = Editor.new(Buffer.from_text("", ""))
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    e.cache = cache_dir(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     if e.load_settings() { e.load_plugins() } else { let bad = e.msg.clone(); e.load_plugins(); e.say(bad, Tone.Bad) }
     let trouble = e.msg.clone()
     let line: u64 = 0
@@ -55,7 +56,7 @@ fn start() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio
 fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 
 /// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
-fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let ws = h.size()
     let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
     let enc = terminal.new_encoder(true)
@@ -75,9 +76,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
     let job: Option<Job> = .None
     let git: Option<GitJob> = .None
+    let links = no_links()
     while !e.quit {
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
-        if dirty { e.git_follow() }
+        if dirty { e.git_follow(); e.serve(false) }
+        dirty = links.tend(mut e) || dirty
         git = start_git(move git, mut e)
         if dirty {
             draw(mut e, mut g)
@@ -91,7 +94,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if out.len() > 0 && !h.write(out.view_of()) { break }
             dirty = false
             pause = if e.wants_panel() { std.perf.now_ns() + PAUSE_NS } else { 0 }
-            check = if e.bufs[e.at].waits { std.perf.now_ns() + CHECK_NS } else { 0 }
+            check = if !e.bufs[e.at].waits && !e.late { 0 } else if check == 0 { std.perf.now_ns() + CHECK_NS } else { check }
         }
         terminal.compact_input(mut keys, mut rx)
         let due = keys.deadline
@@ -108,13 +111,29 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = now + (if now - j.began < 100_000_000 { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
         }
+        let more = links.due()
+        if more != 0 && (until == 0 || more < until) { until = more }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
-        let n = h.read(until, mut buf)
+        // Without a server the terminal is all there is to wait for.
+        let n: i64 = 0
+        if links.list.is_empty() { n = h.read(until, mut buf) } else {
+            let now = std.perf.now_ns()
+            let bits = links.bell.wait_host(mut h, links.fd(), if until == 0 { -1 } else { (until - std.num.min(until, now)).to_i64() })
+            if bits < 0 { break }
+            if (bits & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 {
+                let ws = h.size()
+                terminal.resize(mut g, std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
+                terminal.redraw(mut g, mut enc)
+                dirty = true
+            }
+            if (bits & terminal.WAIT_INPUT) != 0 { n = h.read(1, mut buf) }
+            if (bits & terminal.WAIT_EXTRA) != 0 && links.listen(mut e) { dirty = true }
+        }
         if n < 0 { break }
         if n > 0 { rx.push_bytes(buf[0..n.to_u64()]) }
         else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
-        if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); dirty = true }
+        if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); e.serve(true); dirty = true }
         if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
         if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
         let report = n > 0 && h.last_read_was_report()
@@ -144,9 +163,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 _ => continue,
             }
             dirty = true
+            check = 0
             if e.quit { break }
         }
     }
+    links.close(mut e)
     end_job(move job)
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     (move h, move e)
@@ -316,3 +337,6 @@ fn key_name(code: u32, mods: u8) -> str {
     let c = std.text.from_scalar(code)
     if ctrl { "C-$c" } else { c }
 }
+
+/// Where files go that may be deleted at any time.
+fn cache_dir(xdg: str, home: str) -> str { if !xdg.is_empty() { "$xdg/venule" } else if home.is_empty() { "" } else { "$home/.cache/venule" } }

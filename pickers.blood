@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -101,6 +101,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         },
         Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
+        Kind.Places => { o.total = e.places.len(); o.items = e.fit_places(o.q) },
         Kind.Commands => { o.total = COMMANDS.len + e.extra.len(); o.items = e.find_commands(o.q) },
     }
     o.sel = 0
@@ -289,6 +290,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == "[no name]") }) is .Some(j) { e.at = j }
         return
     }
+    if o.kind != Kind.Commands { e.leave_mark() }
     e.run(cmd)
     if e.quit { return }
     e.clamp()
