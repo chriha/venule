@@ -212,10 +212,11 @@ pub fn Buffer.check(mut b: Buffer, typing: bool, idle: bool) {
             b.shown = move keep
         } else { b.shown = b.heard.clone(); b.news = false }
     }
-    if b.shown.is_empty() { b.problems = b.own.clone(); return }
+    if b.shown.is_empty() && b.given.is_empty() { b.problems = b.own.clone(); return }
     // Both may complain about the same line. The server knows more.
     let all = b.shown.clone()
     for p in b.own { if !b.shown.any({ q => q.a.r == p.a.r && q.level == p.level }) { all.push(p.clone()) } }
+    for p in b.given { all.push(b.fit(p)) }
     all.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else { .Equal } })
     b.problems = move all
 }
@@ -240,7 +241,6 @@ fn Buffer.check_own(mut b: Buffer, typing: bool, idle: bool) {
     let new: Vec<Problem> = []
     if size > 0 && size <= MOST {
         for f in check_text(b.path, b.to_text()) { new.push(b.place(f, lang)) }
-        new.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else { .Equal } })
     }
     b.held = false
     if typing {
@@ -256,6 +256,24 @@ fn Buffer.check_own(mut b: Buffer, typing: bool, idle: bool) {
     b.own = move new
     b.checked = b.ver
     b.checked_lines = b.lines.len()
+}
+
+/// A given problem with an end that is on its line as it is now.
+fn Buffer.fit(b: Buffer, p: Problem) -> Problem {
+    let q = p.clone()
+    let r = std.num.min(p.a.r, b.last())
+    let l: view str = b.lines[r]
+    let a = l.floor_char_boundary(std.num.min(p.a.c, last_char(l)))
+    let z = l.floor_char_boundary(std.num.min(p.z.c, l.len()))
+    q.a = Pos { r, c: a }
+    q.z = Pos { r, c: if z > a { z } else { next_char(l, a) } }
+    q
+}
+
+/// Replaces what `from` said about the file at `path` with `list`.
+pub fn Buffer.give(mut b: Buffer, from: str, list: Vec<Problem>) {
+    b.given.retain({ p => p.from != from })
+    for p in list { b.given.push(p.clone()) }
 }
 
 /// Turns bytes of the whole text into a place on one line, never an empty one.
@@ -332,16 +350,19 @@ fn Editor.next_problem(mut e: Editor, back: bool, n: u64) -> Option<Goal> {
 fn Editor.find_problems(e: Editor, q: str) -> (Vec<Item>, u64) {
     let all: Vec<Item> = []
     let texts: Vec<str> = []
+    let rest: Vec<Report> = []
+    for x in e.reports { if !e.bufs.any({ b => b.path == x.path }) { rest.push(Report { path: x.path.clone(), problem: x.problem.clone() }) } }
     for want in [Level.Bad, Level.Warn, Level.Hint] {
         for j in 0..e.bufs.len() {
             let b: view Buffer = e.bufs[(e.at + j) % e.bufs.len()]
             for p in b.problems {
                 if p.level != want { continue }
-                texts.push("${p.msg} ${b.path}")
-                all.push(Item { title: p.msg.clone(), path: b.path.clone(), line: .Some(p.a.r), col: p.a.c, level: .Some(want), cmd: Cmd.Jump { path: b.path.clone(), r: p.a.r, c: p.a.c } })
+                all.push(problem_item(p, b.path))
             }
         }
+        for x in rest { if x.problem.level == want { all.push(problem_item(x.problem, x.path)) } }
     }
+    for x in all { texts.push("${x.title} ${x.path}") }
     let m = fuzzy.Matcher.new(.Smart)
     let out: Vec<Item> = []
     for i in rank(mut m, q, texts) {
@@ -352,9 +373,16 @@ fn Editor.find_problems(e: Editor, q: str) -> (Vec<Item>, u64) {
     (out, all.len())
 }
 
-/// Splits `s` at spaces so that no line is wider than `w`, unless one word is.
+fn problem_item(p: Problem, path: str) -> Item {
+    Item { title: first_line(p.msg), path: path.clone(), line: .Some(p.a.r), col: p.a.c, level: .Some(p.level), cmd: Cmd.Jump { path: path.clone(), r: p.a.r, c: p.a.c } }
+}
+
+pub fn first_line(s: str) -> str { let i = s.find("\n") ?? s.len(); s[0..i].clone() }
+
+/// Splits `s` at line breaks and at spaces so that no line is wider than `w`, unless one word is.
 pub fn wrap(s: str, w: u64) -> Vec<str> {
     let out: Vec<str> = []
+    if s.contains("\n") { for l in s.split("\n") { for x in move wrap(l, w) { out.push(x) } }; return out }
     let line = ""
     for word in s.split(" ") {
         if !line.is_empty() && line.str_width() + word.str_width() + 1 > w { out.push(line.clone()); line = "" }

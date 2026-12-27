@@ -138,7 +138,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Commands => e.open_over(Kind.Commands),
         .Buffers => e.open_over(Kind.Buffers),
         .Problems => {
-            let any = false
+            let any = !e.reports.is_empty()
             for j in 0..e.bufs.len() { e.bufs[j].check(false, true); any = any || !e.bufs[j].problems.is_empty() }
             if any { e.open_over(Kind.Problems) } else { e.say("No problems in your open files", Tone.Good) }
         },
@@ -187,22 +187,32 @@ fn stamp_of(path: str) -> Option<i64> needs { std.sys.Fs } {
 
 /// Shows `path`, reading it if it is not open yet. False if it cannot be opened.
 pub fn Editor.open(mut e: Editor, path: str) -> bool needs { std.sys.Fs } {
-    for i in 0..e.bufs.len() { if e.bufs[i].path == path { e.at = i; return true } }
+    let known = e.bufs.len()
+    let .Some(i) = e.load(path) else { return false }
+    e.at = i
+    if e.bufs[i].stamp is .None && (e.bufs.len() > known || known == 1) && !e.bufs[i].dirty() { e.say("New file", Tone.Plain) }
+    true
+}
+
+/// The place of `path` in `bufs`, after reading it if it is not open yet.
+pub fn Editor.load(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs } {
+    for i in 0..e.bufs.len() { if e.bufs[i].path == path { return .Some(i) } }
     let stamp = stamp_of(path)
     let text = ""
     if stamp is .Some(_) {
         text = try { std.sys.Fs.read_text(path)? } catch {
-            std.Malformed { .. } => { e.say("Cannot open $path: it is not UTF-8 text", Tone.Bad); return false },
-            std.sys.IoError { kind, .. } => { e.say("Cannot open $path: $kind", Tone.Bad); return false },
+            std.Malformed { .. } => { e.say("Cannot open $path: it is not UTF-8 text", Tone.Bad); return .None },
+            std.sys.IoError { kind, .. } => { e.say("Cannot open $path: $kind", Tone.Bad); return .None },
         }
     }
     let b = e.langs.buffer(path, text)
     b.stamp = stamp
+    for x in e.reports { if x.path == path { b.given.push(x.problem.clone()) } }
+    e.tell(if stamp is .Some(_) { "open" } else { "create" }, path)
     // A nameless buffer nobody wrote in only fills the screen until there is a file.
-    if e.bufs.len() == 1 && e.bufs[0].path.is_empty() && !e.bufs[0].dirty() { e.bufs[0] = move b; e.at = 0 }
-    else { e.bufs.push(move b); e.at = e.bufs.len() - 1 }
-    if stamp is .None { e.say("New file", Tone.Plain) }
-    true
+    if e.bufs.len() == 1 && e.bufs[0].path.is_empty() && !e.bufs[0].dirty() { e.bufs[0] = move b; return .Some(0) }
+    e.bufs.push(move b)
+    .Some(e.bufs.len() - 1)
 }
 
 /// `README.md:42` or `README.md:42:7` as compilers and `grep -n` write it: a path, a line, a column.
@@ -250,7 +260,11 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
         if config { std.sys.Fs.make_dir_all(dir_of(path))? }
         // An existing file keeps its permissions, and a link keeps pointing where it points.
         if there is .Some(_) { std.sys.Fs.write(std.path.resolve(path)?, std.bytes.of_str(text))? }
-        else { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? }
+        else {
+            let dir = dir_of(path)
+            if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())?
+        }
         true
     } catch { std.sys.IoError { kind, .. } => { e.say("Cannot save $path: $kind", Tone.Bad); false } }
     if !done { return false }
@@ -259,6 +273,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     if !config {
         e.bufs[i].check(false, true)
         let (bad, _) = e.bufs[i].problem_count()
+        e.tell("save", path)
         if bad == 0 { e.say("Saved $path", Tone.Good) } else { e.say("Saved $path, $bad ${if bad == 1 { "error" } else { "errors" }}", Tone.Plain) }
         return true
     }
@@ -356,10 +371,11 @@ pub fn Editor.block(e: Editor) -> Block {
     Block { lang: fence_lang(b.state_at(a)), a, z }
 }
 
-fn Editor.format(mut e: Editor) {
+fn Editor.format(mut e: Editor) needs { std.sys.Fs } {
     e.know_block()
     let i = e.at
     let k = e.block()
+    if k.lang != Lang.Json && k.lang != Lang.Toml && e.format_with() { return }
     if k.lang != Lang.Json && k.lang != Lang.Toml { e.say("Put the cursor in JSON or TOML to format it", Tone.Plain); return }
     if k.z <= k.a { e.say("Nothing to format", Tone.Plain); return }
     let part: Vec<str> = []

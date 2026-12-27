@@ -100,7 +100,17 @@ pub struct Editor {
     pub plugins: Vec<Plugin> = [],
     /// Commands from plugins, and the language servers they describe.
     pub extra: Vec<Extra> = [],
+    /// Programs that plugins want to run, their functions that wait to be called, and what
+    /// happened to files. `quiet` keeps a plugin's own doing out of that.
+    pub tasks: Vec<Task> = [],
+    pub backs: Vec<Back> = [],
+    pub events: Vec<Event> = [],
+    pub quiet: bool = false,
     pub specs: Vec<ServerSpec> = [],
+    /// Problems that programs reported, also in files that are not open.
+    pub reports: Vec<Report> = [],
+    /// The number of the last change across files.
+    pub groups: u64 = 0,
     pub files: Vec<str> = [],
     pub texts: Vec<str> = [],
     pub quit: bool = false,
@@ -583,8 +593,9 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         "p" | "P" => e.paste(k == "p", times),
         "u" | "C-r" => {
             for _ in 0..times {
-                if !e.bufs[i].travel(k == "C-r") { e.say(if k == "u" { "Nothing to undo" } else { "Nothing to redo" }, Tone.Plain); break }
-                e.say(if k == "u" { "Undone" } else { "Redone" }, Tone.Plain)
+                let n = e.travel(k == "C-r")
+                if n == 0 { e.say(if k == "u" { "Nothing to undo" } else { "Nothing to redo" }, Tone.Plain); break }
+                e.say("${if k == "u" { "Undone" } else { "Redone" }}${if n > 1 { " in $n files" } else { "" }}", Tone.Plain)
             }
         },
         "J" => e.bufs[e.at].join(cur.r, std.num.max(times, 2) - 1),
