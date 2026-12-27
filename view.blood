@@ -127,7 +127,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
         return Hints { items: [("j k", "move"), ("l", "open"), ("h", "up"), ("/", "find file"), ("Esc", "back to text")] }
     }
     if e.shell.on {
-        let items: Vec<(str, str)> = if e.shell.running { [("Ctrl c", "stop"), ("Esc", "hide, it keeps running")] } else { [("Esc", "close"), ("r", "run again")] }
+        let items: Vec<(str, str)> = if e.shell.running { [("Ctrl c", "stop"), ("Esc", "hide, it keeps running")] } else if e.shell.is_text() { [("Esc", "close")] } else { [("Esc", "close"), ("r", "run again")] }
         for x in [("y", "copy all"), ("j k", "scroll"), ("h l", "sideways"), ("g G", "start, end")] { items.push(x.clone()) }
         return Hints { items }
     }
@@ -151,7 +151,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
             ("f", "to a character"), ("%", "matching bracket"), ("n", "next match")] },
         .Object => return Hints { title, head: "${if name.is_empty() { "Select" } else { name }} ${if e.around { "around" } else { "inside" }}…", panel: true, items: [
             ("w", "word"), ("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), ("(", "parentheses"), ("[", "square brackets"), ("{", "curly brackets"), ("p", "paragraph")] },
-        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses")] } else { [("g", "first line")] } },
+        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses"), ("c", "comment")] } else { [("g", "first line")] } },
         .Next => return Hints { title, head: "Next…", items: [("d", "problem"), ("h", "change")] },
         .Previous => return Hints { title, head: "Previous…", items: [("d", "problem"), ("h", "change")] },
         .Scroll => return Hints { title, head: "Scroll cursor line to…", items: [("z", "middle"), ("t", "top"), ("b", "bottom")] },
@@ -494,6 +494,7 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
     let (bad, warn) = b.problem_count()
     if warn > 0 { let _ = try right.insert(0, ("▲ $warn", Ink.Yellow)) }
     if bad > 0 { let _ = try right.insert(0, ("● $bad", Ink.Red)) }
+    if !e.doing.is_empty() { let _ = try right.insert(0, (e.doing.clone(), Ink.Sky)) }
     for k in e.servers_for(e.at) {
         let s: view Server = e.servers[k]
         if s.phase == Phase.Starting || s.phase == Phase.Wanted { let _ = try right.insert(0, ("${s.spec.name} is starting", Ink.Sky)) }
@@ -650,7 +651,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, y, hue, t) }
 
     // The panel above the hint line.
-    let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "! ${shorten(e.shell.line, w / 2)}" } else { "Files" }
+    let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "${if e.shell.is_text() { "" } else { "! " }}${shorten(e.shell.line, w / 2)}" } else { "Files" }
     if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Pick => o.title.clone(), _ => "Open files" } }
     let git = e.git_on() && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
@@ -668,7 +669,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         let _ = put(mut g, edge, 0, std.text.repeat("▔", w), hue)
         let _ = put(mut g, edge, 2, " $titled ", hue, Face.Bold)
         if git && !git_note.is_empty() { let _ = put(mut g, edge, w - std.num.min(w, git_note.str_width() + 4), " $git_note ", hue, Face.Bold) }
-        if e.shell.on && !e.tree.on && e.over is .None && !(info.panel && e.panel) {
+        if e.shell.on && !e.shell.is_text() && !e.tree.on && e.over is .None && !(info.panel && e.panel) {
             let s: view Shell = e.shell
             let note = if s.running { "running ${s.secs} s" } else { s.end.clone() }
             let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 4), " $note ", t.of(if s.running { Ink.Yellow } else if s.good { Ink.Green } else { Ink.Red }), Face.Bold)

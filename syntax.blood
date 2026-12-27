@@ -47,6 +47,8 @@ struct Rule {
     leave: bool = false,
     /// It takes the word after it along, and does not count without one.
     word: bool = false,
+    /// It does not count right after a letter, a digit or an underscore.
+    alone: bool = false,
     /// It takes the rest of the line along, up to `stop`.
     line: bool = false,
     stop: str = "",
@@ -139,7 +141,7 @@ fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
         c.first[at.byte(0).to_u64()] = true
         c.rules.push(Rule {
             at, ink: read_ink(r, "ink", ink, mut wrong), face: read_face(r), enter, args, text, raw,
-            leave: r.get_bool("leave") ?? false, word: r.get_bool("word") ?? false, line: r.get_bool("line") ?? false,
+            leave: r.get_bool("leave") ?? false, word: r.get_bool("word") ?? false, alone: r.get_bool("alone") ?? false, line: r.get_bool("line") ?? false,
             stop: r.get_str("stop") ?? "", first: r.get_bool("first") ?? false,
         })
     }
@@ -151,14 +153,24 @@ fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
 /// A number for the word that ends a long string, never 0.
 fn label_mark(s: str) -> u32 {
     let h: u32 = 7
-    for i in 0..s.len() { h = (h * 31 + s.byte(i).to_u32()) & 0xffff }
-    if h == 0 { 1 } else { h }
+    for i in 0..s.len() { h = (h * 31 + s.byte(i).to_u32()) & 0x7fff }
+    // Most of these words are in capitals, and few words of a text are.
+    if s.upper() == s { h | 0x8000 } else if h == 0 { 1 } else { h }
 }
 
 /// Whether only `;`, `,` and `)` follow.
 fn is_tail(s: str, from: u64) -> bool {
     for i in from..s.len() { let b = s.byte(i); if b != ';' && b != ',' && b != ')' && b != ' ' { return false } }
     true
+}
+
+/// Whether code can go on like this after the word that ends a long string. The mark of a word is
+/// short, so in a long text another word may have the same one.
+fn ends_text(rest: str) -> bool {
+    if is_blank(rest) { return true }
+    let b = rest.byte(0)
+    if b == ' ' { return rest.byte(1) == '.' || rest.byte(1) == '?' || rest.byte(1) == ')' }
+    b == ';' || b == ',' || b == ')' || b == ']' || b == '}' || rest.starts_with("->") || (b == '.' && rest.len() > 1 && rest.byte(1) != ' ')
 }
 
 fn word_stop(s: str, from: u64) -> u64 {
@@ -188,7 +200,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
     if x.contexts[stack[stack.len() - 1]].label && stack.len() > 1 {
         let z = word_stop(s, edge)
         // Without the word, as in Markdown, a line with nothing else than a word ends it.
-        if z > edge && (if label == 0 { is_tail(s, z) } else { label_mark(s[edge..z]) == label }) {
+        if z > edge && (if label == 0 { is_tail(s, z) } else { label_mark(s[edge..z]) == label && ends_text(s[z..s.len()]) }) {
             paint(z, Ink.Mauve, Face.Plain, start, mut out)
             stack.truncate(stack.len() - 1)
             i = z
@@ -213,7 +225,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
             let next = FAR
             let leave = false
             for r in c.rules {
-                if !s[i..s.len()].starts_with(r.at) || (r.first && i != edge) { continue }
+                if !s[i..s.len()].starts_with(r.at) || (r.first && i != edge) || (r.alone && i > 0 && class_at(s, i - 1) == 1) { continue }
                 let z = i + r.at.len()
                 // `@if` is not the start of `@iffy`.
                 if !r.word && class_at(r.at, r.at.len() - 1) == 1 && class_at(s, z) == 1 { continue }

@@ -1,0 +1,201 @@
+# Plugins
+
+A plugin is a folder with a manifest, `plugin.toml`, that says what it adds. Colours, language servers and formatters need no code. For commands of its own it has a small Lua file, `main.lua`.
+
+```sh
+ven plugin add chriha/venule-php    # from GitHub; an https or ssh address works too
+ven plugin add ~/code/my-plugin     # links your own folder, for writing one
+ven plugin update                   # newer versions, only when you ask
+ven plugin list
+ven plugin remove venule-php
+ven plugin test ~/code/my-plugin    # runs its tests
+```
+
+Plugins live in `~/.config/venule/plugins`. `plugins.toml` beside it remembers where each came from and its exact commit.
+
+## Your settings
+
+`config.toml` has the last word on every plugin:
+
+```toml
+[plugins.venule-php]
+enabled = true
+server = "intelephense"         # one of its servers, or "off"
+strict_types = true             # the plugin's own settings
+
+[plugins.venule-php.keys]
+test_here = "at"                # Space a t; "" takes the shortcut away
+
+[plugins.venule-php.servers.intelephense]
+program = "/opt/homebrew/bin/intelephense"
+args = ["--stdio"]
+settings = { intelephense = { environment = { phpVersion = "8.4.0" } } }
+```
+
+If a shortcut is taken already, Venule's own stays and a message says so.
+
+## plugin.toml
+
+```toml
+name = "my-plugin"
+version = "0.1.0"
+about = "What it is for"
+api = 1
+
+# The only programs its Lua code may run. One with a slash is in the project.
+programs = ["php", "vendor/bin/phpunit"]
+
+# A project is the nearest folder with one of these files. Without one it is the open folder.
+root = ["composer.json"]
+```
+
+| Table | Keys |
+| --- | --- |
+| `[[language]]` | `name`, `files` (`"*.php"` or a whole name), `syntax`, `ink` (its colour in the status line), `comment` (`"//"`, or `"<!-- -->"` for two sides), `indent_end` and `indent_start` (a line that ends or starts with one of these indents the next) |
+| `[[server]]` | `name`, `program`, `args`, `languages` (`{ php = "php" }`: Venule's name, then the server's), `root`, `options`, `settings`, `install` (shown if the program is missing) |
+| `[[formatter]]` | `program`, `args`, `languages`, `config`. It gets the text as input and prints it formatted. `{file}` in `args` is the path. It is used if the project has one of the files in `config` |
+| `[[command]]` | `title`, `run` (a function in `main.lua`), `name` (for `:name`), `menu` (the keys after `Space`, such as `"at"`), `hint` (the label there), `languages` (none means everywhere) |
+| `[[on]]` | `event` (`open`, `save` or `create`), `languages`, `run` |
+| `[[setting]]` | `name`, `default` |
+
+The first `[[server]]` is used unless the settings name another one.
+
+## Syntax files
+
+A syntax file is a list of contexts, such as code, a string or a comment. The first one is where a file starts.
+
+```toml
+[[context]]
+name = "code"
+numbers = "peach"       # and `calls`, `types` (words with a capital), `marks` (the rest)
+rules = [
+  { at = "//", line = true, ink = "dim" },
+  { at = '"', enter = "text", ink = "green" },
+  { at = "$", word = true, ink = "red" },
+]
+[context.words]
+mauve = "if else return function"
+
+[[context]]
+name = "text"
+ink = "green"
+end = '"'
+escape = '\'
+rules = [{ at = "$", word = true, ink = "text" }]
+```
+
+A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with) and `any_case = true` (for its words).
+
+A rule starts with the text in `at`. The first rule that fits counts.
+
+| Key | Meaning |
+| --- | --- |
+| `ink`, `face` | the colour of what the rule takes |
+| `word` | take the word after it along; without one the rule does not fit |
+| `line`, `stop` | take the rest of the line along, up to `stop` |
+| `enter`, `leave` | go into another context, or out of this one |
+| `args` | go into this context if a `(` follows |
+| `text`, `raw` | go into this context for `<<<NAME`, or for `<<<'NAME'` |
+| `first` | only as the first text of a line |
+| `alone` | not right after a letter, a digit or `_` |
+
+Colours are the names of Catppuccin: `text sub dim red peach yellow green teal sky blue mauve pink`. A file can build on another one with `base = "php.toml"`: contexts with the same name replace its own.
+
+## main.lua
+
+The file returns a table with the functions that the manifest names. It is loaded when one of them is first needed. A function gets the file it is about.
+
+```lua
+local my = {}
+
+function my.count_words(file)
+  local _, n = file:text():gsub("%S+", "")
+  ven.say(file.path .. " has " .. n .. " words")
+end
+
+return my
+```
+
+Rows and columns count from 1, and columns count bytes. An `end_col` is the first column after the text. Paths are given from the project's folder.
+
+| A file | |
+| --- | --- |
+| `file.path`, `file.language` | |
+| `file:line(row)`, `file:rows()`, `file:text()` | a line (`nil` after the last), how many there are, everything |
+| `file:cursor()` | `{ row, col }` |
+| `file:selection()` | `{ row, col, end_row, end_col, text }`, or `nil` |
+| `file:edit(changes)` | change it, as one step for `u` |
+
+| Everything else | |
+| --- | --- |
+| `ven.file()` | the file on screen |
+| `ven.read(path)`, `ven.exists(path)` | the text of a file (`nil` if there is none), whether there is one |
+| `ven.find(pattern)` | paths that match, such as `"tests/**/*Test.php"`, without what git ignores |
+| `ven.edit({ [path] = changes })` | change several files, as one step for `u` |
+| `ven.create(path, text)` | open a new file with this text, not saved yet |
+| `ven.open(path, row, col)` | show a file |
+| `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }` |
+| `ven.problems(source, list)` | mark lines; replaces what `source` reported before |
+| `ven.ask(title, done, text)` | ask for a line of text |
+| `ven.pick(title, items, done)` | offer a list of texts or of `{ title, note }` |
+| `ven.say(text, tone)` | a message; `tone` is `"good"`, `"bad"` or nothing |
+| `ven.panel(title, lines, "keep")` | show longer text; with `"keep"` it waits for `Space o` |
+| `ven.setting(name)` | one of the plugin's settings |
+| `ven.json(text)` | JSON as Lua tables, or `nil` |
+
+**Changes** are one or a list of these:
+
+```lua
+{ row = 3, col = 5, end_row = 3, end_col = 9, text = "new" }   -- text from here to there
+{ row = 3, end_row = 5, lines = { "one", "two" } }             -- whole lines
+{ row = 3, end_row = 2, lines = { "above line 3" } }           -- new lines
+```
+
+All of them count from the text as it was. They are applied after the function returns, all or none. If you changed the file in the meantime, nothing is changed and a message says so.
+
+**Problems** are `{ path, row, message }`, with `col`, `end_col` and `level` (`"error"`, `"warning"`, `"hint"`) if you know them.
+
+**Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start.
+
+## Rules
+
+- No plugin code runs while you type or while the screen is drawn. What is done in the meantime waits until you leave insert mode.
+- Nothing waits for anything: programs, questions and lists take a function to call when they are done.
+- A call that takes more than 5 million steps or 32 MB is ended, and the message names the plugin.
+- A call that fails changes nothing. The message has the line in `main.lua`.
+- Lua reads only files in the project and runs only the programs in `programs`. There is no `io`, `os` or `require`, and there are no coroutines.
+- Before the first program starts in a folder, Venule asks. The answers are in `folders.toml` beside the settings.
+- What a plugin does because of an event causes no more events.
+
+The limits are for the Lua code. A program or a server that a plugin starts has the same rights as you.
+
+`api = 1` stays valid: new functions are added to it, and a change that would break plugins becomes `api = 2`.
+
+## Tests
+
+`ven plugin test` runs every `tests/*.toml` in the plugin's folder. The files exist only in memory, and no program really runs.
+
+```toml
+[[test]]
+name = "counts the words"
+open = "a.txt:1"
+keys = " aw"                    # like in Venule: <Enter>, <Esc>, <C-r>
+config = ""                     # a config.toml, if the test needs one
+
+[test.files]
+"a.txt" = "one two\n"
+
+[test.expect]
+message = "a.txt has 2 words"
+```
+
+If the keys run programs, the test names each of them in order and says what it prints:
+
+```toml
+[[test.runs]]
+command = "vendor/bin/phpunit --filter adds"
+code = 1
+out = "1 test failed"
+```
+
+`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).

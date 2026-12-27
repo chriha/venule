@@ -75,9 +75,9 @@ function ven.setting(name) return host("setting", need(name, "string", "The name
 function ven.open(path, row, col) act({ kind = "open", path = need(path, "string", "The path"), row = row or 0, col = col or 1 }) end
 function ven.create(path, text) act({ kind = "create", path = need(path, "string", "The path"), text = need(text or "", "string", "The text") }) end
 function ven.say(text, tone) act({ kind = "say", text = tostring(text), tone = tone or "" }) end
-function ven.panel(title, lines)
+function ven.panel(title, lines, output)
   if type(lines) == "table" then lines = table.concat(lines, "\n") end
-  act({ kind = "panel", title = need(title, "string", "The title"), text = need(lines, "string", "What a panel shows") })
+  act({ kind = "panel", title = need(title, "string", "The title"), text = need(lines, "string", "What a panel shows"), output = output or "show" })
 end
 function ven.problems(source, list)
   need(list, "table", "The list of problems")
@@ -445,12 +445,15 @@ fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std
                 e.leave_mark()
                 if text_in(a, "kind") == "create" { e.create_file(to, text_in(a, "text")); continue }
                 if !e.open(to) { continue }
+                e.shell.on = false
                 let r = number_in(a, "row")
                 if r > 0 { e.go_to(r - 1, std.num.max(number_in(a, "col"), 1) - 1) }
             },
             "panel" => {
                 if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); continue }
-                e.shell = Shell { on: true, line: text_in(a, "title"), lines: split_lines(text_in(a, "text").trim_end()), follow: false, good: true }
+                let panel: Vec<str> = []
+                for l in split_lines(text_in(a, "text").trim_end()) { panel.push(plain_line(l)) }
+                e.shell = Shell { on: text_in(a, "output") != "keep", line: text_in(a, "title"), lines: panel, follow: false, good: true }
             },
             "problems" => {
                 let from = text_in(a, "source")
