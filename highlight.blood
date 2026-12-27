@@ -1,0 +1,352 @@
+/// Colours for one line at a time, for JSON, TOML, YAML and Markdown. What a line needs to know
+/// about the ones above it (inside a code block, inside a long string) is one number, its state.
+namespace venule
+
+@derive(Copy, Eq, Show)
+pub enum Lang { Text, Json, Toml, Yaml, Markdown }
+
+@derive(Copy, Eq, Show)
+pub enum Face { Plain, Bold, Italic, Under }
+
+/// The colour of a line up to byte `to`, from where the one before it ended.
+@derive(Copy)
+pub struct Seg { pub to: u64, pub ink: Ink, pub face: Face = Face.Plain }
+
+pub fn lang_of(path: str) -> Lang {
+    let name = name_of(path)
+    let dot = name.rfind(".") ?? FAR
+    if dot == FAR { return Lang.Text }
+    lang_named(name[dot + 1..name.len()])
+}
+
+fn lang_named(name: str) -> Lang {
+    match name {
+        "json" | "jsonc" | "json5" | "webmanifest" => Lang.Json,
+        "toml" => Lang.Toml,
+        "yaml" | "yml" => Lang.Yaml,
+        "md" | "markdown" => Lang.Markdown,
+        _ => Lang.Text,
+    }
+}
+
+pub fn Lang.name(l: Lang) -> str { match l { .Text => "text", .Json => "json", .Toml => "toml", .Yaml => "yaml", .Markdown => "markdown" } }
+pub fn Lang.ink(l: Lang) -> Ink { match l { .Text => Ink.Dim, .Json => Ink.Yellow, .Toml => Ink.Peach, .Yaml => Ink.Mauve, .Markdown => Ink.Sky } }
+
+const FENCE: u32 = 0x100_0000
+
+/// Fills `out` so that it covers all of line `s` and returns the state of the next line.
+pub fn highlight(s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
+    let from = out.len()
+    let next = colour(s, lang, state, mut out)
+    if !s.is_empty() && (out.len() == from || out[out.len() - 1].to < s.len()) { rest(s, Ink.Text, mut out) }
+    next
+}
+
+fn colour(s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
+    match lang {
+        .Text => { rest(s, Ink.Text, mut out); 0 },
+        .Json => { values(s, 0, true, mut out); 0 },
+        .Toml => toml(s, state, mut out),
+        .Yaml => yaml(s, state, mut out),
+        .Markdown => markdown(s, state, mut out),
+    }
+}
+
+fn rest(s: str, ink: Ink, mut out: Vec<Seg>) { out.push(Seg { to: s.len(), ink }) }
+
+fn at_space(s: str, i: u64) -> bool { i >= s.len() || s.byte(i) == 32 || s.byte(i) == 9 }
+
+fn is_digit(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' }
+
+/// Past the end of the string that opens at `i`.
+fn string_end(s: str, i: u64) -> u64 {
+    let q = s.byte(i)
+    let j = i + 1
+    while j < s.len() {
+        let x = s.byte(j)
+        if x == '\\' && q == '"' { j += 2; continue }
+        if x == q { return j + 1 }
+        j += 1
+    }
+    s.len()
+}
+
+/// Strings, numbers, words and punctuation from byte `i` on. With `json`, a string before a
+/// colon is a key and comments start with `//`; otherwise they start with `#`.
+fn values(s: str, from: u64, json: bool, mut out: Vec<Seg>) {
+    let i = from
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == '"' || (x == '\'' && !json) {
+            i = string_end(s, i)
+            let j = i
+            while json && j < s.len() && class_at(s, j) == 0 { j += 1 }
+            out.push(Seg { to: i, ink: if json && j < s.len() && s.byte(j) == ':' { Ink.Blue } else { Ink.Green } })
+            continue
+        }
+        if (x == '#' && !json && (i == 0 || at_space(s, i - 1))) || (json && x == '/' && i + 1 < s.len() && s.byte(i + 1) == '/') {
+            out.push(Seg { to: s.len(), ink: Ink.Dim, face: Face.Italic })
+            return
+        }
+        let j = i + 1
+        if is_digit(s, i) || ((x == '-' || x == '+') && is_digit(s, i + 1)) {
+            while j < s.len() && (class_at(s, j) == 1 || s.byte(j) == '.' || s.byte(j) == ':' || ((s.byte(j) == '-' || s.byte(j) == '+') && is_digit(s, j + 1))) { j += 1 }
+            out.push(Seg { to: j, ink: Ink.Peach })
+        } else if class_at(s, i) == 1 {
+            while j < s.len() && class_at(s, j) == 1 { j += 1 }
+            let w = s[i..j]
+            out.push(Seg { to: j, ink: if w == "true" || w == "false" || w == "null" || w == "yes" || w == "no" { Ink.Mauve } else { Ink.Text } })
+        } else if class_at(s, i) == 0 {
+            while j < s.len() && class_at(s, j) == 0 { j += 1 }
+            out.push(Seg { to: j, ink: Ink.Text })
+        } else {
+            out.push(Seg { to: j, ink: match x { '{' | '}' | '[' | ']' | ',' | ':' | '=' | '|' | '>' | '&' | '*' => Ink.Dim, _ => Ink.Text } })
+        }
+        i = j
+    }
+}
+
+/// The bytes of the key in `key = value`, if the line has one.
+pub fn toml_key(s: str) -> Option<(u64, u64)> {
+    let a = indent_of(s)
+    let i = a
+    let z = a
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == '=' { return if z > a { .Some((a, z)) } else { .None } }
+        if x == '"' || x == '\'' { i = string_end(s, i); z = i; continue }
+        if class_at(s, i) == 1 || x == '.' || x == '-' { z = i + 1 } else if !at_space(s, i) { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Inside `"""` or `'''` the state is 1 or 2.
+fn toml(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    if state != 0 {
+        let end = s.find(if state == 1 { "\"\"\"" } else { "'''" }) ?? FAR
+        if end == FAR { rest(s, Ink.Green, mut out); return state }
+        out.push(Seg { to: end + 3, ink: Ink.Green })
+        values(s, end + 3, false, mut out)
+        return 0
+    }
+    let a = indent_of(s)
+    let from: u64 = 0
+    if a < s.len() && s.byte(a) == '[' && toml_key(s) is .None {
+        let b = if a + 1 < s.len() && s.byte(a + 1) == '[' { a + 2 } else { a + 1 }
+        let z = s.find_from("]", b) ?? FAR
+        // `[1, 2],` inside a longer array is not a table.
+        if z != FAR && a == 0 && b < z && (class_at(s, b) == 1 || s.byte(b) == '"' || b == 2) && (s.find_from(",", b) ?? FAR) > z {
+            out.push(Seg { to: b, ink: Ink.Dim })
+            out.push(Seg { to: z, ink: Ink.Yellow, face: Face.Bold })
+            from = z
+        }
+    }
+    if toml_key(s) is .Some((k, z)) {
+        out.push(Seg { to: k, ink: Ink.Text })
+        out.push(Seg { to: z, ink: Ink.Blue })
+        from = z
+        for (mark, inside) in [("\"\"\"", 1u32), ("'''", 2)] {
+            let open = s.find_from(mark, z) ?? FAR
+            if open != FAR && (s.find_from(mark, open + 3) ?? FAR) == FAR {
+                out.push(Seg { to: open, ink: Ink.Dim })
+                rest(s, Ink.Green, mut out)
+                return inside
+            }
+        }
+    }
+    values(s, from, false, mut out)
+    0
+}
+
+/// Where the text after `- ` starts, and the bytes of the key in `key: value`.
+pub fn yaml_key(s: str) -> (u64, Option<(u64, u64)>) {
+    let a = indent_of(s)
+    while a < s.len() && s.byte(a) == '-' && at_space(s, a + 1) {
+        a += 1
+        while a < s.len() && at_space(s, a) { a += 1 }
+    }
+    if a >= s.len() { return (a, .None) }
+    let i = a
+    let x = s.byte(a)
+    if x == '"' || x == '\'' { i = string_end(s, a) }
+    else if x == '#' || x == '{' || x == '[' || x == '|' || x == '>' { return (a, .None) }
+    while i < s.len() {
+        if s.byte(i) == ':' && at_space(s, i + 1) { return (a, if i > a { .Some((a, i)) } else { .None }) }
+        if s.byte(i) == '#' && at_space(s, i - 1) { break }
+        i += 1
+    }
+    (a, .None)
+}
+
+/// Inside a `|` or `>` block the state is 1 plus the indentation of its key.
+fn yaml(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    let ind = indent_of(s)
+    if state != 0 && (ind == s.len() || ind.to_u32() + 1 > state) { rest(s, Ink.Green, mut out); return state }
+    if s == "---" || s == "..." { rest(s, Ink.Dim, mut out); return 0 }
+    let (a, key) = yaml_key(s)
+    if a > ind { out.push(Seg { to: a, ink: Ink.Mauve }) } else if a > 0 { out.push(Seg { to: a, ink: Ink.Text }) }
+    let from = a
+    if key is .Some((_, z)) {
+        out.push(Seg { to: z, ink: Ink.Blue })
+        out.push(Seg { to: z + 1, ink: Ink.Dim })
+        from = z + 1
+    } else if a == ind { values(s, from, false, mut out); return 0 }
+    let v = from
+    while v < s.len() && at_space(s, v) { v += 1 }
+    if v == s.len() { if v > from { rest(s, Ink.Text, mut out) }; return 0 }
+    let x = s.byte(v)
+    if x == '|' || x == '>' { values(s, from, false, mut out); return ind.to_u32() + 1 }
+    let word = v
+    while word < s.len() && class_at(s, word) == 1 { word += 1 }
+    let w = s[v..word]
+    let plain = class_at(s, v) == 1 && !is_digit(s, v) && !(at_space(s, word) && (w == "true" || w == "false" || w == "null" || w == "yes" || w == "no"))
+    if !plain && x != '/' && x != '.' && x != '$' { values(s, from, false, mut out); return 0 }
+    let hash = s.find_from(" #", v) ?? s.len()
+    out.push(Seg { to: hash, ink: Ink.Green })
+    if hash < s.len() { out.push(Seg { to: s.len(), ink: Ink.Dim, face: Face.Italic }) }
+    0
+}
+
+/// Inside a code block the state is `FENCE`, its language, and that language's own state.
+fn markdown(s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    let ind = indent_of(s)
+    let body = s[ind..s.len()]
+    if body.starts_with("```") || body.starts_with("~~~") {
+        rest(s, Ink.Dim, mut out)
+        if state != 0 { return 0 }
+        let lang: u32 = match lang_named(body[3..body.len()].trim()) { .Json => 1u32, .Toml => 2, .Yaml => 3, _ => 0 }
+        return FENCE | (lang << 16)
+    }
+    if state != 0 {
+        let lang = match (state >> 16) & 255 { 1 => Lang.Json, 2 => Lang.Toml, 3 => Lang.Yaml, _ => Lang.Text }
+        return (state & 0xffff_0000) | (highlight(s, lang, state & 0xffff, mut out) & 0xffff)
+    }
+    let level: u64 = 0
+    while level < s.len() && s.byte(level) == '#' { level += 1 }
+    if level > 0 && level < 7 && at_space(s, level) {
+        out.push(Seg { to: level, ink: Ink.Dim })
+        out.push(Seg { to: s.len(), ink: match level { 1 => Ink.Red, 2 => Ink.Peach, 3 => Ink.Yellow, 4 => Ink.Green, 5 => Ink.Blue, _ => Ink.Mauve }, face: Face.Bold })
+        return 0
+    }
+    let i = ind
+    if i < s.len() {
+        let x = s.byte(i)
+        if x == '>' { i += 1 } else if (x == '-' || x == '*' || x == '+') && at_space(s, i + 1) { i += 1 }
+        else if is_digit(s, i) {
+            let j = i
+            while is_digit(s, j) { j += 1 }
+            if j < s.len() && s.byte(j) == '.' && at_space(s, j + 1) { i = j + 1 }
+        }
+        out.push(Seg { to: i, ink: if i > ind { Ink.Mauve } else { Ink.Text } })
+    }
+    inline(s, i, mut out)
+    0
+}
+
+/// Code, bold, italic and links.
+fn inline(s: str, start: u64, mut out: Vec<Seg>) {
+    let i = start
+    let from = i
+    while i < s.len() {
+        let x = s.byte(i)
+        let end = FAR
+        let ink = Ink.Green
+        let face = Face.Plain
+        if x == '`' { end = s.find_from("`", i + 1) ?? FAR; if end != FAR { end += 1 } }
+        else if x == '*' && i + 2 < s.len() && s.byte(i + 1) == '*' { end = s.find_from("**", i + 2) ?? FAR; ink = Ink.Peach; face = Face.Bold; if end != FAR { end += 2 } }
+        else if x == '*' && !at_space(s, i + 1) { end = s.find_from("*", i + 1) ?? FAR; ink = Ink.Pink; face = Face.Italic; if end != FAR { end += 1 } }
+        else if x == '[' {
+            let close = s.find_from("](", i) ?? FAR
+            let done = if close == FAR { FAR } else { s.find_from(")", close) ?? FAR }
+            if done != FAR {
+                if i > from { out.push(Seg { to: i, ink: Ink.Text }) }
+                out.push(Seg { to: close + 1, ink: Ink.Blue, face: Face.Under })
+                out.push(Seg { to: done + 1, ink: Ink.Dim })
+                i = done + 1
+                from = i
+                continue
+            }
+        }
+        if end == FAR { i += 1; continue }
+        if i > from { out.push(Seg { to: i, ink: Ink.Text }) }
+        out.push(Seg { to: end, ink, face })
+        i = end
+        from = i
+    }
+    if from < s.len() { rest(s, Ink.Text, mut out) }
+}
+
+/// Works out the state of the lines up to `r`. A far jump into a huge file starts a little above
+/// the screen instead, and can be wrong only inside a very long block.
+pub fn Buffer.know_states(mut b: Buffer, r: u64) {
+    let lang = lang_of(b.path)
+    if lang == Lang.Text || lang == Lang.Json { return }
+    let r = std.num.min(r, b.lines.len())
+    if b.states.is_empty() { b.states.push(0) }
+    let scratch: Vec<Seg> = []
+    if r > b.states.len() + 50_000 { while b.states.len() + 1000 < r { b.states.push(0) } }
+    while b.states.len() < r {
+        let i = b.states.len() - 1
+        scratch.clear()
+        b.states.push(highlight(b.lines[i], lang, b.states[i], mut scratch))
+    }
+}
+
+pub fn Buffer.state_at(b: Buffer, r: u64) -> u32 { if r < b.states.len() { b.states[r] } else { 0 } }
+
+/// The names of what the cursor is inside: headings, tables or keys, outermost first.
+pub fn Buffer.crumbs(b: Buffer) -> Vec<str> {
+    let out: Vec<str> = []
+    let lang = lang_of(b.path)
+    let r = b.cur.r
+    let least = r - std.num.min(r, 20_000)
+    match lang {
+        .Text => (),
+        .Markdown => {
+            let level: u64 = 7
+            let i = r + 1
+            while i > least && level > 1 {
+                i -= 1
+                let l: view str = b.lines[i]
+                if l.is_empty() || l.byte(0) != '#' || b.state_at(i) != 0 { continue }
+                let n: u64 = 0
+                while n < l.len() && l.byte(n) == '#' { n += 1 }
+                if n < level && at_space(l, n) { level = n; out.push(l[n..l.len()].trim()) }
+            }
+        },
+        .Toml => {
+            if toml_key(b.lines[r]) is .Some((k, z)) { out.push(b.lines[r][k..z].clone()) }
+            let i = r + 1
+            while i > least {
+                i -= 1
+                let l: view str = b.lines[i]
+                if l.is_empty() || l.byte(0) != '[' || b.state_at(i) != 0 { continue }
+                let table = l[0..l.find("]") ?? l.len()].clone()
+                out.push(table.replace("[", "").replace(".", " › "))
+                break
+            }
+        },
+        .Json | .Yaml => {
+            let depth = FAR
+            let i = r + 1
+            while i > least && depth > 0 {
+                i -= 1
+                let l: view str = b.lines[i]
+                let ind = indent_of(l)
+                if ind == l.len() || ind >= depth || (lang == Lang.Yaml && (l.byte(ind) == '#' || b.state_at(i) != 0)) { continue }
+                depth = ind
+                if lang == Lang.Yaml {
+                    let (_, key) = yaml_key(l)
+                    if key is .Some((k, z)) { let name = l[k..z].clone(); out.push(name.replace("\"", "")) }
+                } else if l.byte(ind) == '"' {
+                    let z = string_end(l, ind)
+                    let after = l[z..l.len()].trim_start()
+                    if after.starts_with(":") && z > ind + 1 { out.push(l[ind + 1..z - 1].clone()) }
+                }
+            }
+        },
+    }
+    out.reverse()
+    out
+}

@@ -1,0 +1,210 @@
+/// Presses keys in a file held in memory and compares the text. Keys with a name are written
+/// `<Esc>`, and a third of the cases also check the cursor.
+namespace venule
+
+fn typed(keys: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < keys.len() {
+        let end = if keys.byte(i) == '<' { keys.find_from(">", i) ?? FAR } else { FAR }
+        // `<<` and `< ` are the operator, not a name.
+        if end != FAR && end > i + 2 && class_at(keys, i + 1) == 1 {
+            out.push(keys[i + 1..end].clone())
+            i = end + 1
+        } else {
+            let j = next_char(keys, i)
+            out.push(keys[i..j].clone())
+            i = j
+        }
+    }
+    out
+}
+
+fn after(text: str, keys: str) -> Editor needs { std.sys.Fs } {
+    let e = Editor.new(Buffer.from_text("x.json", text))
+    for k in typed(keys) { e.key(k) }
+    e
+}
+
+fn expect(text: str, keys: str, want: str, cursor: str = "") needs { std.test.Asserts } {
+    provide { std.sys.MemFs } {
+        let e = after(text, keys)
+        let got = std.text.join(e.bufs[e.at].lines, "\n")
+        let cur = "${e.bufs[e.at].cur.r},${e.bufs[e.at].cur.c}"
+        std.test.assert_eq_str("text after $keys", got, want)
+        if !cursor.is_empty() { std.test.assert_eq_str("cursor after $keys", cur, cursor) }
+    }
+}
+
+test "words" {
+    expect("foo bar baz", "dw", "bar baz", "0,0")
+    expect("foo bar baz", "wdw", "foo baz")
+    expect("foo bar", "wdw", "foo ", "0,3")
+    expect("foo bar baz", "2dw", "baz")
+    expect("a b c d e", "2d2w", "e")
+    expect("foo bar", "cwxy<Esc>", "xy bar", "0,1")
+    expect("foo bar baz", "c2wx<Esc>", "x baz")
+    expect("foo bar", "de", " bar")
+    expect("foo bar", "$$db", "foo r")
+    expect("foo bar", "$$daw", "foo")
+    expect("a b c", "wcawX<Esc>", "a Xc")
+    expect("one\n\ntwo", "wx", "one\n\ntwo", "1,0")
+    expect("one\ntwo", "wwbx", "one\nwo")
+    expect("ab cd\nef", "3ex", "ab cd\ne")
+}
+
+test "lines" {
+    expect("a\nb\nc", "jdd", "a\nc", "1,0")
+    expect("a\nb\nc", "ddp", "b\na\nc", "1,0")
+    expect("a\nb\nc", "yyjp", "a\nb\na\nc")
+    expect("a\nb\nc", "yyP", "a\na\nb\nc", "0,0")
+    expect("a\nb\nc\nd", "3dd", "d")
+    expect("a\nb\nc", "Gdgg", "")
+    expect("one\ntwo", "dj", "")
+    expect("a\nb", "dk", "a\nb")
+    expect("a\nb", "J", "a b")
+    expect("a\n  b\nc", "3J", "a b c")
+    expect("a\nb", ">>", "  a\nb")
+    expect("  a", "<<", "a")
+    expect("a\nb", "2yyp", "a\na\nb\nb")
+    expect("a\nb\nc", ":3<Enter>x", "a\nb\n")
+    expect("a\nb\nc", "2Gx", "a\n\nc")
+}
+
+test "characters" {
+    expect("a,b", "dt,", ",b")
+    expect("a,b,c", "f,;x", "a,bc")
+    expect("a,b,c", "t,;x", "a,,c")
+    expect("a,b,c", "$$F,x", "a,bc")
+    expect("a b", "D", "")
+    expect("foo bar", "wD", "foo ")
+    expect("foo bar", "$$x", "foo ba")
+    expect("abcd", "3x", "d")
+    expect("foo", "rx", "xoo")
+    expect("foo", "~~", "FOo", "0,2")
+    expect("ab", "ylp", "aab")
+    expect("ab", "yl3p", "aaaab")
+}
+
+test "brackets, quotes and paragraphs" {
+    expect("a \"foo\" b", "ci\"x<Esc>", "a \"x\" b")
+    expect("a \"\" b", "ci\"x<Esc>", "a \"x\" b")
+    expect("a \"foo\" b", "da\"", "a  b")
+    expect("a(b c)d", "fbdi(", "a()d")
+    expect("f(a, g(b))", "%x", "f(a, g(b)")
+    expect("f(a, g(b))", "%d%", "f")
+    expect("{\n  a\n}", "jdi{", "{\n}")
+    expect("a(b)", "di(", "a()")
+    expect("a\n\nb", "d}", "\nb")
+    expect("a\nb\n\nc", "dap", "c")
+}
+
+test "undo, redo and repeat" {
+    expect("abc", "xu", "abc")
+    expect("abc", "xu<C-r>", "bc")
+    expect("abc", "xxuu", "abc")
+    expect("abc", "xxuuu<C-r><C-r>", "c")
+    expect("a\nb\nc", "jyyu", "a\nb\nc")
+    expect("foo", "ione<Enter>two <Esc>u", "foo")
+    expect("foo", "obar<Esc>uxu", "foo")
+    expect("a b c d", "dw.", "c d")
+    expect("foo\nfoo", "cwbar<Esc>j0.", "bar\nbar")
+    expect("a\nb\nc\nd", "ddj.", "b\nd")
+    expect("foo", "xu.", "oo")
+}
+
+test "insert" {
+    expect("abc def", "A!<Esc>", "abc def!")
+    expect("foo", "ihi <Esc>", "hi foo")
+    expect("foo", "oab<Esc>", "foo\nab")
+    expect("  foo", "Oab<Esc>", "  ab\n  foo")
+    expect("{", "oa<Esc>", "{\n  a")
+    expect("{", "o<Esc>", "{\n")
+    expect("foo bar", "w i<Esc>", "foo bar")
+    expect("foo", "Aab<BS>c<Esc>", "fooac")
+    expect("a\nb", "ji<BS><Esc>", "ab")
+    expect("foo bar", "A<C-w>x<Esc>", "foo x")
+    expect("  ", "A<BS>x<Esc>", "x")
+    expect("ab", "a<Tab><Esc>", "a  b")
+    expect("ab", "li<Left>x<Esc>", "xab")
+}
+
+test "selection" {
+    expect("foo bar", "vey", "foo bar", "0,0")
+    expect("foo bar", "ved", " bar")
+    expect("a\nb\nc", "Vjd", "c")
+    expect("foo bar", "yiwwviwp", "foo foo")
+    expect("foo bar", "yiwwviwpu", "foo bar")
+    expect("a\nb\nc", "yyjVp", "a\na\nc")
+    expect("foo bar", "veU", "FOO bar")
+    expect("foo bar", "vlod", "o bar")
+    expect("a\nb", "Vj>", "  a\n  b")
+    expect("a\nb\nc", "vjd", "\nc")
+}
+
+test "search and replace" {
+    expect("a b a b", "/b<Enter>x", "a  a b")
+    expect("a b a b", "/b<Enter>nx", "a b a ")
+    expect("a b a b", "/b<Enter>nnx", "a  a b")
+    expect("a b a b", "$$?a<Enter>x", "a b  b")
+    expect("Ab ab", "/ab<Enter>x", "Ab b")
+    expect("a\nb", "/zz<Esc>x", "\nb")
+    expect("foo foo", "*x", "foo oo")
+    expect("a b a", ":%s/a/x/g<Enter>", "x b x")
+    expect("a b a\na", ":s/a/x/<Enter>", "x b a\na")
+    expect("a1 b2", ":%s/([a-z])([0-9])/$$2$$1/g<Enter>", "1a 2b")
+    expect("a b a", ":%s/a/x/g<Enter>u", "a b a")
+    expect("abc", ":%s//x/<Enter>", "abc")
+}
+
+test "text that is not ASCII" {
+    expect("äöü", "lx", "äü", "0,2")
+    expect("äö üß", "dw", "üß")
+    expect("日本語", "$$x", "日本")
+    expect("äb", "a€<Esc>", "ä€b", "0,2")
+    expect("ä", "~", "Ä")
+    expect("öa", "fax", "ö")
+    expect("aä bä", "/ä<Enter>nx", "aä b")
+}
+
+test "json is laid out again" {
+    expect("{\"a\":[1,2.5e3],\"b\":{}, \"c\":\"x\\\"y\"}", " m", "{\n  \"a\": [\n    1,\n    2.5e3\n  ],\n  \"b\": {},\n  \"c\": \"x\\\"y\"\n}")
+    expect("{\"a\":1,}", " m", "{\"a\":1,}")
+    expect("[01]", " m", "[01]")
+}
+
+test "files open, save and close" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
+        std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("two\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt")
+        for k in typed("x fb.t") { e.key(k) }
+        e.key("Enter")
+        assert e.bufs[e.at].path == "b.txt" && e.bufs.len() == 2
+        for k in typed("dw:wq<Enter>") { e.key(k) }
+        assert std.sys.Fs.read_text("b.txt")? == "\n"
+        assert e.bufs.len() == 1 && !e.quit
+        for k in typed(":q<Enter>") { e.key(k) }
+        assert !e.quit && e.bufs[0].dirty()
+        for k in typed(" s:q<Enter>") { e.key(k) }
+        assert e.quit
+        assert std.sys.Fs.read_text("a.txt")? == "ne\n"
+    }
+}
+
+test "search in every file, and the tree" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("src")?
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
+        std.sys.Fs.write_atomic("src/b.txt", std.bytes.of_str("x\n  a Needle\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt")
+        for k in typed(" /needle<Enter>") { e.key(k) }
+        assert e.bufs[e.at].path == "src/b.txt" && e.bufs[e.at].cur == Pos { r: 1, c: 4 }
+        for k in typed(" e") { e.key(k) }
+        assert e.tree.on && e.tree.at == "src/b.txt" && e.tree.above.len() == 2
+        for k in typed("hjl") { e.key(k) }
+        assert !e.tree.on && e.bufs[e.at].path == "a.txt"
+    }
+}

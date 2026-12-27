@@ -1,0 +1,831 @@
+/// The editor: its state, and what each key does to it. Nothing here draws or reads a terminal,
+/// so a test can press keys and look at the text.
+///
+/// A key is a `str`: the character it types (`"a"`, `" "`, `"ä"`), or a name (`"Esc"`, `"Enter"`,
+/// `"BS"`, `"Tab"`, `"Up"`, `"C-r"`).
+namespace venule
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Normal, Insert, Visual, Lines }
+
+/// What the keys pressed so far are waiting for. The hint line reads this too.
+@derive(Copy, Eq, Show)
+pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace }
+
+pub enum Tone { Plain, Good, Bad }
+
+pub struct Search { pub q: str = "", pub back: bool = false, pub on: bool = false }
+
+pub struct Editor {
+    pub bufs: Vec<Buffer>,
+    /// The index in `bufs` of the file on screen.
+    pub at: u64 = 0,
+    pub mode: Mode = Mode.Normal,
+    pub anchor: Pos = Pos { r: 0, c: 0 },
+    /// Keys of a command that is not complete yet, what it waits for, and its operator.
+    pub keys: Vec<str> = [],
+    pub ask: Ask = Ask.Nothing,
+    pub op: str = "",
+    pub around: bool = false,
+    pub reg: str = "",
+    pub reg_line: bool = false,
+    pub search: Search = Search {},
+    /// Every match of `search` in the file, for the buffer state `hits_for`.
+    pub hits: Vec<Pos> = [],
+    pub hits_for: str = "",
+    pub last_find: str = "",
+    pub last_char: str = "",
+    /// Keys of the change `.` repeats, and of the one being typed now.
+    pub change: Vec<str> = [],
+    pub rec: Vec<str> = [],
+    pub rec_on: bool = false,
+    pub rec_ver: u64 = 0,
+    pub flash: Option<Span> = .None,
+    pub msg: str = "",
+    pub tone: Tone = Tone.Plain,
+    pub theme: u64 = 0,
+    pub relative: bool = true,
+    pub hints: bool = true,
+    /// Set once the keys have paused long enough for the panel of possible next keys.
+    pub panel: bool = false,
+    pub view_h: u64 = 20,
+    pub over: Option<Over> = .None,
+    pub tree: Tree = Tree {},
+    pub root: str = "",
+    pub files: Vec<str> = [],
+    pub texts: Vec<str> = [],
+    pub quit: bool = false,
+}
+
+pub fn Editor.new(move b: Buffer) -> Editor { Editor { bufs: [move b] } }
+
+/// What a finished command does. `Wait` is the exception: it needs another key.
+enum Act {
+    Wait { ask: Ask },
+    Run { cmd: Cmd },
+    Move { k: str, n: u64, x: str },
+    Operate { k: str, n: u64, x: str },
+    OperateLines { n: u64 },
+    OperateObject { k: str },
+    SelectObject { k: str },
+    Selection { k: str },
+    Scroll { k: str },
+    Plain { k: str, n: u64, x: str },
+}
+
+pub fn Editor.say(mut e: Editor, move msg: str, move tone: Tone) { e.msg = msg; e.tone = tone }
+
+pub fn is_text(k: str) -> bool { !k.is_empty() && next_char(k, 0) == k.len() }
+
+priv fn is_escape(k: str) -> bool { k == "Esc" || k == "C-c" || k == "C-[" }
+
+priv fn is_op(k: str) -> bool { k == "d" || k == "c" || k == "y" || k == ">" || k == "<" }
+
+priv fn is_motion(k: str) -> bool {
+    match k {
+        "h" | "l" | "j" | "k" | "w" | "b" | "e" | "0" | "^" | "_" | "$" | "G" | "{" | "}" | "%" | "n" | "N" | "*" | ";" | ","
+            | "Left" | "Right" | "Up" | "Down" | "Home" | "End" | "Enter" | "BS" => true,
+        _ => false,
+    }
+}
+
+// --- One key in ---
+
+pub fn Editor.key(mut e: Editor, k: str) needs { std.sys.Fs } { e.press(k, false) }
+
+fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
+    if e.over is .None && e.mode != Mode.Insert { e.say("", Tone.Plain) }
+    e.flash = .None
+    if e.over is .Some(_) { e.over_key(k); return }
+    if e.tree.on { e.tree_key(k); return }
+    if e.mode == Mode.Insert {
+        if e.rec_on && !replay { e.rec.push(k.clone()) }
+        e.insert_key(k)
+        if e.mode == Mode.Normal && !replay { e.keep_change() }
+        return
+    }
+    if is_escape(k) {
+        if e.keys.is_empty() && e.mode == Mode.Normal { e.search.on = false }
+        e.mode = Mode.Normal
+        e.drop_keys()
+        e.rec_on = false
+        e.clamp()
+        return
+    }
+    if !replay && e.keys.is_empty() && e.mode == Mode.Normal {
+        e.rec.clear()
+        e.rec_on = true
+        e.rec_ver = e.bufs[e.at].ver
+    }
+    if e.rec_on && !replay { e.rec.push(k.clone()) }
+    e.keys.push(k.clone())
+    let was_normal = e.mode == Mode.Normal
+    let act = e.parse()
+    if act is .Some(.Wait { ask }) { e.ask = ask; return }
+    let typed = std.text.join(e.keys, "")
+    let op = e.op.clone()
+    let around = e.around
+    e.drop_keys()
+    let .Some(todo) = move act else {
+        if was_normal { e.rec_on = false }
+        e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
+        return
+    }
+    // Undo, redo and `.` change the text without being changes to repeat.
+    let repeats = match todo { .Plain { k: x, .. } => !(x == "u" || x == "C-r" || x == "."), .Run { .. } => false, _ => true }
+    let keeps_want = match todo { .Move { .. } => true, .Plain { k: x, .. } => x == "C-d" || x == "C-u", _ => false }
+    e.perform(move todo, op, around)
+    if e.quit { return }
+    e.clamp()
+    if !keeps_want { e.set_want() }
+    if !replay && e.rec_on && e.mode == Mode.Normal {
+        if repeats { e.keep_change() } else { e.rec_on = false }
+    }
+}
+
+fn Editor.drop_keys(mut e: Editor) { e.keys.clear(); e.ask = Ask.Nothing; e.op = ""; e.panel = false }
+
+fn Editor.keep_change(mut e: Editor) {
+    if e.rec_on && e.bufs[e.at].ver != e.rec_ver { e.change = e.rec.clone() }
+    e.rec_on = false
+}
+
+/// Reads `keys` from the start: the same grammar for a complete command and a half-typed one.
+fn Editor.parse(mut e: Editor) -> Option<Act> {
+    let i: u64 = 0
+    let count = read_count(e.keys, mut i)
+    if i == e.keys.len() { return .Some(.Wait { ask: Ask.Count }) }
+    let k = e.keys[i].clone()
+    i += 1
+    let next = e.keys.get_cloned(i)
+    let visual = e.mode != Mode.Normal
+    if k == " " {
+        let .Some(x) = next else { return .Some(.Wait { ask: Ask.Menu }) }
+        for c in COMMANDS { if c.menu == x { return .Some(.Run { cmd: c.cmd }) } }
+        return .None
+    }
+    if visual {
+        match k {
+            "i" | "a" => {
+                e.around = k == "a"
+                let .Some(x) = next else { return .Some(.Wait { ask: Ask.Object }) }
+                return .Some(.SelectObject { k: x })
+            },
+            "d" | "x" | "c" | "s" | "y" | ">" | "<" | "~" | "J" | "u" | "U" | "p" | "o" | "v" | "V" => return .Some(.Selection { k }),
+            _ => (),
+        }
+    } else if is_op(k) {
+        e.op = k.clone()
+        let more = read_count(e.keys, mut i)
+        if i == e.keys.len() { return .Some(.Wait { ask: Ask.Operator }) }
+        let n = if count > 0 && more > 0 { std.num.min(count * more, FAR) } else { count + more }
+        let m = e.keys[i].clone()
+        i += 1
+        if m == k { return .Some(.OperateLines { n }) }
+        if m == "i" || m == "a" {
+            e.around = m == "a"
+            let .Some(x) = e.keys.get_cloned(i) else { return .Some(.Wait { ask: Ask.Object }) }
+            return .Some(.OperateObject { k: x })
+        }
+        return match e.parse_motion(m, i)? {
+            .Move { k: to, x, .. } => .Some(.Operate { k: to, n, x }),
+            other => .Some(other),
+        }
+    } else {
+        match k {
+            "r" => {
+                let .Some(x) = next else { return .Some(.Wait { ask: Ask.Replace }) }
+                return .Some(.Plain { k, n: count, x })
+            },
+            "i" | "a" | "I" | "A" | "o" | "O" | "x" | "Del" | "s" | "S" | "D" | "C" | "Y" | "p" | "P" | "u" | "C-r" | "J" | "~" | "v" | "V" | "." =>
+                return .Some(.Plain { k, n: count, x: "" }),
+            _ => (),
+        }
+    }
+    match k {
+        "z" => {
+            let .Some(x) = next else { return .Some(.Wait { ask: Ask.Scroll }) }
+            if x == "z" || x == "t" || x == "b" { .Some(.Scroll { k: x }) } else { .None }
+        },
+        "/" | "?" | "C-d" | "C-u" => .Some(.Plain { k, n: count, x: "" }),
+        ":" => .Some(.Run { cmd: Cmd.Commands }),
+        "C-s" => .Some(.Run { cmd: Cmd.Save }),
+        _ => match e.parse_motion(k, i)? {
+            .Move { k: to, x, .. } => .Some(.Move { k: to, n: count, x }),
+            other => .Some(other),
+        },
+    }
+}
+
+fn Editor.parse_motion(e: Editor, k: str, i: u64) -> Option<Act> {
+    let next = e.keys.get_cloned(i)
+    match k {
+        "g" => {
+            let .Some(x) = next else { return .Some(.Wait { ask: Ask.Go }) }
+            if x == "g" { .Some(.Move { k: "gg", n: 0, x: "" }) } else { .None }
+        },
+        "f" | "t" | "F" | "T" => {
+            let .Some(x) = next else { return .Some(.Wait { ask: Ask.Char }) }
+            if is_text(x) { .Some(.Move { k: k.clone(), n: 0, x }) } else { .None }
+        },
+        _ => if is_motion(k) { .Some(.Move { k: k.clone(), n: 0, x: "" }) } else { .None },
+    }
+}
+
+priv fn read_count(keys: Vec<str>, mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < keys.len() && keys[i].len() == 1 {
+        let d = keys[i].byte(0)
+        if d < '0' || d > '9' || (d == '0' && n == 0) { break }
+        n = std.num.min(n * 10 + (d - '0').to_u64(), 1_000_000)
+        i += 1
+    }
+    n
+}
+
+// --- Where the cursor may be ---
+
+pub fn Editor.clamp(mut e: Editor) {
+    e.bufs[e.at].clamp(e.mode == Mode.Insert)
+}
+
+fn Buffer.clamp(mut b: Buffer, insert: bool) {
+    b.cur.r = std.num.min(b.cur.r, b.last())
+    let end = if insert { b.lines[b.cur.r].len() } else { last_char(b.lines[b.cur.r]) }
+    b.cur.c = b.lines[b.cur.r].floor_char_boundary(std.num.min(b.cur.c, end))
+}
+
+pub fn Editor.set_want(mut e: Editor) {
+    let want = display_col(e.bufs[e.at].line(), e.bufs[e.at].cur.c)
+    e.bufs[e.at].want = want
+}
+
+pub fn Editor.go(mut e: Editor, to: Pos) { e.bufs[e.at].cur = to }
+
+fn Editor.to_text_start(mut e: Editor) {
+    let c = first_text(e.bufs[e.at].line())
+    e.bufs[e.at].cur.c = c
+}
+
+// --- Commands ---
+
+fn Editor.perform(mut e: Editor, move act: Act, op: str, around: bool) needs { std.sys.Fs } {
+    let b = e.at
+    match act {
+        .Wait { .. } => (),
+        .Run { cmd } => e.run(cmd),
+        .Move { k, n, x } => {
+            let .Some(g) = e.motion(k, n, x, false) else { return }
+            e.go(Pos { r: g.r, c: g.c })
+            if g.end { e.bufs[b].want = FAR } else if !g.vert { e.set_want() }
+        },
+        .Operate { k, n, x } => {
+            let to = k.clone()
+            // `cw` changes the word and leaves the space after it alone.
+            if op == "c" && k == "w" && class_at(e.bufs[b].line(), e.bufs[b].cur.c) != 0 {
+                if n < 2 {
+                    let s = e.bufs[b].object(false, "w")
+                    if s is .Some(w) { e.apply(op, Span { a: e.bufs[b].cur, z: w.z }) }
+                    return
+                }
+                to = "e"
+            }
+            let .Some(g) = e.motion(to, n, x, true) else { return }
+            e.operate(op, g)
+        },
+        .OperateLines { n } => {
+            let r = e.bufs[b].cur.r
+            let z = std.num.min(e.bufs[b].last(), r + std.num.max(n, 1) - 1)
+            e.apply(op, Span { a: Pos { r, c: 0 }, z: Pos { r: z, c: 0 }, line: true })
+        },
+        .OperateObject { k } => {
+            let .Some(s) = e.bufs[b].object(around, k) else { return }
+            if s.a == s.z && !s.line {
+                if op == "c" { e.go(s.a); e.start_insert() }
+                return
+            }
+            e.apply(op, s)
+        },
+        .SelectObject { k } => {
+            let .Some(s) = e.bufs[b].object(around, k) else { return }
+            if s.a == s.z && !s.line { return }
+            e.anchor = s.a
+            if s.line { e.mode = Mode.Lines; e.go(s.z) } else { e.go(Pos { r: s.z.r, c: prev_char(e.bufs[b].lines[s.z.r], s.z.c) }) }
+        },
+        .Selection { k } => e.selection_key(k),
+        .Scroll { k } => {
+            let r = e.bufs[b].cur.r
+            let up = match k { "t" => 0, "b" => e.view_h - 1, _ => e.view_h / 2 }
+            e.bufs[b].top = r - std.num.min(r, up)
+        },
+        .Plain { k, n, x } => e.plain(k, n, x),
+    }
+}
+
+/// Every motion, with the ones that also remember something: searches and `f` with its kin.
+fn Editor.motion(mut e: Editor, k: str, n: u64, x: str, op: bool) -> Option<Goal> {
+    match k {
+        "f" | "t" | "F" | "T" => {
+            e.last_find = k.clone()
+            e.last_char = x.clone()
+            e.bufs[e.at].find_char(k, n, x, false)
+        },
+        ";" | "," => {
+            if e.last_find.is_empty() { return .None }
+            let f = e.last_find.clone()
+            if k == "," { f = match f { "f" => "F", "F" => "f", "t" => "T", _ => "t" } }
+            e.bufs[e.at].find_char(f, n, e.last_char, true)
+        },
+        "n" | "N" => {
+            if e.search.q.is_empty() { e.say("Search first with /", Tone.Bad); return .None }
+            let p = e.bufs[e.at].cur
+            for _ in 0..std.num.max(n, 1) {
+                let .Some(m) = e.bufs[e.at].find_match(e.search.q, p, e.search.back != (k == "N")) else {
+                    e.say("No match for “${e.search.q}”", Tone.Bad)
+                    return .None
+                }
+                p = m
+            }
+            e.search.on = true
+            .Some(Goal { r: p.r, c: p.c })
+        },
+        "*" => {
+            let cur = e.bufs[e.at].cur
+            if class_at(e.bufs[e.at].line(), cur.c) != 1 { return .None }
+            let w = e.bufs[e.at].object(false, "w")?
+            e.search = Search { q: e.bufs[e.at].line()[w.a.c..w.z.c].clone(), on: true }
+            let p = e.bufs[e.at].find_match(e.search.q, cur, false)?
+            .Some(Goal { r: p.r, c: p.c })
+        },
+        _ => e.bufs[e.at].motion(k, n, op),
+    }
+}
+
+/// Turns the motion's goal into the stretch of text an operator works on.
+fn Editor.operate(mut e: Editor, op: str, g: Goal) {
+    let cur = e.bufs[e.at].cur
+    let to = Pos { r: g.r, c: g.c }
+    let (a, z) = if before(to, cur) { (to, cur) } else { (cur, to) }
+    if g.line || op == ">" || op == "<" {
+        e.apply(op, Span { a: Pos { r: a.r, c: 0 }, z: Pos { r: z.r, c: 0 }, line: true })
+        return
+    }
+    if g.inc { z.c = next_char(e.bufs[e.at].lines[z.r], z.c) }
+    else if z.c == 0 && z.r > a.r {
+        // Ending at the start of a line means ending on the line before; if nothing but
+        // indentation stands before the start, whole lines are meant.
+        if op != "c" && indent_of(e.bufs[e.at].lines[a.r]) >= a.c {
+            e.apply(op, Span { a: Pos { r: a.r, c: 0 }, z: Pos { r: z.r - 1, c: 0 }, line: true })
+            return
+        }
+        z = Pos { r: z.r - 1, c: e.bufs[e.at].lines[z.r - 1].len() }
+    }
+    if a == z {
+        if op == "c" { e.start_insert() }
+        return
+    }
+    e.apply(op, Span { a, z })
+}
+
+pub fn Buffer.text_of(b: Buffer, s: Span) -> str {
+    if !s.line && s.a.r == s.z.r { return b.lines[s.a.r][s.a.c..s.z.c].clone() }
+    let out: Vec<str> = []
+    for r in s.a.r..s.z.r + 1 {
+        let l: view str = b.lines[r]
+        let from = if !s.line && r == s.a.r { s.a.c } else { 0 }
+        let to = if !s.line && r == s.z.r { s.z.c } else { l.len() }
+        out.push(l[from..to].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// Runs the operator `op` on `s`.
+fn Editor.apply(mut e: Editor, op: str, s: Span) {
+    let i = e.at
+    let many = s.z.r - s.a.r + 1
+    if op == ">" || op == "<" {
+        let put: Vec<str> = []
+        let unit = e.bufs[i].unit.clone()
+        for r in s.a.r..s.z.r + 1 {
+            let l: view str = e.bufs[i].lines[r]
+            if op == ">" { put.push(if l.is_empty() { "" } else { "$unit$l" }) }
+            else {
+                let cut: u64 = 0
+                while cut < unit.len() && cut < indent_of(l) && (cut == 0 || l.byte(0) != 9) { cut += 1 }
+                put.push(l[cut..l.len()].clone())
+            }
+        }
+        e.bufs[i].begin()
+        e.bufs[i].splice(s.a.r, many, move put)
+        e.bufs[i].cur.r = s.a.r
+        e.to_text_start()
+        return
+    }
+    e.reg = e.bufs[i].text_of(s)
+    e.reg_line = s.line
+    if op == "y" {
+        e.flash = .Some(s)
+        e.go(if s.line { Pos { r: s.a.r, c: e.bufs[i].cur.c } } else { s.a })
+        e.say(if s.line { if many == 1 { "1 line copied" } else { "$many lines copied" } } else { "Copied" }, Tone.Plain)
+        return
+    }
+    e.bufs[i].begin()
+    if s.line {
+        if op == "c" {
+            let l: view str = e.bufs[i].lines[s.a.r]
+            let ind = l[0..indent_of(l)].clone()
+            e.go(Pos { r: s.a.r, c: ind.len() })
+            e.bufs[i].splice(s.a.r, many, [move ind])
+        } else {
+            e.bufs[i].splice(s.a.r, many, [])
+            e.go(Pos { r: std.num.min(s.a.r, e.bufs[i].last()), c: 0 })
+            e.to_text_start()
+            if many > 2 { e.say("$many lines deleted", Tone.Plain) }
+        }
+    } else {
+        let line = "${e.bufs[i].lines[s.a.r][0..s.a.c]}${e.bufs[i].lines[s.z.r][s.z.c..e.bufs[i].lines[s.z.r].len()]}"
+        e.bufs[i].splice(s.a.r, many, [move line])
+        e.go(s.a)
+    }
+    if op == "c" { e.mode = Mode.Insert }
+}
+
+pub fn Editor.start_insert(mut e: Editor) { e.bufs[e.at].begin(); e.mode = Mode.Insert }
+
+/// The commands of normal mode that are one key, some with a count or a character.
+fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let len = e.bufs[i].line().len()
+    let times = std.num.max(n, 1)
+    let last_line = std.num.min(e.bufs[i].last(), cur.r + times - 1)
+    let lines = Span { a: Pos { r: cur.r, c: 0 }, z: Pos { r: last_line, c: 0 }, line: true }
+    match k {
+        "i" => e.start_insert(),
+        "a" => { e.start_insert(); e.bufs[i].cur.c = next_char(e.bufs[i].lines[cur.r], cur.c) },
+        "I" => { e.start_insert(); e.bufs[i].cur.c = std.num.min(indent_of(e.bufs[i].lines[cur.r]), len) },
+        "A" => { e.start_insert(); e.bufs[i].cur.c = len },
+        "o" => {
+            let ind = e.indent_after(cur.r)
+            e.start_insert()
+            e.go(Pos { r: cur.r + 1, c: ind.len() })
+            e.bufs[i].splice(cur.r + 1, 0, [move ind])
+        },
+        "O" => {
+            let ind = e.bufs[i].line()[0..indent_of(e.bufs[i].line())].clone()
+            e.start_insert()
+            e.go(Pos { r: cur.r, c: ind.len() })
+            e.bufs[i].splice(cur.r, 0, [move ind])
+        },
+        "x" | "Del" | "s" => {
+            let z = cur.c
+            for _ in 0..std.num.min(times, len) { z = next_char(e.bufs[i].line(), z) }
+            if z > cur.c { e.apply(if k == "s" { "c" } else { "d" }, Span { a: cur, z: Pos { r: cur.r, c: z } }) }
+            else if k == "s" { e.start_insert() }
+        },
+        "S" => e.apply("c", lines),
+        "Y" => e.apply("y", lines),
+        "D" | "C" => e.operate(if k == "D" { "d" } else { "c" }, Goal { r: cur.r, c: len }),
+        "p" | "P" => e.paste(k == "p", times),
+        "u" | "C-r" => {
+            for _ in 0..times {
+                if !e.bufs[i].travel(k == "C-r") { e.say(if k == "u" { "Nothing to undo" } else { "Nothing to redo" }, Tone.Plain); break }
+                e.say(if k == "u" { "Undone" } else { "Redone" }, Tone.Plain)
+            }
+        },
+        "J" => e.bufs[e.at].join(cur.r, std.num.max(times, 2) - 1),
+        "~" => if len > 0 {
+            e.recase(Span { a: cur, z: Pos { r: cur.r, c: next_char(e.bufs[i].line(), cur.c) } }, "~")
+            e.go(Pos { r: cur.r, c: next_char(e.bufs[i].line(), cur.c) })
+        },
+        "r" => if len > 0 && is_text(x) {
+            let l: view str = e.bufs[i].line()
+            let put = "${l[0..cur.c]}$x${l[next_char(l, cur.c)..len]}"
+            e.bufs[i].begin()
+            e.bufs[i].set_line(cur.r, move put)
+        },
+        "v" => { e.anchor = cur; e.mode = Mode.Visual },
+        "V" => { e.anchor = cur; e.mode = Mode.Lines },
+        "." => {
+            if e.change.is_empty() { e.say("No change to repeat yet", Tone.Plain); return }
+            let keys = e.change.clone()
+            for x in keys { e.press(x, true) }
+        },
+        "/" | "?" => e.over = .Some(Over { kind: Kind.Search, back: k == "?", from: cur, was: e.search.clone() }),
+        "C-d" | "C-u" => {
+            e.bufs[i].scroll(std.num.max(e.view_h / 2, 1), k == "C-d")
+        },
+        _ => (),
+    }
+}
+
+/// Moves the view and the cursor by `n` lines together.
+pub fn Buffer.scroll(mut b: Buffer, n: u64, down: bool) {
+    if down {
+        b.top = std.num.min(b.last(), b.top + n)
+        b.cur.r = std.num.min(b.last(), b.cur.r + n)
+    } else {
+        b.top -= std.num.min(b.top, n)
+        b.cur.r -= std.num.min(b.cur.r, n)
+    }
+    b.cur.c = at_display_col(b.lines[b.cur.r], b.want)
+}
+
+// --- Selection ---
+
+/// The selected text while in a visual mode, first end first.
+pub fn Editor.selected(e: Editor) -> Span {
+    let b: view Buffer = e.bufs[e.at]
+    let (a, z) = if before(b.cur, e.anchor) { (b.cur, e.anchor) } else { (e.anchor, b.cur) }
+    if e.mode == Mode.Lines { return Span { a: Pos { r: a.r, c: 0 }, z: Pos { r: z.r, c: 0 }, line: true } }
+    Span { a, z: Pos { r: z.r, c: next_char(b.lines[z.r], z.c) } }
+}
+
+fn Editor.selection_key(mut e: Editor, k: str) {
+    match k {
+        "o" => { let a = e.anchor; e.anchor = e.bufs[e.at].cur; e.go(a); return },
+        "v" => { e.mode = if e.mode == Mode.Visual { Mode.Normal } else { Mode.Visual }; return },
+        "V" => { e.mode = if e.mode == Mode.Lines { Mode.Normal } else { Mode.Lines }; return },
+        _ => (),
+    }
+    let s = e.selected()
+    e.mode = Mode.Normal
+    match k {
+        "J" => { e.go(s.a); e.bufs[e.at].join(s.a.r, std.num.max(s.z.r - s.a.r, 1)) },
+        "~" | "u" | "U" => { e.recase(s, k); e.go(s.a) },
+        "p" => {
+            // The replaced text is kept, so a second `p` elsewhere pastes it.
+            let t = e.reg.clone()
+            let line = e.reg_line
+            let to_end = !s.line && s.z.c == e.bufs[e.at].lines[s.z.r].len()
+            let to_last = s.line && s.z.r == e.bufs[e.at].last()
+            e.apply("d", s)
+            let old = e.reg.clone()
+            let old_line = e.reg_line
+            e.reg = move t
+            e.reg_line = line
+            e.clamp()
+            let steps = e.bufs[e.at].undo.len()
+            if line && !s.line {
+                let l: view str = e.bufs[e.at].lines[s.a.r]
+                let halves: Vec<str> = [l[0..s.a.c].clone(), l[s.a.c..l.len()].clone()]
+                e.bufs[e.at].splice(s.a.r, 1, move halves)
+                e.go(Pos { r: s.a.r, c: 0 })
+                e.paste(true, 1)
+            } else { e.paste(to_last || (to_end && s.a.c > 0), 1) }
+            e.bufs[e.at].merge_steps(steps)
+            e.reg = move old
+            e.reg_line = old_line
+        },
+        _ => {
+            let op = match k { "x" => "d", "s" => "c", _ => k.clone() }
+            if op == ">" || op == "<" { s.line = true }
+            e.apply(op, s)
+        },
+    }
+}
+
+/// Changes upper and lower case in `s`: `~` flips it.
+fn Editor.recase(mut e: Editor, s: Span, k: str) {
+    let put: Vec<str> = []
+    for r in s.a.r..s.z.r + 1 {
+        let l: view str = e.bufs[e.at].lines[r]
+        let from = if !s.line && r == s.a.r { s.a.c } else { 0 }
+        let to = if !s.line && r == s.z.r { s.z.c } else { l.len() }
+        let mid = std.bytes.Bytes.with_capacity(l.len())
+        let i = from
+        while i < to {
+            let j = next_char(l, i)
+            let ch = l[i..j].clone()
+            let up = ch.upper()
+            mid.push_str(if k == "U" || (k == "~" && ch != up) { up } else { ch.lower() })
+            i = j
+        }
+        put.push("${l[0..from]}${mid.to_str() ?? ""}${l[to..l.len()]}")
+    }
+    e.bufs[e.at].begin()
+    e.bufs[e.at].splice(s.a.r, s.z.r - s.a.r + 1, move put)
+}
+
+fn Buffer.join(mut b: Buffer, r: u64, n: u64) {
+    let z = std.num.min(b.last(), r + n)
+    if z == r { return }
+    let line = b.lines[r].trim_end()
+    let at = line.len()
+    for i in r + 1..z + 1 {
+        at = line.len()
+        let more = b.lines[i].trim()
+        if more.is_empty() { continue }
+        line = if line.is_empty() { move more } else { "$line $more" }
+    }
+    b.begin()
+    b.splice(r, z - r + 1, [move line])
+    b.cur = Pos { r, c: at }
+}
+
+fn Editor.paste(mut e: Editor, after: bool, n: u64) {
+    if e.reg.is_empty() && !e.reg_line { e.say("Nothing copied yet", Tone.Plain); return }
+    let cur = e.bufs[e.at].cur
+    if e.reg_line {
+        let put: Vec<str> = []
+        for _ in 0..n { for l in e.reg.split("\n") { put.push(l.clone()) } }
+        let r = if after { cur.r + 1 } else { cur.r }
+        e.bufs[e.at].begin()
+        e.bufs[e.at].splice(r, 0, move put)
+        e.go(Pos { r, c: 0 })
+        e.to_text_start()
+        return
+    }
+    let line: view str = e.bufs[e.at].line()
+    let c = if after { next_char(line, cur.c) } else { cur.c }
+    let text = std.text.repeat(e.reg, n)
+    e.bufs[e.at].begin()
+    let end = e.insert_text(Pos { r: cur.r, c }, text)
+    e.go(if end.r > cur.r { Pos { r: cur.r, c } } else { Pos { r: end.r, c: prev_char(e.bufs[e.at].line(), end.c) } })
+}
+
+/// Puts `text` in at `at`, which may hold line breaks, and tells where it ends.
+pub fn Editor.insert_text(mut e: Editor, at: Pos, text: str) -> Pos {
+    let line: view str = e.bufs[e.at].lines[at.r]
+    let put = "${line[0..at.c]}$text".split("\n")
+    let n = put.len()
+    let end = Pos { r: at.r + n - 1, c: put[n - 1].len() }
+    put[n - 1] = "${put[n - 1]}${line[at.c..line.len()]}"
+    e.bufs[e.at].splice(at.r, 1, move put)
+    end
+}
+
+/// Text pasted into the terminal: typed as it is, never run as commands.
+pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+    if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
+    if e.tree.on { return }
+    let cur = e.bufs[e.at].cur
+    if e.mode != Mode.Insert {
+        e.mode = Mode.Normal
+        e.drop_keys()
+        e.bufs[e.at].begin()
+    }
+    let end = e.insert_text(cur, clean)
+    e.go(end)
+    e.clamp()
+    e.set_want()
+}
+
+// --- Insert mode ---
+
+/// The indentation for a new line after line `r`: one step more after an opening bracket, or
+/// after `key:` in YAML.
+fn Editor.indent_after(e: Editor, r: u64) -> str {
+    let b: view Buffer = e.bufs[e.at]
+    let l: view str = b.lines[r]
+    let ind = l[0..indent_of(l)].clone()
+    let t = l.trim_end()
+    let deeper = t.ends_with("{") || t.ends_with("[") || t.ends_with("(")
+        || (lang_of(b.path) is Lang.Yaml && (t.ends_with(":") || t.ends_with(": |") || t.ends_with(": >")))
+    if deeper { "$ind${b.unit}" } else { ind }
+}
+
+fn Editor.insert_key(mut e: Editor, k: str) {
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let len = e.bufs[i].line().len()
+    if is_escape(k) {
+        e.mode = Mode.Normal
+        let steps = e.bufs[i].undo.len()
+        e.bufs[i].end_step()
+        // Indentation nobody typed after is not worth keeping.
+        if steps == e.bufs[i].undo.len() && len > 0 && cur.c == len && is_blank(e.bufs[i].line()) { e.bufs[i].set_line(cur.r, ""); e.bufs[i].cur.c = 0 }
+        else { e.bufs[i].cur.c = prev_char(e.bufs[i].line(), cur.c) }
+        e.clamp()
+        e.set_want()
+        return
+    }
+    match k {
+        "Left" | "Right" | "Up" | "Down" | "Home" | "End" => {
+            // Moving away starts a new undo step.
+            e.bufs[i].end_step()
+            e.bufs[i].begin()
+            match k {
+                "Right" => e.bufs[i].cur.c = next_char(e.bufs[i].lines[cur.r], cur.c),
+                "End" => e.bufs[i].cur.c = len,
+                _ => if e.bufs[i].motion(k, 1, false) is .Some(g) {
+                    let end = g.vert && e.bufs[i].want >= display_col(e.bufs[i].lines[g.r], FAR)
+                    e.go(Pos { r: g.r, c: if end { e.bufs[i].lines[g.r].len() } else { g.c } })
+                },
+            }
+            if k != "Up" && k != "Down" { e.set_want() }
+            return
+        },
+        "Enter" => {
+            let ind = e.indent_after(cur.r)
+            let l: view str = e.bufs[i].line()
+            if ind.len() > cur.c && indent_of(l) >= cur.c { ind = l[0..cur.c].clone() }
+            let head = if is_blank(l[0..cur.c]) { "" } else { l[0..cur.c].clone() }
+            let tail = "$ind${l[cur.c..len].trim_start()}"
+            e.go(Pos { r: cur.r + 1, c: ind.len() })
+            e.bufs[i].splice(cur.r, 1, [move head, move tail])
+        },
+        "BS" => {
+            if cur.c == 0 {
+                if cur.r == 0 { return }
+                let c = e.bufs[i].lines[cur.r - 1].len()
+                let line = "${e.bufs[i].lines[cur.r - 1]}${e.bufs[i].line()}"
+                e.bufs[i].splice(cur.r - 1, 2, [move line])
+                e.go(Pos { r: cur.r - 1, c })
+            } else {
+                let unit = e.bufs[i].unit.len()
+                let l: view str = e.bufs[i].line()
+                let to = if indent_of(l) >= cur.c && cur.c % unit == 0 && l.byte(0) == ' ' { cur.c - unit } else { prev_char(l, cur.c) }
+                e.cut(to, cur.c)
+            }
+        },
+        "Del" => {
+            if cur.c < len { e.cut(cur.c, next_char(e.bufs[i].line(), cur.c)) }
+            else if cur.r < e.bufs[i].last() {
+                let line = "${e.bufs[i].line()}${e.bufs[i].lines[cur.r + 1]}"
+                e.bufs[i].splice(cur.r, 2, [move line])
+            }
+        },
+        "C-w" => {
+            let l: view str = e.bufs[i].line()
+            let c = cur.c
+            while c > 0 && class_at(l, c - 1) == 0 { c -= 1 }
+            if c > 0 {
+                let t = class_at(l, c - 1)
+                while c > 0 && class_at(l, c - 1) == t { c -= 1 }
+            }
+            e.cut(c, cur.c)
+        },
+        "C-u" => e.cut(0, cur.c),
+        "Tab" => { let unit = e.bufs[i].unit.clone(); e.type_in(unit) },
+        _ => if is_text(k) { e.type_in(k) } else { return },
+    }
+    e.set_want()
+}
+
+fn Editor.type_in(mut e: Editor, s: str) {
+    let cur = e.bufs[e.at].cur
+    let l: view str = e.bufs[e.at].line()
+    let line = "${l[0..cur.c]}$s${l[cur.c..l.len()]}"
+    e.bufs[e.at].set_line(cur.r, move line)
+    e.bufs[e.at].cur.c = cur.c + s.len()
+}
+
+/// Deletes bytes `a..z` of the cursor's line.
+fn Editor.cut(mut e: Editor, a: u64, z: u64) {
+    if a == z { return }
+    let l: view str = e.bufs[e.at].line()
+    let line = "${l[0..a]}${l[z..l.len()]}"
+    let r = e.bufs[e.at].cur.r
+    e.bufs[e.at].set_line(r, move line)
+    e.bufs[e.at].cur.c = a
+}
+
+// --- Search ---
+
+/// Lower-case searches match any case; one capital makes the search exact.
+pub fn find_in(s: str, q: str, from: u64) -> u64 {
+    if q.is_empty() || from > s.len() { return FAR }
+    if has_capital(q) { s.find_from(q, from) ?? FAR } else { std.text.find_fold_from(s, q, from) ?? FAR }
+}
+
+priv fn has_capital(q: str) -> bool { q.lower() != q }
+
+/// The match after `from`, or before it with `back`, going around the end of the file.
+pub fn Buffer.find_match(b: Buffer, q: str, from: Pos, back: bool) -> Option<Pos> {
+    let n = b.lines.len()
+    for i in 0..n + 1 {
+        let r = if back { (from.r + n - i % n) % n } else { (from.r + i) % n }
+        let l: view str = b.lines[r]
+        if !back {
+            let start = if i > 0 { 0 } else { next_char(l, from.c) }
+            let c = find_in(l, q, start)
+            if i == 0 && start == from.c { continue }
+            if c != FAR { return .Some(Pos { r, c }) }
+        } else {
+            let best = FAR
+            let c = find_in(l, q, 0)
+            while c != FAR && (i > 0 || c < from.c) { best = c; c = find_in(l, q, next_char(l, c)) }
+            if best != FAR { return .Some(Pos { r, c: best }) }
+        }
+    }
+    .None
+}
+
+/// Brings `hits` up to date with the search and the text.
+pub fn Editor.count_hits(mut e: Editor) {
+    let b: view Buffer = e.bufs[e.at]
+    let key = "${b.path}\n${b.ver}\n${e.search.q}"
+    if key == e.hits_for { return }
+    let hits: Vec<Pos> = []
+    for r in 0..b.lines.len() {
+        let c = find_in(b.lines[r], e.search.q, 0)
+        while c != FAR {
+            hits.push(Pos { r, c })
+            c = find_in(b.lines[r], e.search.q, next_char(b.lines[r], c))
+        }
+    }
+    e.hits = move hits
+    e.hits_for = move key
+}

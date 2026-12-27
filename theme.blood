@@ -1,0 +1,35 @@
+/// The four Catppuccin flavours. Colours are named for their job in the palette, and an `Ink`
+/// is one of them, so changing the theme changes everything at once.
+namespace venule
+
+@derive(Copy, Eq)
+pub enum Ink { Text, Sub, Dim, Red, Peach, Yellow, Green, Teal, Sky, Blue, Mauve, Pink }
+
+pub struct Theme {
+    pub name: str,
+    /// In the order of `Ink`.
+    pub ink: [u32; 12],
+    pub surf2: u32, pub surf1: u32, pub surf0: u32, pub base: u32, pub mantle: u32, pub crust: u32,
+}
+
+pub const THEMES: [Theme; 4] = [
+    Theme { name: "Mocha", ink: [0xcdd6f4, 0xbac2de, 0x9399b2, 0xf38ba8, 0xfab387, 0xf9e2af, 0xa6e3a1, 0x94e2d5, 0x89dceb, 0x89b4fa, 0xcba6f7, 0xf5c2e7],
+        surf2: 0x585b70, surf1: 0x45475a, surf0: 0x313244, base: 0x1e1e2e, mantle: 0x181825, crust: 0x11111b },
+    Theme { name: "Macchiato", ink: [0xcad3f5, 0xb8c0e0, 0x939ab7, 0xed8796, 0xf5a97f, 0xeed49f, 0xa6da95, 0x8bd5ca, 0x91d7e3, 0x8aadf4, 0xc6a0f6, 0xf5bde6],
+        surf2: 0x5b6078, surf1: 0x494d64, surf0: 0x363a4f, base: 0x24273a, mantle: 0x1e2030, crust: 0x181926 },
+    Theme { name: "Frappé", ink: [0xc6d0f5, 0xb5bfe2, 0xa5adce, 0xe78284, 0xef9f76, 0xe5c890, 0xa6d189, 0x81c8be, 0x99d1db, 0x8caaee, 0xca9ee6, 0xf4b8e4],
+        surf2: 0x626880, surf1: 0x51576d, surf0: 0x414559, base: 0x303446, mantle: 0x292c3c, crust: 0x232634 },
+    Theme { name: "Latte", ink: [0x4c4f69, 0x5c5f77, 0x5c5f77, 0xd20f39, 0xfe640b, 0xdf8e1d, 0x40a02b, 0x179299, 0x04a5e5, 0x1e66f5, 0x8839ef, 0xea76cb],
+        surf2: 0xacb0be, surf1: 0xbcc0cc, surf0: 0xccd0da, base: 0xeff1f5, mantle: 0xe6e9ef, crust: 0xdce0e8 },
+]
+
+pub fn Theme.of(t: Theme, i: Ink) -> u32 {
+    t.ink[match i { .Text => 0u64, .Sub => 1, .Dim => 2, .Red => 3, .Peach => 4, .Yellow => 5, .Green => 6, .Teal => 7, .Sky => 8, .Blue => 9, .Mauve => 10, .Pink => 11 }]
+}
+
+/// `percent` of `b` over the rest of `a`.
+pub fn mix(a: u32, b: u32, percent: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { out |= ((((a >> shift) & 255) * (100 - percent) + ((b >> shift) & 255) * percent) / 100) << shift }
+    out
+}

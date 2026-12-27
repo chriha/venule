@@ -1,0 +1,26 @@
+namespace venule
+
+test "text survives a round trip" {
+    for t in ["a\nb\n", "a\nb", "", "\n", "x\r\ny\r\n", "ä\n\n"] {
+        assert Buffer.from_text("f", t).to_text() == t
+    }
+}
+
+test "splice, undo and redo" {
+    let b = Buffer.from_text("f", "a\nb\nc\n")
+    b.begin()
+    b.splice(1, 1, ["x", "y"])
+    b.splice(0, 1, [])
+    assert b.to_text() == "x\ny\nc\n"
+    assert b.travel(false)
+    assert b.to_text() == "a\nb\nc\n" && !b.dirty()
+    assert b.travel(true)
+    assert b.to_text() == "x\ny\nc\n" && b.dirty()
+    assert !b.travel(true)
+}
+
+test "display columns count tabs and wide characters" {
+    assert display_col("\tx", 1) == 4
+    assert display_col("日x", 3) == 2
+    assert at_display_col("日x", 2) == 3
+}

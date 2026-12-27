@@ -1,0 +1,416 @@
+/// The panels that rise from the bottom: file search, text search, command search, open files,
+/// the search line and the file tree.
+namespace venule
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Search, Files, Grep, Commands, Buffers }
+
+/// One result. `pos` holds the bytes of `title` or `path` that the query matched.
+pub struct Item {
+    pub title: str = "",
+    pub path: str = "",
+    pub note: str = "",
+    pub keys: str = "",
+    pub line: Option<u64> = .None,
+    pub col: u64 = 0,
+    pub pos: Vec<u64> = [],
+    pub cmd: Cmd,
+}
+
+pub struct Over {
+    pub kind: Kind,
+    pub q: str = "",
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    pub items: Vec<Item> = [],
+    /// How many there are without a query.
+    pub total: u64 = 0,
+    pub preview: Option<Buffer> = .None,
+    /// For the search line: its direction, and what to go back to.
+    pub back: bool = false,
+    pub from: Pos = Pos { r: 0, c: 0 },
+    pub was: Search = Search {},
+}
+
+const MAX_ITEMS: u64 = 300
+const MAX_FILES: u64 = 200_000
+const MAX_TEXT: u64 = 2_000_000
+
+pub fn dir_of(p: str) -> str {
+    let i = p.rfind("/") ?? FAR
+    if i == FAR { "" } else if i == 0 { if p.len() == 1 { "" } else { "/" } } else { p[0..i].clone() }
+}
+
+pub fn name_of(p: str) -> str {
+    let i = p.rfind("/") ?? FAR
+    if i == FAR { p.clone() } else { p[i + 1..p.len()].clone() }
+}
+
+pub fn Editor.open_over(mut e: Editor, kind: Kind) needs { std.sys.Fs } {
+    e.mode = Mode.Normal
+    if kind == Kind.Files || kind == Kind.Grep { e.index() }
+    if kind == Kind.Grep { e.texts.clear() }
+    e.over = .Some(Over { kind })
+    e.refresh()
+}
+
+/// Lists every file under the root, leaving out what `.gitignore` leaves out.
+fn Editor.index(mut e: Editor) needs { std.sys.Fs } {
+    let root = if e.root.is_empty() { "." } else { e.root.clone() }
+    let files: Vec<str> = []
+    let w = walk.Walk.new(walk.Options.new([move root]))
+    while files.len() < MAX_FILES {
+        let .Some(x) = w.next() else { break }
+        if x.kind is std.sys.FileKind.Dir || x.rel.is_empty() { continue }
+        files.push(if e.root.is_empty() { x.rel.clone() } else { "${e.root}/${x.rel}" })
+    }
+    e.files = move files
+}
+
+/// The next file's text for a search; big and binary ones count as empty.
+fn Editor.load_text(mut e: Editor) needs { std.sys.Fs } {
+    let p = e.files[e.texts.len()].clone()
+    let open = e.bufs.find_index({ b => b.path == p && b.dirty() })
+    e.texts.push(if open is .Some(i) { e.bufs[i].to_text() } else { read_small(p) })
+}
+
+priv fn read_small(path: str) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
+    if st.len > MAX_TEXT || !(st.kind is std.sys.FileKind.File) { return "" }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let head = text[0..text.floor_char_boundary(std.num.min(text.len(), 8000))]
+    if head.contains("\0") { "" } else { text }
+}
+
+/// Finds the results for the query as it is now.
+pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    o.items.clear()
+    match o.kind {
+        Kind.Search => (),
+        Kind.Files => { o.total = e.files.len(); o.items = rank_paths(o.q, e.files) },
+        Kind.Buffers => {
+            let paths: Vec<str> = []
+            for b in e.bufs { paths.push(if b.path.is_empty() { "[no name]" } else { b.path.clone() }) }
+            o.total = paths.len()
+            o.items = rank_paths(o.q, paths)
+        },
+        Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
+        Kind.Commands => { o.total = COMMANDS.len; o.items = e.find_commands(o.q) },
+    }
+    o.sel = 0
+    o.top = 0
+    e.over = .Some(move o)
+    e.load_preview()
+}
+
+priv fn matched(mut m: fuzzy.Matcher, q: str, s: str) -> Vec<u64> {
+    let word = q.replace(" ", "")
+    if word.is_empty() { return [] }
+    if m.match_indices(std.bytes.of_str(word).view_of(), std.bytes.of_str(s).view_of()) is .Some(x) { x.positions.clone() } else { [] }
+}
+
+/// The best matches first. Weak ones go when there is a clearly good one.
+priv fn rank(mut m: fuzzy.Matcher, q: str, lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if q.trim().is_empty() { for i in 0..std.num.min(lines.len(), MAX_ITEMS) { out.push(i) }; return out }
+    let best: i64 = 0
+    for x in m.rank_lines(q, lines.view_of(), MAX_ITEMS, .Fuzzy) {
+        if x.score > best { best = x.score }
+        if x.score * 5 >= best * 2 { out.push(x.index) }
+    }
+    out
+}
+
+priv fn rank_paths(q: str, paths: Vec<str>) -> Vec<Item> {
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for i in rank(mut m, q, paths) {
+        out.push(Item { path: paths[i].clone(), pos: matched(mut m, q, paths[i]), cmd: Cmd.Edit { path: paths[i].clone() } })
+    }
+    out
+}
+
+/// Reads each file only when the search gets to it, and keeps it for the next key.
+fn Editor.grep(mut e: Editor, q: str) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    for i in 0..e.files.len() {
+        if i == e.texts.len() { e.load_text() }
+        let t: view str = e.texts[i]
+        let at: u64 = 0
+        let line: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let hit = find_in(t, q, at)
+            if hit == FAR { break }
+            while seen < hit { if t.byte(seen) == 10 { line += 1 }; seen += 1 }
+            let a = t[0..hit].rfind("\n") ?? FAR
+            let start = if a == FAR { 0 } else { a + 1 }
+            let end = t.find_from("\n", hit) ?? t.len()
+            let text = t[start..std.num.min(end, t.floor_char_boundary(std.num.min(start + 400, t.len())))].clone()
+            let col = hit - start
+            out.push(Item { title: move text, path: e.files[i].clone(), line: .Some(line), col, cmd: Cmd.Jump { path: e.files[i].clone(), r: line, c: col } })
+            if out.len() >= MAX_ITEMS { return out }
+            if end >= t.len() { break }
+            at = end + 1
+        }
+    }
+    out
+}
+
+/// `s/find/put/g`, with `%` in front for the whole file.
+priv fn read_substitute(q: str) -> Option<(bool, str, str, bool)> {
+    let all = q.starts_with("%")
+    let s = if all { q[1..q.len()].clone() } else { q.clone() }
+    if !s.starts_with("s/") { return .None }
+    let parts: Vec<str> = []
+    let from: u64 = 2
+    let i: u64 = 2
+    while i < s.len() {
+        if s.byte(i) == '\\' { i = std.num.min(i + 2, s.len()); continue }
+        if s.byte(i) == '/' { parts.push(s[from..i].clone()); from = i + 1 }
+        i += 1
+    }
+    parts.push(s[from..s.len()].clone())
+    if parts.len() < 2 || parts.len() > 3 || parts[0].is_empty() { return .None }
+    .Some((all, parts[0].replace("\\/", "/"), parts[1].replace("\\/", "/"), parts.len() == 3 && parts[2] == "g"))
+}
+
+priv fn all_digits(q: str) -> bool {
+    if q.is_empty() || q.len() > 9 { return false }
+    for i in 0..q.len() { if q.byte(i) < '0' || q.byte(i) > '9' { return false } }
+    true
+}
+
+fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
+    let q = typed.trim()
+    let out: Vec<Item> = []
+    if all_digits(q) {
+        let n = std.text.parse_u64(q) ?? 1
+        out.push(Item { title: "Go to line $q", keys: "$q G", cmd: Cmd.Line { n: std.num.max(n, 1) } })
+        return out
+    }
+    if read_substitute(q) is .Some((all, find, put, every)) {
+        let b: view Buffer = e.bufs[e.at]
+        let n: u64 = 0
+        let m = compile(find)
+        if m is .Some(re) {
+            let (a, z) = if all { (0u64, b.lines.len()) } else { (b.cur.r, b.cur.r + 1) }
+            for r in a..z { if regex.is_match(re, b.lines[r]) { n += 1 } }
+        }
+        let place = if all { "the whole file" } else { "this line" }
+        let note = if m is .None { "not a valid pattern" } else if n == 1 { "1 line" } else { "$n lines" }
+        out.push(Item { title: "Replace “$find” with “$put” in $place", note, cmd: Cmd.Substitute { all, find, put, every } })
+        return out
+    }
+    if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
+    if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
+    let exact = FAR
+    let titles: Vec<str> = []
+    for i in 0..COMMANDS.len {
+        titles.push(COMMANDS[i].title.clone())
+        if !q.is_empty() && (COMMANDS[i].ex == q || (q == "x" && COMMANDS[i].ex == "wq")) { exact = i }
+    }
+    if exact != FAR { out.push(command_item(exact, [])) }
+    let m = fuzzy.Matcher.new(.Smart)
+    let ranked = rank(mut m, q, titles)
+    for i in ranked { if i != exact { out.push(command_item(i, matched(mut m, q, titles[i]))) } }
+    // Names that start with the query, for `:th` and the like.
+    for i in 0..COMMANDS.len {
+        if i != exact && !q.is_empty() && COMMANDS[i].ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(i, [])) }
+    }
+    out
+}
+
+priv fn command_item(i: u64, move pos: Vec<u64>) -> Item {
+    let c = COMMANDS[i]
+    Item { title: c.title.clone(), note: if c.ex.is_empty() { "" } else { ":${c.ex}" }, keys: c.keys.clone(), pos, cmd: c.cmd.clone() }
+}
+
+fn Editor.load_preview(mut e: Editor) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    let path = if o.sel < o.items.len() { o.items[o.sel].path.clone() } else { "" }
+    let same = if o.preview is .Some(p) { p.path == path } else { path.is_empty() }
+    if !same {
+        o.preview = .None
+        if !path.is_empty() { o.preview = .Some(e.peek(path)) }
+    }
+    e.over = .Some(move o)
+}
+
+/// `path` as it would open, for a preview.
+fn Editor.peek(e: Editor, path: str) -> Buffer needs { std.sys.Fs } {
+    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return Buffer.from_text(path, e.bufs[i].to_text()) }
+    Buffer.from_text(path, read_small(path))
+}
+
+fn Editor.over_type(mut e: Editor, s: str) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    o.q.push(s)
+    e.over = .Some(move o)
+    e.query_changed()
+}
+
+fn Editor.query_changed(mut e: Editor) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    if o.kind != Kind.Search { e.over = .Some(move o); e.refresh(); return }
+    e.search = Search { q: o.q.clone(), back: o.back, on: true }
+    e.go(e.bufs[e.at].find_match(o.q, o.from, o.back) ?? o.from)
+    e.over = .Some(move o)
+}
+
+/// Picks result `i`, as Enter on it would.
+pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    if i >= o.items.len() { e.over = .Some(move o); return }
+    if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true } }
+    let cmd = o.items[i].cmd.clone()
+    if o.kind == Kind.Buffers {
+        // By place, because files without a name have the same one.
+        let to = o.items[i].path.clone()
+        if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == "[no name]") }) is .Some(j) { e.at = j }
+        return
+    }
+    e.run(cmd)
+    if e.quit { return }
+    e.clamp()
+    if e.over is .None { e.set_want() }
+}
+
+fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let .Some(o) = e.over.take() else { return }
+    let kind = o.kind
+    let empty = o.q.is_empty()
+    let n = o.items.len()
+    if is_escape(k) || (k == "BS" && empty) {
+        if kind == Kind.Search { e.go(o.from); e.search = o.was.clone() }
+        return
+    }
+    if k == "Enter" {
+        if kind != Kind.Search { let sel = o.sel; e.over = .Some(move o); e.choose(sel); return }
+        if empty {
+            e.search = o.was.clone()
+            e.search.back = o.back
+            e.key("n")
+        } else if e.bufs[e.at].find_match(o.q, o.from, o.back) is .None { e.say("No match for “${o.q}”", Tone.Bad) }
+        e.set_want()
+        return
+    }
+    // The best result is at the bottom, next to the prompt, so up means further down the list.
+    let step: u64 = match k { "Up" | "C-p" | "C-k" | "Tab" => 1, "Down" | "C-n" | "C-j" => n - std.num.min(n, 1), _ => 0 }
+    if step > 0 && kind != Kind.Search {
+        if n > 0 { o.sel = (o.sel + step) % n }
+        e.over = .Some(move o)
+        e.load_preview()
+        return
+    }
+    let before_q = o.q.clone()
+    match k {
+        "BS" => { let n = last_char(o.q); o.q = o.q[0..n].clone() },
+        "C-u" => o.q = "",
+        "C-w" => { let t = o.q.trim_end(); o.q = t[0..next_after_space(t)].clone() },
+        _ => if is_text(k) { o.q.push(k) },
+    }
+    let changed = o.q != before_q
+    e.over = .Some(move o)
+    if changed { e.query_changed() }
+}
+
+priv fn next_after_space(t: str) -> u64 { let i = t.rfind(" ") ?? FAR; if i == FAR { 0 } else { i + 1 } }
+
+// --- File tree ---
+
+pub struct Kid { pub name: str, pub path: str, pub dir: bool }
+
+/// Three columns: the directory above, the one `at` is in, and what `at` holds.
+pub struct Tree {
+    pub on: bool = false,
+    pub at: str = "",
+    pub menu: bool = false,
+    pub above: Vec<Kid> = [],
+    pub here: Vec<Kid> = [],
+    pub inside: Vec<Kid> = [],
+    pub preview: Option<Buffer> = .None,
+}
+
+priv fn kids(dir: str) -> Vec<Kid> needs { std.sys.Fs } {
+    let list = try { std.sys.Fs.list(if dir.is_empty() { "." } else { dir })? } catch { std.sys.IoError { .. } => [] }
+    let dirs: Vec<Kid> = []
+    let files: Vec<Kid> = []
+    for x in list {
+        if x.name == ".git" || x.name == ".DS_Store" { continue }
+        let path = if dir.is_empty() { x.name.clone() } else if dir == "/" { "/${x.name}" } else { "$dir/${x.name}" }
+        let is_dir = x.kind is std.sys.FileKind.Dir || (x.kind is std.sys.FileKind.Symlink && is_dir_link(path))
+        let kid = Kid { name: x.name.clone(), path, dir: is_dir }
+        if is_dir { dirs.push(move kid) } else { files.push(move kid) }
+    }
+    dirs.append_move(move files)
+    dirs
+}
+
+priv fn is_dir_link(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(std.path.resolve(path)?)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn Editor.open_tree(mut e: Editor) needs { std.sys.Fs } {
+    let path = e.bufs[e.at].path.clone()
+    e.tree.on = true
+    if e.tree.at.is_empty() || !path.is_empty() { e.tree.at = if path.is_empty() { e.root.clone() } else { path } }
+    e.tree_sync()
+    if e.tree.here.is_empty() { e.tree.on = false; e.say("Nothing here yet", Tone.Plain) }
+}
+
+/// Reads the columns again after `at` moved.
+fn Editor.tree_sync(mut e: Editor) needs { std.sys.Fs } {
+    let dir = dir_of(e.tree.at)
+    e.tree.here = kids(dir)
+    e.tree.above = if dir.is_empty() || dir == "/" { [] } else { kids(dir_of(dir)) }
+    if e.tree.here.is_empty() { return }
+    let i = e.tree_index()
+    e.tree.at = e.tree.here[i].path.clone()
+    e.tree_look(i)
+}
+
+fn Editor.tree_look(mut e: Editor, i: u64) needs { std.sys.Fs } {
+    let path = e.tree.here[i].path.clone()
+    let dir = e.tree.here[i].dir
+    e.tree.at = path.clone()
+    e.tree.inside = if dir { kids(path) } else { [] }
+    e.tree.preview = if dir { .None } else { .Some(e.peek(path)) }
+}
+
+pub fn Editor.tree_index(e: Editor) -> u64 {
+    let at = e.tree.at.clone()
+    e.tree.here.find_index({ x => x.path == at }) ?? 0
+}
+
+fn Editor.tree_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    if e.tree.menu {
+        e.tree.menu = false
+        e.panel = false
+        for c in COMMANDS { if c.menu == k && !k.is_empty() { e.tree.on = false; e.run(c.cmd); return } }
+        return
+    }
+    let i = e.tree_index()
+    let n = e.tree.here.len()
+    match k {
+        "j" | "Down" | "C-n" => if i + 1 < n { e.tree_look(i + 1) },
+        "k" | "Up" | "C-p" => if i > 0 { e.tree_look(i - 1) },
+        "G" => e.tree_look(n - 1),
+        "g" => e.tree_look(0),
+        " " => e.tree.menu = true,
+        "/" => { e.tree.on = false; e.run(Cmd.Files) },
+        ":" => { e.tree.on = false; e.run(Cmd.Commands) },
+        "q" => e.tree.on = false,
+        "l" | "Right" | "Enter" => {
+            if !e.tree.here[i].dir {
+                let path = e.tree.at.clone()
+                e.tree.on = false
+                let _ = e.open(path)
+            } else if !e.tree.inside.is_empty() { e.tree.at = e.tree.inside[0].path.clone(); e.tree_sync() }
+            else { e.say("This folder is empty", Tone.Plain) }
+        },
+        "h" | "Left" | "BS" => { let up = dir_of(e.tree.at); if !up.is_empty() && up != "/" { e.tree.at = move up; e.tree_sync() } },
+        _ => if is_escape(k) { e.tree.on = false },
+    }
+}

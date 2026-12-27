@@ -1,0 +1,58 @@
+namespace venule
+
+/// The colours of every line, as `text:ink` for each stretch that is not plain space.
+fn painted(text: str, lang: Lang) -> str {
+    let out: Vec<str> = []
+    let state: u32 = 0
+    for l in text.split("\n") {
+        let segs: Vec<Seg> = []
+        state = highlight(l, lang, state, mut segs)
+        let from: u64 = 0
+        for x in segs {
+            let part = l[from..x.to].trim()
+            if !part.is_empty() { out.push("$part:${ink_name(x.ink)}") }
+            from = x.to
+        }
+        assert from == l.len()
+    }
+    std.text.join(out, " ")
+}
+
+fn ink_name(i: Ink) -> str {
+    match i { .Text => "text", .Sub => "sub", .Dim => "dim", .Red => "red", .Peach => "peach", .Yellow => "yellow", .Green => "green", .Teal => "teal", .Sky => "sky", .Blue => "blue", .Mauve => "mauve", .Pink => "pink" }
+}
+
+test "json colours" {
+    assert painted("{\"a\": -1.5, \"b\": true}", Lang.Json) == "{:dim \"a\":blue ::dim -1.5:peach ,:dim \"b\":blue ::dim true:mauve }:dim"
+    assert painted("\"open", Lang.Json) == "\"open:green"
+}
+
+test "toml colours" {
+    assert painted("[a.b]\nk = 'x' # c", Lang.Toml) == "[:dim a.b:yellow ]:dim k:blue =:dim 'x':green # c:dim"
+    assert painted("k = \"\"\"\nx = 1\n\"\"\"\ny = 2", Lang.Toml) == "k:blue =:dim \"\"\":green x = 1:green \"\"\":green y:blue =:dim 2:peach"
+}
+
+test "yaml colours" {
+    assert painted("a:\n  - b: some text # c\n  - 3", Lang.Yaml) == "a:blue ::dim -:mauve b:blue ::dim some text:green # c:dim -:mauve 3:peach"
+    assert painted("run: |\n  x: 1\nnext: true", Lang.Yaml) == "run:blue ::dim |:dim x: 1:green next:blue ::dim true:mauve"
+    assert painted("url: http://x.y/z", Lang.Yaml) == "url:blue ::dim http://x.y/z:green"
+}
+
+test "markdown colours" {
+    assert painted("# T\n- a `b` **c** [d](e)", Lang.Markdown) == "#:dim T:red -:mauve a:text `b`:green **c**:peach [d]:blue (e):dim"
+    assert painted("```json\n{\"a\": 1}\n```\nx", Lang.Markdown) == "```json:dim {:dim \"a\":blue ::dim 1:peach }:dim ```:dim x:text"
+}
+
+test "where the cursor is" {
+    let b = Buffer.from_text("x.yaml", "a:\n  b:\n    - c: 1\n  d: 2\n")
+    b.cur = Pos { r: 2, c: 0 }
+    assert std.text.join(b.crumbs(), "/") == "a/b/c"
+    b.cur = Pos { r: 3, c: 0 }
+    assert std.text.join(b.crumbs(), "/") == "a/d"
+    let j = Buffer.from_text("x.json", "{\n  \"a\": {\n    \"b\": 1\n  }\n}\n")
+    j.cur = Pos { r: 2, c: 0 }
+    assert std.text.join(j.crumbs(), "/") == "a/b"
+    let t = Buffer.from_text("x.toml", "[s.t]\nk = 1\n")
+    t.cur = Pos { r: 1, c: 0 }
+    assert std.text.join(t.crumbs(), " › ") == "s › t › k"
+}

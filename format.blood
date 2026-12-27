@@ -1,0 +1,103 @@
+/// Lays JSON out again without touching what it says: key order, numbers and escapes stay.
+namespace venule
+
+priv struct Bad { at: u64 }
+
+/// The new text, or the number of the line where `s` stops being JSON.
+pub fn format_json(s: str, unit: str) -> Result<str, u64> {
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2)
+    let at: u64 = 0
+    try {
+        value(s, mut at, unit, 0, mut out)?
+        skip(s, mut at)
+        if at < s.len() { fail Bad { at } }
+    } catch { Bad { at: stop } => {
+        let line: u64 = 1
+        for i in 0..std.num.min(stop, s.len()) { if s.byte(i) == 10 { line += 1 } }
+        return .Err(line)
+    } }
+    .Ok(out.to_str() ?? s.clone())
+}
+
+priv fn skip(s: str, mut at: u64) {
+    while at < s.len() && (s.byte(at) == 32 || s.byte(at) == 10 || s.byte(at) == 13 || s.byte(at) == 9) { at += 1 }
+}
+
+priv fn peek(s: str, at: u64) -> u8 { if at < s.len() { s.byte(at) } else { 0 } }
+
+priv fn newline(unit: str, depth: u64, mut out: std.bytes.Bytes) {
+    out.push_byte(10)
+    for _ in 0..depth { out.push_str(unit) }
+}
+
+priv fn value(s: str, mut at: u64, unit: str, depth: u64, mut out: std.bytes.Bytes) fails { Bad } {
+    skip(s, mut at)
+    if depth > 500 { fail Bad { at } }
+    let x = peek(s, at)
+    if x == '{' || x == '[' {
+        let close: u8 = if x == '{' { '}' } else { ']' }
+        out.push_byte(x)
+        at += 1
+        skip(s, mut at)
+        if peek(s, at) == close { at += 1; out.push_byte(close); return }
+        loop {
+            newline(unit, depth + 1, mut out)
+            skip(s, mut at)
+            if x == '{' {
+                string(s, mut at, mut out)?
+                skip(s, mut at)
+                if peek(s, at) != ':' { fail Bad { at } }
+                at += 1
+                out.push_str(": ")
+            }
+            value(s, mut at, unit, depth + 1, mut out)?
+            skip(s, mut at)
+            let y = peek(s, at)
+            if y != ',' && y != close { fail Bad { at } }
+            at += 1
+            if y == close { break }
+            out.push_byte(',')
+        }
+        newline(unit, depth, mut out)
+        out.push_byte(close)
+        return
+    }
+    if x == '"' { string(s, mut at, mut out)?; return }
+    let from = at
+    while at < s.len() && (class_at(s, at) == 1 || peek(s, at) == '-' || peek(s, at) == '+' || peek(s, at) == '.') { at += 1 }
+    let word = s[from..at]
+    if !(word == "true" || word == "false" || word == "null" || is_number(word)) { at = from; fail Bad { at: from } }
+    out.push_str(word)
+}
+
+/// Where the digits from `j` on end.
+priv fn digits(w: str, j: u64) -> u64 {
+    let i = j
+    while peek(w, i) >= '0' && peek(w, i) <= '9' { i += 1 }
+    i
+}
+
+priv fn is_number(w: str) -> bool {
+    let i: u64 = if peek(w, 0) == '-' { 1 } else { 0 }
+    let j = digits(w, i)
+    if j == i || (peek(w, i) == '0' && j > i + 1) { return false }
+    if peek(w, j) == '.' { let k = digits(w, j + 1); if k == j + 1 { return false }; j = k }
+    if peek(w, j) == 'e' || peek(w, j) == 'E' {
+        let k = if peek(w, j + 1) == '-' || peek(w, j + 1) == '+' { j + 2 } else { j + 1 }
+        j = digits(w, k)
+        if j == k { return false }
+    }
+    j == w.len()
+}
+
+priv fn string(s: str, mut at: u64, mut out: std.bytes.Bytes) fails { Bad } {
+    let from = at
+    if peek(s, at) != '"' { fail Bad { at } }
+    at += 1
+    while peek(s, at) != '"' {
+        if at >= s.len() || s.byte(at) < 32 { fail Bad { at: from } }
+        at += if s.byte(at) == '\\' { 2 } else { 1 }
+    }
+    at += 1
+    out.push_str(s[from..at])
+}

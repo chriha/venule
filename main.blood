@@ -1,0 +1,141 @@
+/// Venule: a small modal editor. This file is the only one that talks to the terminal.
+namespace venule
+
+const VERSION: str = "0.1.0"
+/// How long a half-typed command waits before the panel of possible keys rises.
+const PAUSE_NS: u64 = 250_000_000
+
+const USAGE: str = "ven [file ...]    open files, or a folder's file tree
+ven +42 file      open at line 42
+ven --version
+Inside: Space shows the menu, : searches every command, :q quits."
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } { start() }
+}
+
+fn start() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+    let e = Editor.new(Buffer.from_text("", ""))
+    let line: u64 = 0
+    let folder = ""
+    for a in std.os.args() {
+        if a == "--version" || a == "-V" { say("venule $VERSION"); return 0 }
+        if a == "--help" || a == "-h" { say(USAGE); return 0 }
+        if a.starts_with("+") { line = std.text.parse_u64(a[1..a.len()]) ?? 0; continue }
+        if is_dir_link(a) { folder = a.trim_matches("/"); if a.starts_with("/") { folder = "/$folder" }; continue }
+        if !e.open(a) { std.sys.Stdio.eprintln(e.msg); return 1 }
+    }
+    if e.bufs.len() > 1 { e.at = 0 }
+    if folder == "." { folder = "" } else if !folder.is_empty() { e.root = folder.clone() }
+    if line > 0 { e.run(Cmd.Line { n: line }) }
+    if e.bufs[0].path.is_empty() {
+        // Nothing to edit yet, so start with finding something.
+        if e.root.is_empty() { e.run(Cmd.Files) } else { e.tree.at = "${e.root}/"; e.open_tree() }
+    }
+    let h = terminal.Host.open_options(terminal.HostOptions { mouse: true, kitty: true, probes: true, inline: 0 })
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        std.sys.Stdio.eprintln("ven needs a terminal")
+        return 1
+    }
+    let (h, e) = run_screen(move h, move e)
+    let _ = e
+    let _ = h.write(std.bytes.of_str("\u{1b}]112\u{7}").view_of())
+    h.set_cursor_shape(terminal.CursorShape.Default)
+    let code = terminal.Host.close(move h)
+    if code == 0 { 0 } else { 1 }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+
+/// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+    let ws = h.size()
+    let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
+    let enc = terminal.new_encoder(true)
+    let caps = terminal.caps_from_env()
+    enc.depth = caps.color
+    enc.bce = caps.bce
+    enc.explicit_cursor_pos = caps.explicit_cursor_pos
+    let keys = terminal.input_stream()
+    let rx = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(65_536)
+    let shape = terminal.CursorShape.Default
+    let ink: u32 = 0
+    let dirty = true
+    let pause: u64 = 0
+    while !e.quit {
+        if dirty {
+            draw(mut e, mut g)
+            out.clear()
+            let _ = terminal.diff(mut g, mut enc, mut out)
+            let want = e.cursor_shape()
+            if want != shape { shape = want; h.set_cursor_shape(want) }
+            let (_, c) = e.mode_name()
+            let hue = THEMES[e.theme].of(c)
+            if hue != ink { ink = hue; out.push_str("\u{1b}]12;#"); out.push_hex(hue.to_u64(), 6, .Lower); out.push_byte(7) }
+            if out.len() > 0 && !h.write(out.view_of()) { break }
+            dirty = false
+            pause = if e.wants_panel() { std.perf.now_ns() + PAUSE_NS } else { 0 }
+        }
+        terminal.compact_input(mut keys, mut rx)
+        let due = keys.deadline
+        let until = if due == 0 || (pause != 0 && pause < due) { pause } else { due }
+        let buf: [u8; 4096] = [0u8; 4096]
+        h.sync_input_deadline(due)
+        let n = h.read(until, mut buf)
+        if n < 0 { break }
+        if n > 0 { rx.push_bytes(buf[0..n.to_u64()]) }
+        else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
+        let report = n > 0 && h.last_read_was_report()
+        loop {
+            let now = std.perf.now_ns()
+            let ev = if report { terminal.decode_host_report(mut keys, rx.view_of(), now) } else { terminal.decode(mut keys, rx.view_of(), now) }
+            match ev {
+                .None => break,
+                .Resize { cols, rows, .. } => {
+                    terminal.resize(mut g, std.num.max(cols.to_u64(), 1), std.num.max(rows.to_u64(), 1))
+                    terminal.redraw(mut g, mut enc)
+                },
+                .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
+                    let k = key_name(code, mods)
+                    if !k.is_empty() { e.key(k) }
+                },
+                .Mouse { kind, button, col, row, .. } => {
+                    if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
+                    else if kind == terminal.MOUSE_SCROLL_UP { e.wheel(false) }
+                    else if kind == terminal.MOUSE_SCROLL_DOWN { e.wheel(true) }
+                    else { continue }
+                },
+                .Paste { span } => { let text = std.text.from_utf8_lossy(rx.view_range(span.off.to_u64(), (span.off + span.len).to_u64())); e.paste_text(text) },
+                .Mode { mode, value } => { terminal.encoder_on_mode(mut enc, mode.to_u64(), value.to_u64()); continue },
+                .Truecolor => { enc.depth = terminal.ColorDepth.Truecolor; terminal.redraw(mut g, mut enc) },
+                _ => continue,
+            }
+            dirty = true
+            if e.quit { break }
+        }
+    }
+    (move h, move e)
+}
+
+/// The name the editor knows a key by, or nothing for one it has no use for.
+fn key_name(code: u32, mods: u8) -> str {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == terminal.KEY_ENTER { return "Enter" }
+    if code == terminal.KEY_ESCAPE { return "Esc" }
+    if code == terminal.KEY_BACKSPACE { return if ctrl { "C-w" } else { "BS" } }
+    if code == terminal.KEY_TAB { return "Tab" }
+    if code == terminal.KEY_DELETE { return "Del" }
+    if code == terminal.KEY_LEFT { return "Left" }
+    if code == terminal.KEY_RIGHT { return "Right" }
+    if code == terminal.KEY_UP { return "Up" }
+    if code == terminal.KEY_DOWN { return "Down" }
+    if code == terminal.KEY_HOME { return "Home" }
+    if code == terminal.KEY_END { return "End" }
+    if code == terminal.KEY_PAGE_UP { return "C-u" }
+    if code == terminal.KEY_PAGE_DOWN { return "C-d" }
+    if code < 32 || code > 0x10_ffff || (code >= 0xe000 && code < 0xf900) || (mods & terminal.MOD_ALT) != 0 { return "" }
+    let c = std.text.from_scalar(code)
+    if ctrl { "C-$c" } else { c }
+}
