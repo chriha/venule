@@ -34,6 +34,15 @@ settings = { intelephense = { environment = { phpVersion = "8.4.0" } } }
 
 If a shortcut is taken already, Venule's own stays and a message says so.
 
+`[plugins.venule-php.keys]` is for the `Space` menu. For any other keys, use `[keys.venule-php]`, which works like `[keys]` for Venule's own actions and wins over everything else:
+
+```toml
+[keys.venule-php]
+test_here = ["F5", "Space a t"]
+```
+
+The names are those of the functions in `run`, and `:keys` lists them.
+
 ## plugin.toml
 
 ```toml

@@ -17,6 +17,8 @@ pub struct Settings {
     pub clipboard: bool = true,
     /// Keys that leave insert mode when typed quickly, as Esc does. Empty for none.
     pub leave: str = "jj",
+    /// Shortcuts under `[keys]`.
+    pub keys: Vec<Wish> = [],
     /// The tables under `[plugins.name]`.
     pub plugins: Vec<Choice> = [],
 }
@@ -43,6 +45,10 @@ clipboard = true
 
 # typed quickly in insert mode, these keys work like Esc; \"\" turns it off
 leave_insert = \"jj\"
+
+# Your own shortcuts. :keys lists every action with its name and its keys
+# [keys]
+# find_file = \"Ctrl p\"
 "
 
 /// Where the settings file is, from `XDG_CONFIG_HOME` and `HOME`. Empty if neither is set.
@@ -75,6 +81,7 @@ pub fn read_settings(text: str) -> (Settings, str) {
                 "line_author" => if x.value is .Bool(v) { s.author = v; "" } else { "true or false" },
                 "clipboard" => if x.value is .Bool(v) { s.clipboard = v; "" } else { "true or false" },
                 "leave_insert" => if word != "?" && (word.is_empty() || next_char(word, 0) < word.len()) && !word.contains(" ") { s.leave = word; "" } else { "at least two characters, or empty" },
+                "keys" => if x.value is .Table(list) { read_keys(list, "", mut s.keys) } else { "a table, [keys]" },
                 "plugins" => if x.value is .Table(list) { for p in list { s.plugins.push(Choice { name: p.key.clone(), body: p.value.clone() }) }; "" } else { "tables like [plugins.name]" },
                 _ => "?",
             }
@@ -83,6 +90,22 @@ pub fn read_settings(text: str) -> (Settings, str) {
         }
     }
     (move s, move wrong)
+}
+
+/// Takes in the lines under `[keys]`, or under `[keys.plugin]`. Answers what they have to be if one is wrong.
+fn read_keys(list: Vec<toml.Entry>, plugin: str, mut out: Vec<Wish>) -> str {
+    let bad = ""
+    for x in list {
+        let keys: Vec<str> = []
+        match x.value {
+            .Str(s) => if !s.trim().is_empty() { keys.push(s.clone()) },
+            .Array(items) => for i in items { if i is .Str(s) { keys.push(s.clone()) } else { bad = "made of texts such as ${x.key} = \"Space f f\"" } },
+            .Table(more) if plugin.is_empty() => { let b = read_keys(more, x.key, mut out); if bad.is_empty() { bad = move b }; continue },
+            _ => { bad = "made of texts such as ${x.key} = \"Space f f\""; continue },
+        }
+        out.push(Wish { plugin: plugin.clone(), name: x.key.clone(), keys })
+    }
+    bad
 }
 
 /// Reads the settings file again. A missing one means the defaults; a broken one is reported.

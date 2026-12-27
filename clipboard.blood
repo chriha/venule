@@ -36,13 +36,15 @@ fn Editor.share(mut e: Editor) {
 }
 
 /// Whether key `k` is about to paste, so that the clipboard has to be read before it.
-pub fn Editor.wants_clip(e: Editor, k: str) -> bool {
+pub fn Editor.wants_clip(e: Editor, key: str) -> bool {
     if !e.set.clipboard || e.mode == Mode.Insert || e.tree.on || e.shell.on || e.review is .Some(_) { return false }
     if e.over is .Some(o) {
-        if k != "Enter" || o.kind != Kind.Commands || o.sel >= o.items.len() { return false }
+        if key != "Enter" || o.kind != Kind.Commands || o.sel >= o.items.len() { return false }
         return if o.items[o.sel].cmd is .Keys { keys } { keys == "p" } else { false }
     }
-    if e.ask != Ask.Nothing && e.ask != Ask.Count { return false }
+    let other = e.meant(key)
+    if other is .None && e.ask != Ask.Nothing && e.ask != Ask.Count { return false }
+    let k = other ?? key.clone()
     k == "p" || k == "P" || (k == "." && (e.change.contains("p") || e.change.contains("P")))
 }
 

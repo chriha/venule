@@ -181,7 +181,7 @@ test "panes are drawn with their names, and the mouse finds them" {
         typing(mut e, "<C-w>")
         assert e.ask == Ask.Pane && e.hint_info().panel && e.hint_info().items.len() > 20
         typing(mut e, "<Esc><C-w>z")
-        same("not a key", e.msg, "C-wz is not a command")
+        same("not a key", e.msg, "Ctrl wz is not a command")
     }
 }
 

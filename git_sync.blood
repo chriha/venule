@@ -86,7 +86,7 @@ fn Editor.git_may_move(mut e: Editor) -> bool {
     true
 }
 
-fn Editor.git_stop_hint(e: Editor) -> str { "Ctrl c in Space g g stops it" }
+fn Editor.git_stop_hint(e: Editor) -> str { "Ctrl c in ${e.keys_for("git_status")} stops it" }
 
 pub fn Editor.git_switch(mut e: Editor, name: str, how: How) {
     if how == How.Here && name == e.git.branch { e.say("You are on $name already", Tone.Plain); return }
@@ -126,9 +126,9 @@ fn Editor.git_far(mut e: Editor, what: str, args: Vec<str>, move then: Then) {
 /// push follows.
 pub fn Editor.git_pull(mut e: Editor, how: str, push: bool) {
     if !e.git_may_move() { return }
-    if !e.git.op.is_empty() { e.say("Finish the ${e.git.op} first. Space g g shows what is left", Tone.Bad); return }
-    if e.git.loose || e.git.branch.is_empty() { e.say("You are not on a branch. Space g w switches to one", Tone.Plain); return }
-    if !e.git.upstream { e.say("${e.git.branch} is not on a server yet. Space g P puts it there", Tone.Plain); return }
+    if !e.git.op.is_empty() { e.say("Finish the ${e.git.op} first. ${e.keys_for("git_status")} shows what is left", Tone.Bad); return }
+    if e.git.loose || e.git.branch.is_empty() { e.say("You are not on a branch. ${e.keys_for("git_branches")} switches to one", Tone.Plain); return }
+    if !e.git.upstream { e.say("${e.git.branch} is not on a server yet. ${e.keys_for("git_push")} puts it there", Tone.Plain); return }
     let args: Vec<str> = ["pull"]
     if !how.is_empty() { args.push(how.clone()) }
     e.git.push_after = push
@@ -138,7 +138,7 @@ pub fn Editor.git_pull(mut e: Editor, how: str, push: bool) {
 pub fn Editor.git_push(mut e: Editor) {
     if !e.git.far_what.is_empty() { e.say("Still ${e.git.far_what.lower()}. ${e.git_stop_hint()}", Tone.Plain); return }
     if e.git.oid.is_empty() { e.say("There are no commits yet", Tone.Plain); return }
-    if e.git.loose { e.say("You are not on a branch. Space g w makes one", Tone.Plain); return }
+    if e.git.loose { e.say("You are not on a branch. ${e.keys_for("git_branches")} makes one", Tone.Plain); return }
     e.git.far_what = "Pushing"
     // Counted now, because the last look may be older than the last commit.
     if e.git.upstream { e.git_ask("ahead", ["rev-list", "--count", "HEAD@{upstream}..HEAD"], Then.Ahead); return }
@@ -149,7 +149,7 @@ pub fn Editor.git_push(mut e: Editor) {
 fn Editor.git_push_word(mut e: Editor) -> str {
     if !e.git.push_after { return "" }
     e.git.push_after = false
-    ". Space g P pushes it"
+    ". ${e.keys_for("git_push")} pushes it"
 }
 
 /// The first push of a branch: to `origin`, or to the only other server there is.
@@ -187,7 +187,7 @@ fn Editor.git_take_clashes(mut e: Editor, text: str, err: str) needs { std.sys.F
     e.reload()
     let many = if files.len() == 1 { "${files[0]} was" } else { "${files.len()} files were" }
     if e.idle() { e.git_go_clash(e.git_file(files[0])) }
-    e.say("$many changed on both sides${if e.git_on() { "" } else { ". Space g g shows them" }}", Tone.Bad)
+    e.say("$many changed on both sides${if e.git_on() { "" } else { ". ${e.keys_for("git_status")} shows them" }}", Tone.Bad)
 }
 
 /// Whether nobody is in the middle of something, so that a panel may open by itself.
@@ -214,7 +214,7 @@ fn Editor.git_merge_note(e: Editor) -> str needs { std.sys.Fs } {
 
 /// Goes on with a rebase after a stop.
 fn Editor.git_go_on(mut e: Editor) {
-    if e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. Space g g shows them", Tone.Bad); return }
+    if e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. ${e.keys_for("git_status")} shows them", Tone.Bad); return }
     if !e.git_may_move() { return }
     e.git_far("Rebasing", ["rebase", "--continue"], Then.Pulled { old: "", push: false })
 }
@@ -293,7 +293,7 @@ fn Editor.git_go_clash(mut e: Editor, file: str) needs { std.sys.Fs } {
     if e.bufs[e.at].path != file { return }
     e.git.clashes = read_clashes(e.bufs[e.at])
     e.git.clashes_for = "${e.bufs[e.at].path}\n${e.bufs[e.at].ver}\n${e.git.serial}"
-    if e.git.clashes.is_empty() { e.say("There are no two sides to choose from here. s in Space g g stages the file as it is", Tone.Plain); return }
+    if e.git.clashes.is_empty() { e.say("There are no two sides to choose from here. s in ${e.keys_for("git_status")} stages the file as it is", Tone.Plain); return }
     e.git_open(View.Clash)
     e.git_to_clash(0)
 }
@@ -358,7 +358,7 @@ fn Editor.git_settle(mut e: Editor) needs { std.sys.Fs } {
     if e.bufs[e.at].dirty() && !e.save(e.at, false) { return }
     let left = e.git_clash_files()
     left.retain({ p => p != path })
-    let next = if e.git.op == "rebase" { "Space g c goes on with the rebase" } else { "Space g c commits it" }
+    let next = if e.git.op == "rebase" { "${e.keys_for("git_commit")} goes on with the rebase" } else { "${e.keys_for("git_commit")} commits it" }
     let what = if left.is_empty() { "All is decided. $next" } else { "${name_of(path)} is staged, ${count_files(left.len())} to go" }
     e.git_ask("", ["add", "-A", "--", path.clone()], Then.Done { say: what })
     if left.is_empty() { e.git_close() } else { let f = e.git_file(left[0]); e.git_go_clash(f) }

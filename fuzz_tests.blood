@@ -24,6 +24,11 @@ test "random keys never break the text, undo or the screen" {
             assert e.open(name)
             e.set.center = round % 4 == 1
             e.set.numbers = if round % 7 == 0 { Numbers.Off } else { Numbers.Relative }
+            if round % 5 == 4 {
+                e.set.keys = [Wish { plugin: "", name: "first_line", keys: ["s g", "Tab"] }, Wish { plugin: "", name: "delete_line", keys: ["d j x", "Space x y"] },
+                    Wish { plugin: "", name: "undo", keys: ["w", "g u"] }, Wish { plugin: "", name: "next_match", keys: ["f f"] }, Wish { plugin: "", name: "split_right", keys: ["Space f", "Ctrl d"] }]
+                std.test.assert_eq_str("the shortcuts fit", e.fit_keys(), "")
+            }
             let g = if round % 3 == 0 { terminal.new_grid(40, 12) } else if round % 3 == 1 { terminal.new_grid(100, 30) } else { terminal.new_grid(25, 5) }
             let log = ""
             for _ in 0..200 {

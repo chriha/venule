@@ -185,7 +185,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
                     let k = key_name(code, mods)
-                    if !k.is_empty() { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.key(k) }
+                    if !k.is_empty() && e.uses(k) { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.key(k) }
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
@@ -494,8 +494,10 @@ fn key_name(code: u32, mods: u8) -> str {
     if code == terminal.KEY_END { return "End" }
     if code == terminal.KEY_PAGE_UP { return "C-u" }
     if code == terminal.KEY_PAGE_DOWN { return "C-d" }
-    if code < 32 || code > 0x10_ffff || (code >= 0xe000 && code < 0xf900) || (mods & terminal.MOD_ALT) != 0 { return "" }
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 12 { return "F${code - terminal.KEY_F1 + 1}" }
+    if code < 32 || code > 0x10_ffff || (code >= 0xe000 && code < 0xf900) { return "" }
     let c = std.text.from_scalar(code)
+    if (mods & terminal.MOD_ALT) != 0 { return if ctrl { "" } else { "A-$c" } }
     if ctrl { "C-$c" } else { c }
 }
 

@@ -324,7 +324,7 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         if empty {
             e.search = o.was.clone()
             e.search.back = o.back
-            e.key("n")
+            e.press_plain(["n"])
         } else {
             let to = e.bufs[e.at].cur
             e.go(o.from)

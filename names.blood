@@ -68,9 +68,9 @@ fn Editor.no_server(mut e: Editor, what: str) {
     for k in all {
         let name = e.servers[k].spec.name.clone()
         match e.servers[k].phase {
-            .Unasked => { e.say("$name may not start here yet. Space l s starts it", Tone.Plain); return },
+            .Unasked => { e.say("$name may not start here yet. ${e.keys_for("start_server")} starts it", Tone.Plain); return },
             .Wanted | .Starting => { e.say("$name is still starting", Tone.Plain); return },
-            .Off => { e.say("$name is not running. Space l s starts it", Tone.Plain); return },
+            .Off => { e.say("$name is not running. ${e.keys_for("start_server")} starts it", Tone.Plain); return },
             .Ready => (),
         }
     }
@@ -159,7 +159,7 @@ fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: boo
     let same = !q.path.is_empty() && e.bufs[e.at].path == q.path && e.bufs[e.at].cur == q.cur && e.bufs[e.at].ver == q.ver
     match q.want {
         .Hello => {
-            if failed { e.stop_server(k, false); e.say("${e.servers[k].spec.name} refused to start. Space l g shows its log", Tone.Bad); return }
+            if failed { e.stop_server(k, false); e.say("${e.servers[k].spec.name} refused to start. ${e.keys_for("server_log")} shows its log", Tone.Bad); return }
             if r.get_view("capabilities") is .Some(c) { e.servers[k].learn(c) }
             e.servers[k].phase = Phase.Ready
             e.servers[k].tell("initialized", "{}")

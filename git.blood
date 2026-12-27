@@ -698,7 +698,7 @@ pub fn Editor.git_jump(mut e: Editor, back: bool, times: u64) -> Option<Goal> {
     e.git_marks()
     if !e.git.clashes.is_empty() {
         let i = e.git_next_clash(back)
-        e.say("Conflict ${i + 1} of ${e.git.clashes.len()}. Space g d shows both sides", Tone.Plain)
+        e.say("Conflict ${i + 1} of ${e.git.clashes.len()}. ${e.keys_for("git_show_change")} shows both sides", Tone.Plain)
         return .Some(Goal { r: e.git.clashes[i].a, c: 0, line: true })
     }
     let n = e.git.marks.hunks.len()
@@ -721,13 +721,13 @@ pub fn Editor.git_jump(mut e: Editor, back: bool, times: u64) -> Option<Goal> {
 fn Editor.git_change(mut e: Editor) -> Option<Hunk> {
     e.git_marks()
     if e.git.here.path.is_empty() || !e.git.here.tracked {
-        e.say(if e.bufs[e.at].path.is_empty() { "This file has no name yet" } else { "Git does not know this file yet. Space g g stages it" }, Tone.Plain)
+        e.say(if e.bufs[e.at].path.is_empty() { "This file has no name yet" } else { "Git does not know this file yet. ${e.keys_for("git_status")} stages it" }, Tone.Plain)
         return .None
     }
     if !e.git_ready() { e.say("Still looking at this file", Tone.Plain); return .None }
     let r = e.bufs[e.at].cur.r
     if change_at(e.git.marks.hunks, r) is .Some(i) { return .Some(e.git.marks.hunks[i]) }
-    for (a, z, _) in e.git.marks.staged { if r >= a && r <= z { e.say("This line is staged already. Space g g shows it", Tone.Plain); return .None } }
+    for (a, z, _) in e.git.marks.staged { if r >= a && r <= z { e.say("This line is staged already. ${e.keys_for("git_status")} shows it", Tone.Plain); return .None } }
     e.say("No change here. ]h goes to the next one", Tone.Plain)
     .None
 }

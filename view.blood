@@ -110,7 +110,7 @@ fn Editor.menu_hints(e: Editor, typed: str) -> Hints {
     if typed == "g" && !e.git_here() { head = "This file is not in a git repository" }
     if typed == "l" && e.servers_for(e.at).is_empty() { head = "There is no language server for this file" }
     if typed == "a" { head = "Actions for ${e.langs.name(e.block().lang)}" }
-    Hints { title: if typed.is_empty() { "Space" } else { "Space $typed" }, head, items, groups, panel: true }
+    Hints { title: if typed.is_empty() { "Space" } else { "Space ${spaced(typed)}" }, head, items, groups, panel: true }
 }
 
 const PAIRS_TO_FIND: [(str, str); 9] = [("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), (")", "parentheses"), ("]", "square brackets"), ("}", "curly brackets"), (">", "angle brackets"), ("t", "HTML tag"), ("( [ {", "with the spaces inside")]
@@ -118,7 +118,10 @@ const PAIRS_TO_PUT: [(str, str); 9] = [("\"", "double quotes"), ("'", "single qu
 
 fn op_name(op: str) -> str { match op { "d" => "Delete", "c" => "Change", "y" => "Copy", ">" => "Indent", "<" => "Outdent", _ => "" } }
 
-fn Editor.hint_info(e: Editor) -> Hints {
+fn Editor.hint_info(e: Editor) -> Hints { e.refit(e.plain_hints()) }
+
+/// The hints as they are without shortcuts from the settings, except for the Space menu.
+fn Editor.plain_hints(e: Editor) -> Hints {
     if e.parting != Parting.No { return Hints { items: [("Enter", "save"), ("n", "do not save"), ("Esc", "go back")] } }
     if e.over is .Some(o) {
         return match o.kind {
@@ -157,7 +160,8 @@ fn Editor.hint_info(e: Editor) -> Hints {
     let name = if ys { "Surround" } else { op_name(e.op) }
     match e.ask {
         .Nothing => (),
-        .Menu => return e.menu_hints(if e.keys[e.keys.len() - 1] == " " { "" } else { e.keys[e.keys.len() - 1].clone() }),
+        .Menu => return e.menu_hints(std.text.join(keys_from(e.keys, (e.keys.find_index({ k => k == " " }) ?? 0) + 1), "")),
+        .More => return Hints { title: show_keys(e.keys), items: [], panel: true },
         .Operator => return Hints { title, head: "$name…", panel: true, items: [
             (if ys { "s" } else { e.op.clone() }, "this line"), ("i", "inside…"), ("a", "around…"), ("w", "next word"), ("b", "word back"), ("e", "end of word"),
             ("0", "line start"), ("$$", "line end"), ("}", "next paragraph"), ("{", "paragraph back"), ("gg", "file start"), ("G", "file end"),
@@ -169,7 +173,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
         .Previous => return Hints { title, head: "Previous…", items: [("d", "problem"), ("h", "change")] },
         .Pane => {
             let items: Vec<(str, str)> = []
-            for m in e.menu_items("w") { items.push((m.key.clone(), m.label.clone())) }
+            for i in 0..e.own.len() { let c: view Command = e.own[i]; if c.keys.starts_with("Ctrl w ") && !e.is_moved(i) { items.push((c.keys[7..c.keys.len()].clone(), c.hint.clone())) } }
             return Hints { title: title.replace("C-w", "Ctrl w"), head: "Pane…", items, panel: true }
         },
         .Mark => {
@@ -640,10 +644,10 @@ const LOGO: [str; 7] = [
 ]
 
 /// What an editor without a file shows: the mark, and the keys that lead anywhere.
-fn draw_start(mut g: terminal.Grid, h: u64, t: Theme) {
+fn draw_start(mut g: terminal.Grid, e: Editor, h: u64, t: Theme) {
     let wide: u64 = 0
     for l in LOGO { wide = std.num.max(wide, l.str_width()) }
-    let keys = [("Space f f", "find a file"), ("Space e", "browse files"), ("i", "start writing"), (":", "every command"), ("Space ,", "settings")]
+    let keys = [(e.keys_for("find_file"), "find a file"), (e.keys_for("file_tree"), "browse files"), ("i", "start writing"), (e.keys_for("commands"), "every command"), (e.keys_for("settings"), "settings")]
     let full = h >= LOGO.len + 2 + keys.len
     if h < LOGO.len { return }
     let y = (h - LOGO.len - (if full { 2 + keys.len } else { 0 })) / 2
@@ -705,7 +709,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
-    if fresh { draw_start(mut g, y, t) } else { let text = Box.at(area.x + bw, area.y, area.w - bw, area.h); draw_text(mut g, e.langs, b, text, k, t); draw_marks(mut g, e, text, t); draw_authors(mut g, e, Box.at(area.x, area.y, bw, area.h), t) }
+    if fresh { draw_start(mut g, e, y, t) } else { let text = Box.at(area.x + bw, area.y, area.w - bw, area.h); draw_text(mut g, e.langs, b, text, k, t); draw_marks(mut g, e, text, t); draw_authors(mut g, e, Box.at(area.x, area.y, bw, area.h), t) }
     if e.set.author && k.say && !fresh && b.problem_here() is .None {
         let end = area.x + area.w
         let x = area.x + gutter(b, e.set.numbers) + display_col(b.line(), FAR) - std.num.min(b.left, display_col(b.line(), FAR)) + 3
