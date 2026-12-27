@@ -29,14 +29,9 @@ pub fn Editor.change_files(mut e: Editor, move list: Vec<FileChange>) -> str nee
         if !x.seen.is_empty() && e.version_of(x.path) != x.seen { return "${x.path} has changed meanwhile" }
     }
     for i in 0..list.len() {
-        list[i].patches.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else if before(x.z, y.z) { .Less } else if before(y.z, x.z) { .Greater } else { .Equal } })
         let .Some(j) = e.load(list[i].path) else { let why = e.msg.clone(); return why }
         if at.contains(j) { return "${list[i].path} is in the change twice" }
-        let b: view Buffer = e.bufs[j]
-        for k in 0..list[i].patches.len() {
-            let p: view Patch = list[i].patches[k]
-            if !b.takes(p) || (k > 0 && before(p.a, list[i].patches[k - 1].z)) { return "a change does not fit ${b.path}" }
-        }
+        if !e.bufs[j].takes_all(mut list[i].patches) { return "a change does not fit ${e.bufs[j].path}" }
         at.push(j)
     }
     e.groups += 1
@@ -53,6 +48,13 @@ pub fn Editor.change_files(mut e: Editor, move list: Vec<FileChange>) -> str nee
         e.bufs[j].clamp(e.mode == Mode.Insert && j == e.at)
     }
     ""
+}
+
+/// Puts patches in the order of the text. False if they do not all fit it, or each other.
+fn Buffer.takes_all(b: Buffer, mut list: Vec<Patch>) -> bool {
+    list.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else if before(x.z, y.z) { .Less } else if before(y.z, x.z) { .Greater } else { .Equal } })
+    for k in 0..list.len() { if !b.takes(list[k]) || (k > 0 && before(list[k].a, list[k - 1].z)) { return false } }
+    true
 }
 
 fn Buffer.takes(b: Buffer, p: Patch) -> bool {

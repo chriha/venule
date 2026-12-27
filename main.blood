@@ -83,12 +83,16 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let job: Option<Job> = .None
     let git: Option<GitJob> = .None
     let far: Option<GitJob> = .None
-    let work: Option<Work> = .None
+    let work: Vec<Work> = []
     let links = no_links()
     let clip = find_clipboard()
     while !e.quit {
-        dirty = e.settle() || dirty
-        if !e.tasks.is_empty() { let (now, new) = start_work(move work, mut e); work = move now; dirty = dirty || new }
+        // A program that cannot start is over at once, and nothing else would wake its plugin.
+        for _ in 0..8 {
+            dirty = e.settle() || dirty
+            if !e.tasks.is_empty() { dirty = start_work(mut work, mut e) || dirty }
+            if e.backs.is_empty() || !e.at_rest() { break }
+        }
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
         let osc = clip.tend(mut e)
         if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
@@ -136,7 +140,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         }
         let more = links.due()
         if more != 0 && (until == 0 || more < until) { until = more }
-        if work is .Some(j) {
+        for j in work {
             let now = std.perf.now_ns()
             let soon = now + (if now - j.job.began < 100_000_000 { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
@@ -165,7 +169,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
         if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
         if far is .Some(_) { let (left, over) = follow_far(move far, mut e); far = move left; dirty = dirty || over }
-        if work is .Some(_) { let (left, over) = follow_work(move work, mut e); work = move left; dirty = dirty || over }
+        if !work.is_empty() || !e.stops.is_empty() { dirty = follow_work(mut work, mut e) || dirty }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -204,7 +208,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     end_job(move job)
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
-    match move work { .Some(j) => { let Work { job, .. } = move j; let GitJob { child, .. } = move job; child.abort() }, .None => () }
+    work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
     (move h, move e)
 }
 
@@ -405,42 +409,70 @@ fn follow_git(move job: Option<GitJob>, mut e: Editor) -> (Option<GitJob>, bool)
 
 // --- Programs of plugins ---
 
-struct Work { job: GitJob, task: Task }
+/// `input` is what the program still has to get, from `sent` on.
+struct Work { job: GitJob, task: Task, input: std.bytes.Bytes, sent: u64, fed: bool }
 
-/// Starts the next program a plugin wants. Also answers whether there is something new to draw.
-fn start_work(move old: Option<Work>, mut e: Editor) -> (Option<Work>, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+/// So many programs may run beside the others at once.
+const MOST_BESIDE: u64 = 4
+
+/// Starts the next program a plugin wants. Answers whether there is something new to draw.
+fn start_work(mut work: Vec<Work>, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let many = e.tasks.len()
-    let next = e.next_task(old is .Some(_))
+    let beside: u64 = 0
+    for w in work { if w.task.beside { beside += 1 } }
+    let next = e.next_task(work.len() > beside, beside >= MOST_BESIDE)
     let new = e.tasks.len() != many || !e.shell.want.is_empty() || !e.to_ask.is_empty()
-    // There is a next one only if none runs.
-    match move old { .Some(w) => return (.Some(move w), new), .None => () }
-    let .Some(t) = move next else { return (.None, new) }
+    let .Some(t) = move next else { return new }
     let cmd = std.sys.command(t.program())
     for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }
     cmd.cwd = t.dir.clone()
-    e.doing = "${t.args[0]} runs"
-    let input = std.bytes.of_str(t.input)
+    let input = std.bytes.Bytes.from_vec(std.bytes.of_str(t.input))
     let how = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, how)? } catch {
-        std.sys.IoError { kind, .. } => { e.doing = ""; e.task_done(t, .None, "", "could not start ${t.args[0]}: $kind"); return (.None, true) }
+        std.sys.IoError { kind, .. } => { e.task_done(t, .None, "", "could not start ${t.args[0]}: $kind"); return true }
     }
-    if !input.is_empty() { let _ = try child.write_all(input.view_of()); child.close_stdin() }
-    (.Some(Work { job: GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() }, task: move t }), new)
+    let fed = input.is_empty()
+    work.push(Work { job: GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() }, task: move t, input: move input, sent: 0, fed })
+    e.doing = doing_now(work)
+    true
 }
 
-fn follow_work(move work: Option<Work>, mut e: Editor) -> (Option<Work>, bool) needs { std.sys.Process, std.sys.Fs } {
-    let .Some(w) = move work else { return (.None, false) }
-    let Work { job, task } = move w
-    let (left, end) = follow_run(move job, false)
-    match move end {
-        .Some(x) => {
-            e.doing = ""
-            e.task_done(task, if x.code is .Some(n) { .Some(n.to_i64()) } else { .None }, std.text.from_utf8_lossy(x.out.view_of()), x.err)
-            match move left { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
-            (.None, true)
-        },
-        .None => match move left { .Some(j) => (.Some(Work { job: move j, task: move task }), false), .None => (.None, false) },
+fn doing_now(work: Vec<Work>) -> str { if work.is_empty() { "" } else if work.len() == 1 { "${work[0].task.args[0]} runs" } else { "${work.len()} programs run" } }
+
+/// Hands a program as much of its input as it takes now, so that nobody waits for a slow one.
+fn Work.feed(mut w: Work) needs { std.sys.Process } {
+    while !w.fed {
+        let n: Result<u64, std.sys.IoError> = try w.job.child.write_some(w.input.view_range(w.sent, w.input.len()))
+        match n {
+            .Ok(k) => w.sent += k,
+            .Err(why) => { if why.kind is .WouldBlock { return }; w.sent = w.input.len() },
+        }
+        if w.sent >= w.input.len() { w.job.child.close_stdin(); w.fed = true }
     }
+}
+
+/// Follows the programs that run. Answers whether one is over.
+fn follow_work(mut work: Vec<Work>, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let news = false
+    let on: Vec<Work> = []
+    while !work.is_empty() {
+        work[0].feed()
+        let .Ok(w) = try work.remove(0) else { break }
+        let Work { job, task, input, sent, fed } = move w
+        let (left, end) = follow_run(move job, e.stops.any({ s => s.0 == task.plugin && s.1 == task.back }))
+        match move left {
+            .Some(j) => on.push(Work { job: move j, task: move task, input: move input, sent, fed }),
+            .None => {
+                news = true
+                if end is .Some(x) { e.task_done(task, if x.code is .Some(n) { .Some(n.to_i64()) } else { .None }, std.text.from_utf8_lossy(x.out.view_of()), x.err) }
+            },
+        }
+    }
+    work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
+    work = move on
+    e.stops.clear()
+    if news { e.doing = doing_now(work) }
+    news
 }
 
 /// The name the editor knows a key by, or nothing for one it has no use for.

@@ -290,6 +290,7 @@ pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
                 "message" => e.msg.clone(),
                 "cursor" => "${b.cur.r + 1}:${b.cur.c + 1}",
                 "output" => std.text.join(e.shell.lines, "\n"),
+                "review" => { let l: Vec<str> = []; if e.review is .Some(r) { for x in r.rows { match x.side { .File => l.push(seen_from("/p", x.text)), .Old => l.push("- ${x.text}"), .New => l.push("+ ${x.text}"), _ => () } } }; std.text.join(l, "\n") },
                 "list" => { let l: Vec<str> = []; if e.over is .Some(o) { for i in o.items { l.push(i.title.clone()) } }; std.text.join(l, "\n") },
                 "problems" => { let l: Vec<str> = []; for r in e.reports { l.push("${seen_from("/p", r.path)}:${r.problem.a.r + 1}: ${first_line(r.problem.msg)}") }; std.text.join(l, "\n") },
                 _ => { wrong.push("there is nothing called ${w.key} to expect"); continue },
