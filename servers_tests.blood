@@ -409,3 +409,31 @@ test "formatting and what is in a file" {
         assert e.bufs[0].cur == Pos { r: 0, c: 3 }
     }
 }
+
+fn is_ready(q: i32) -> bool needs { std.os.Libc } {
+    let batch = std.os.poll_batch(q, std.os.POLLIN)
+    let n = try { std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), 0i32)? } catch { std.os.Errno { .. } => -1i32 }
+    n == 1i32
+}
+
+test "the queue for two servers rests once everything is read" {
+    provide { std.sys.ProcSys, std.os.Libc } {
+        let a = pipe_pair()?
+        let b = pipe_pair()?
+        let q = queue_of([a.read, b.read])
+        assert !is_ready(q)
+        for p in [a, b] {
+            let _ = std.os.Libc.write(p.write, [1u8, 2u8])?
+            assert is_ready(q)
+            // Settling must not lose what nobody has read yet.
+            settle(q)
+            assert is_ready(q)
+            let buf: [u8; 8] = [0u8; 8]
+            let _ = std.os.Libc.read(p.read, mut buf)?
+            settle(q)
+            assert !is_ready(q)
+        }
+        for p in [a, b] { close_fd(p.read); close_fd(p.write) }
+        close_fd(q)
+    }
+}
