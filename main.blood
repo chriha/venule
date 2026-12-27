@@ -76,8 +76,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
     let job: Option<Job> = .None
     let git: Option<GitJob> = .None
+    let work: Option<Work> = .None
     let links = no_links()
     while !e.quit {
+        dirty = e.settle() || dirty
+        if !e.tasks.is_empty() { let (now, new) = start_work(move work, mut e); work = move now; dirty = dirty || new }
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
         if dirty { e.git_follow(); e.serve(false) }
         dirty = links.tend(mut e) || dirty
@@ -113,6 +116,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         }
         let more = links.due()
         if more != 0 && (until == 0 || more < until) { until = more }
+        if work is .Some(j) {
+            let now = std.perf.now_ns()
+            let soon = now + (if now - j.job.began < 100_000_000 { 500_000 } else { 15_000_000 })
+            if until == 0 || soon < until { until = soon }
+        }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
         // Without a server the terminal is all there is to wait for.
@@ -136,6 +144,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); e.serve(true); dirty = true }
         if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
         if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
+        if work is .Some(_) { let (left, over) = follow_work(move work, mut e); work = move left; dirty = dirty || over }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -170,6 +179,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     links.close(mut e)
     end_job(move job)
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+    match move work { .Some(j) => { let Work { job, .. } = move j; let GitJob { child, .. } = move job; child.abort() }, .None => () }
     (move h, move e)
 }
 
@@ -184,9 +194,10 @@ fn end_job(move job: Option<Job>) needs { std.sys.Process } {
 fn start_job(move old: Option<Job>, mut e: Editor) -> Option<Job> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     end_job(move old)
     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
-    let cmd = std.sys.command(if shell.is_empty() { "/bin/sh" } else { shell })
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, e.shell.want)
+    let cmd = std.sys.command(if e.shell.task is .Some(t) { t.program() } else if shell.is_empty() { "/bin/sh" } else { shell })
+    if e.shell.task is .Some(t) { for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }; cmd.cwd = t.dir.clone() }
+    else { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, e.shell.want) }
+    e.shell.code = .None
     e.shell.want = ""
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, how)? } catch {
@@ -224,6 +235,7 @@ fn follow_job(move job: Option<Job>, mut e: Editor) -> (Option<Job>, bool) needs
         // What it left running in the background may go on.
         match child.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } }
         show(mut bytes, mut e, true)
+        if x is .Code { code } { e.shell.code = .Some(code.to_i64()) }
         let (text, good) = match x { .Code { code } => if code == 0 { ("done in ${seconds(took)}", true) } else { ("exit code $code after ${seconds(took)}", false) }, .Signal { number } => ("ended by signal $number", false), .Unknown => ("ended", false) }
         e.shell_done(text, good)
         return (.None, true)
@@ -286,14 +298,15 @@ fn quiet_env() -> Option<Vec<str>> needs { std.sys.Env } {
     .Some(out)
 }
 
-/// Reads what git printed so far. Answers the run if it goes on, and whether it is over.
-fn follow_git(move job: Option<GitJob>, mut e: Editor) -> (Option<GitJob>, bool) needs { std.sys.Process, std.sys.Fs } {
-    let .Some(j) = move job else { return (.None, false) }
+/// What a run came to. Without a code it was ended by a signal or stopped.
+struct Ended { code: Option<i32>, out: std.bytes.Bytes, err: str }
+
+/// Reads what a run printed so far. Answers the run if it goes on, or else what it came to.
+fn follow_run(move j: GitJob, stop: bool) -> (Option<GitJob>, Option<Ended>) needs { std.sys.Process } {
     let GitJob { child, out, err, began } = move j
-    if e.git.stop {
+    if stop {
         child.abort()
-        e.git_done(.None, out, "stopped")
-        return (.None, true)
+        return (.None, .Some(Ended { code: .None, out: move out, err: "stopped" }))
     }
     let end = child.try_wait() ?? .None
     let from = std.perf.now_ns()
@@ -311,10 +324,56 @@ fn follow_git(move job: Option<GitJob>, mut e: Editor) -> (Option<GitJob>, bool)
     if end is .Some(x) && (over || (dry && from - began > 1_000_000_000)) {
         match child.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } }
         let code: Option<i32> = match x { .Code { code } => .Some(code.to_i32()), _ => .None }
-        e.git_done(code, out, std.text.from_utf8_lossy(err.view_of()))
-        return (.None, true)
+        return (.None, .Some(Ended { code, out: move out, err: std.text.from_utf8_lossy(err.view_of()) }))
     }
-    (.Some(GitJob { child: move child, out: move out, err: move err, began }), false)
+    (.Some(GitJob { child: move child, out: move out, err: move err, began }), .None)
+}
+
+/// Follows git. Answers the run if it goes on, and whether it is over.
+fn follow_git(move job: Option<GitJob>, mut e: Editor) -> (Option<GitJob>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(j) = move job else { return (.None, false) }
+    let (left, end) = follow_run(move j, e.git.stop)
+    let .Some(x) = move end else { return (move left, false) }
+    e.git_done(x.code, x.out, x.err)
+    (move left, true)
+}
+
+// --- Programs of plugins ---
+
+struct Work { job: GitJob, task: Task }
+
+/// Starts the next program a plugin wants. Also answers whether there is something new to draw.
+fn start_work(move old: Option<Work>, mut e: Editor) -> (Option<Work>, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let many = e.tasks.len()
+    let next = e.next_task(old is .Some(_))
+    let new = e.tasks.len() != many || !e.shell.want.is_empty() || !e.to_ask.is_empty()
+    // There is a next one only if none runs.
+    match move old { .Some(w) => return (.Some(move w), new), .None => () }
+    let .Some(t) = move next else { return (.None, new) }
+    let cmd = std.sys.command(t.program())
+    for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }
+    cmd.cwd = t.dir.clone()
+    let input = std.bytes.of_str(t.input)
+    let how = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, how)? } catch {
+        std.sys.IoError { kind, .. } => { e.task_done(t, .None, "", "could not start ${t.args[0]}: $kind"); return (.None, true) }
+    }
+    if !input.is_empty() { let _ = try child.write_all(input.view_of()); child.close_stdin() }
+    (.Some(Work { job: GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() }, task: move t }), new)
+}
+
+fn follow_work(move work: Option<Work>, mut e: Editor) -> (Option<Work>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(w) = move work else { return (.None, false) }
+    let Work { job, task } = move w
+    let (left, end) = follow_run(move job, false)
+    match move end {
+        .Some(x) => {
+            e.task_done(task, if x.code is .Some(n) { .Some(n.to_i64()) } else { .None }, std.text.from_utf8_lossy(x.out.view_of()), x.err)
+            match move left { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+            (.None, true)
+        },
+        .None => match move left { .Some(j) => (.Some(Work { job: move j, task: move task }), false), .None => (.None, false) },
+    }
 }
 
 /// The name the editor knows a key by, or nothing for one it has no use for.

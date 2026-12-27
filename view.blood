@@ -65,7 +65,7 @@ pub fn shorten_front(s: str, w: u64) -> str {
 }
 
 pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
-    if e.over is .Some(o) { return if o.kind == Kind.Search { ("FIND", Ink.Yellow) } else { ("PICK", Ink.Peach) } }
+    if e.over is .Some(o) { return if o.kind == Kind.Search { ("FIND", Ink.Yellow) } else if o.kind == Kind.Ask { ("ASK", Ink.Peach) } else { ("PICK", Ink.Peach) } }
     if e.tree.on { return ("TREE", Ink.Teal) }
     if e.shell.on { return ("SHELL", Ink.Sky) }
     if e.git_on() && e.mode == Mode.Normal { return ("GIT", Ink.Pink) }
@@ -116,6 +116,8 @@ fn Editor.hint_info(e: Editor) -> Hints {
         return match o.kind {
             .Problems => Hints { items: [("Enter", "go there"), ("↑ ↓", "move"), ("Esc", "close")] },
             .Search => Hints { items: [("Enter", "keep"), ("Esc", "go back")] },
+            .Ask => Hints { items: [("Enter", "go on"), ("Esc", "cancel")] },
+            .Pick => Hints { items: [("Enter", "choose"), ("↑ ↓", "move"), ("Esc", "cancel")] },
             .Commands => Hints { items: [("Enter", "run"), ("↑ ↓", "move"), ("Esc", "close")] },
             _ => Hints { items: [("Enter", "open"), ("↑ ↓", "move"), ("Esc", "close")] },
         }
@@ -190,7 +192,7 @@ pub fn Editor.wants_panel(e: Editor) -> bool { e.set.hints && !e.panel && e.over
 /// How many rows the panel over the hint line takes on a screen of `w` by `h`.
 pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     let most = h - std.num.min(h, 10)
-    if e.over is .Some(o) { return if o.kind == Kind.Search { 0 } else { std.num.min(17, most) } }
+    if e.over is .Some(o) { return if o.kind.is_line() { 0 } else { std.num.min(17, most) } }
     if e.panel && e.set.hints {
         let info = e.hint_info()
         if info.panel { let (_, _, rows) = hint_columns(info.items, w - 2); return std.num.min(rows + 2, most) }
@@ -428,6 +430,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
         .Grep => "type text to find in every file",
         .Problems => "type part of a message or a file name",
         .Places => "type part of a line or a file name",
+        .Pick => "type part of a name",
         _ => "type a command, or :w  :42  :%s/old/new/g  :! ls",
     }
     if o.q.is_empty() { let _ = put(mut g, l, x + 1, ask, t.of(Ink.Dim)) }
@@ -458,7 +461,7 @@ fn draw_hints(mut g: terminal.Grid, e: Editor, info: Hints, y: u64, hue: u32, t:
     let l = Line { y, end: g.cols, bg: t.mantle }
     let x: u64 = 1
     if e.over is .Some(o) {
-        x = put(mut g, l, x, if o.back { "?" } else { "/" }, hue, Face.Bold)
+        x = put(mut g, l, x, if o.kind == Kind.Ask { "${o.title} " } else if o.back { "?" } else { "/" }, hue, Face.Bold)
         x = put(mut g, l, x, o.q, t.of(Ink.Text), Face.Bold)
         terminal.set_cursor(mut g, x, y, true)
         x += 3
@@ -618,7 +621,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let hue = t.of(ink)
     e.know_block()
     let info = e.hint_info()
-    let picking = if e.over is .Some(o) { o.kind != Kind.Search } else { false }
+    let picking = if e.over is .Some(o) { !o.kind.is_line() } else { false }
     let ph = e.panel_rows(w, h)
     let y = h - 2 - ph
 
@@ -648,7 +651,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
 
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "! ${shorten(e.shell.line, w / 2)}" } else { "Files" }
-    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), _ => "Open files" } }
+    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Pick => o.title.clone(), _ => "Open files" } }
     let git = e.git_on() && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
     if git { let (name, note) = e.git_title(); titled = name; git_note = note }
@@ -677,7 +680,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         let rows = std.num.max(ph, 2) - 1
         if o.sel < o.top { o.top = o.sel }
         if o.sel >= o.top + rows { o.top = o.sel + 1 - rows }
-        let lw = if o.kind != Kind.Commands && w >= 90 { w * 46 / 100 } else { w }
+        let lw = if o.kind != Kind.Commands && o.kind != Kind.Pick && w >= 90 { w * 46 / 100 } else { w }
         if ph > 1 { draw_list(mut g, e, o, Box.at(0, y + 1, lw, ph - 1), hue, t) }
         if lw < w && ph > 1 && o.sel < o.items.len() {
             let line = o.items[o.sel].line
@@ -798,13 +801,13 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         return
     }
     if e.over is .Some(o) {
-        if o.kind != Kind.Search && y > edge && y < h - 2 { e.choose(o.top + (h - 3 - y)) }
+        if !o.kind.is_line() && y > edge && y < h - 2 { e.choose(o.top + (h - 3 - y)) }
     }
 }
 
 /// The wheel moves the text, and the cursor only as far as it must to stay on screen.
 pub fn Editor.wheel(mut e: Editor, down: bool) needs { std.sys.Fs } {
-    if e.over is .Some(o) { if o.kind != Kind.Search { e.key(if down { "Down" } else { "Up" }) }; return }
+    if e.over is .Some(o) { if !o.kind.is_line() { e.key(if down { "Down" } else { "Up" }) }; return }
     if e.tree.on { e.key(if down { "j" } else { "k" }); return }
     if e.shell.on { for _ in 0..3 { e.key(if down { "j" } else { "k" }) }; return }
     if e.git_on() { let look = e.git.view is .Commit; if !look || e.git.pick { e.git_key(if down { "j" } else { "k" }) }; return }

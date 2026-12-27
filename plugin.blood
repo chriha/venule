@@ -23,6 +23,10 @@ pub struct Plugin {
     pub formatters: Vec<Formatter> = [],
     /// Its own settings with their values.
     pub settings: Vec<(str, toml.Value)> = [],
+    /// Files that show where a project starts.
+    pub root: Vec<str> = [],
+    /// Runs `main.lua`, once one of its functions was needed.
+    pub vm: Option<lua.Vm> = .None,
 }
 
 /// What `[plugins.name]` in the settings file says about one plugin.
@@ -50,6 +54,9 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     e.plugins = []
     e.extra = []
     e.specs = []
+    e.tasks = []
+    e.backs = []
+    e.events = []
     let dir = plugins_dir(e.config)
     let names: Vec<str> = []
     if !dir.is_empty() { for x in std.sys.Fs.list(dir) ?? [] { if (std.sys.Fs.exists("$dir/${x.name}/plugin.toml") ?? false) { names.push(x.name.clone()) } } }
@@ -95,7 +102,7 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
         e.langs.list.push(move d)
     }
 
-    let p = Plugin { name, dir: dir.clone(), version: doc.get_str("version") ?? "", about: doc.get_str("about") ?? "", programs: texts(doc, "programs") }
+    let p = Plugin { name, dir: dir.clone(), version: doc.get_str("version") ?? "", about: doc.get_str("about") ?? "", programs: texts(doc, "programs"), root: texts(doc, "root") }
     for v in doc.get_array("setting") ?? [] {
         let key = v.get_str("name") ?? ""
         p.settings.push((key.clone(), choice.get(key) ?? (v.get("default") ?? toml.Value.Str { v: "" })))
@@ -106,7 +113,12 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
         p.hooks.push(Hook { event, langs: e.langs_in(v), run: v.get_str("run") ?? "" })
     }
     for v in doc.get_array("formatter") ?? [] {
-        p.formatters.push(Formatter { program: v.get_str("program") ?? "", args: texts(v, "args"), langs: e.langs_in(v), config: texts(v, "config") })
+        let f = Formatter { program: v.get_str("program") ?? "", args: texts(v, "args"), langs: e.langs_in(v), config: texts(v, "config") }
+        for l in f.langs {
+            let title = "Format ${e.langs.name(l)}"
+            if e.menu_trouble("af", [l]).is_empty() { e.extra.push(Extra { cmd: Command { title, cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" }, langs: [l] }) }
+        }
+        p.formatters.push(move f)
     }
 
     let keys = choice.get_table("keys") ?? toml.Value.Table { entries: [] }
@@ -192,5 +204,3 @@ fn load_syntax(dir: str, file: str) -> Result<Syntax, str> needs { std.sys.Fs } 
     }
     read_syntax(texts)
 }
-
-pub fn Editor.run_plugin(mut e: Editor, p: u64, run: str) { e.say("${e.plugins[p].name}: $run", Tone.Plain) }

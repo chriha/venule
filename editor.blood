@@ -100,6 +100,12 @@ pub struct Editor {
     pub plugins: Vec<Plugin> = [],
     /// Commands from plugins, and the language servers they describe.
     pub extra: Vec<Extra> = [],
+    /// Programs that plugins want to run, their functions that wait to be called, and what
+    /// happened to files. `quiet` keeps a plugin's own doing out of that.
+    pub tasks: Vec<Task> = [],
+    pub backs: Vec<Back> = [],
+    pub events: Vec<Event> = [],
+    pub quiet: bool = false,
     pub specs: Vec<ServerSpec> = [],
     /// Problems that programs reported, also in files that are not open.
     pub reports: Vec<Report> = [],

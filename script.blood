@@ -1,0 +1,602 @@
+/// Plugins' Lua code: one machine for each plugin, made when its first function is called.
+///
+/// A call reads through `Host.Project` and answers with a list of things to do. Venule does them
+/// after the call has ended well, so a call that fails changes nothing. What takes time, such as a
+/// program or a question, keeps a number for the function to call when it is done.
+namespace venule
+
+const MAX_STEPS: u64 = 5_000_000
+const MAX_MEM: u64 = 33_554_432
+const MOST_FOUND: u64 = 20_000
+
+/// Defines `ven` and what a file can do. The first chunk each machine loads; `main.lua` is the second.
+const PRELUDE: str = r#"
+local host, acts, kept, count, screen, plugin = __host, {}, {}, 0, nil, nil
+__host = nil
+ven = {}
+
+local function need(v, kind, what)
+  if type(v) ~= kind then error(what .. " has to be a " .. kind .. ", not " .. type(v)) end
+  return v
+end
+local function act(t) acts[#acts + 1] = t end
+local function keep(f, what)
+  if f == nil then return 0 end
+  need(f, "function", what)
+  count = count + 1
+  kept[count] = f
+  return count
+end
+
+local seen = {}
+local File = {}
+File.__index = File
+
+local function changes_of(list)
+  need(list, "table", "The list of changes")
+  if list.row then list = { list } end
+  local out = {}
+  for i, c in ipairs(list) do
+    need(c, "table", "A change")
+    need(c.row, "number", "The row of a change")
+    if c.lines then
+      need(c.lines, "table", "The lines of a change")
+      out[i] = { row = c.row, end_row = c.end_row or c.row, lines = c.lines, whole = true }
+    else
+      need(c.text, "string", "The text of a change")
+      need(c.col, "number", "The col of a change with text")
+      out[i] = { row = c.row, col = c.col, end_row = c.end_row or c.row, end_col = c.end_col or c.col, text = c.text }
+    end
+  end
+  return out
+end
+
+function File:line(n) return host("line", self.path, self.version, need(n, "number", "The row")) end
+function File:rows() return host("rows", self.path, self.version) end
+function File:text() return host("text", self.path, self.version) end
+function File:cursor() return { row = self.row, col = self.col } end
+function File:selection() return self.selected end
+function File:edit(list) act({ kind = "edit", path = self.path, version = self.version, changes = changes_of(list) }) end
+
+function ven.file() return screen end
+function ven.edit(by_path)
+  need(by_path, "table", "What ven.edit takes")
+  for path, list in pairs(by_path) do act({ kind = "edit", path = need(path, "string", "The path"), version = seen[path] or "", changes = changes_of(list) }) end
+end
+function ven.read(path)
+  local text, version = host("read", need(path, "string", "The path"))
+  seen[path] = version
+  return text
+end
+function ven.exists(path) return host("exists", need(path, "string", "The path")) end
+function ven.find(pattern) return host("find", need(pattern, "string", "The pattern")) end
+function ven.json(text) return host("json", need(text, "string", "The JSON text")) end
+function ven.setting(name) return host("setting", need(name, "string", "The name of a setting")) end
+function ven.open(path, row, col) act({ kind = "open", path = need(path, "string", "The path"), row = row or 0, col = col or 1 }) end
+function ven.create(path, text) act({ kind = "create", path = need(path, "string", "The path"), text = need(text or "", "string", "The text") }) end
+function ven.say(text, tone) act({ kind = "say", text = tostring(text), tone = tone or "" }) end
+function ven.panel(title, lines)
+  if type(lines) == "table" then lines = table.concat(lines, "\n") end
+  act({ kind = "panel", title = need(title, "string", "The title"), text = need(lines, "string", "What a panel shows") })
+end
+function ven.problems(source, list)
+  need(list, "table", "The list of problems")
+  local out = {}
+  for i, p in ipairs(list) do
+    out[i] = { path = need(p.path, "string", "The path of a problem"), row = need(p.row, "number", "The row of a problem"), col = p.col or 0, end_col = p.end_col or 0,
+      message = need(p.message, "string", "The message of a problem"), level = p.level or "error" }
+  end
+  act({ kind = "problems", source = need(source, "string", "The source"), list = out })
+end
+function ven.run(command, done)
+  need(command, "table", "The program and its arguments")
+  local args = {}
+  for i, a in ipairs(command) do args[i] = tostring(a) end
+  need(args[1], "string", "The program")
+  act({ kind = "run", args = args, output = command.output or "", input = command.input or "", back = keep(done, "What ven.run calls") })
+end
+function ven.ask(title, done, text) act({ kind = "ask", title = need(title, "string", "The title"), text = text or "", back = keep(need(done, "function", "What ven.ask calls")) }) end
+function ven.pick(title, items, done)
+  need(items, "table", "The items")
+  need(done, "function", "What ven.pick calls")
+  local out = {}
+  for i, x in ipairs(items) do out[i] = type(x) == "table" and { title = need(x.title, "string", "The title of an item"), note = x.note or "" } or { title = tostring(x), note = "" } end
+  act({ kind = "pick", title = need(title, "string", "The title"), items = out, back = keep(function(i) return done(items[i], i) end) })
+end
+
+local function file_of(t) return t and setmetatable(t, File) end
+
+function __call(kind, what, file, now, arg)
+  acts = {}
+  screen = file_of(now)
+  if not plugin then plugin = need(__main(), "table", "What main.lua returns") end
+  if kind == "drop" then kept[what] = nil return acts end
+  if kind == "back" then
+    local f = kept[what]
+    kept[what] = nil
+    if f then f(arg) end
+    return acts
+  end
+  if type(plugin[what]) ~= "function" then error("main.lua has no function called " .. what) end
+  plugin[what](file_of(file))
+  return acts
+end
+"#
+
+/// A program a plugin wants to run in the folder `dir`, a full path.
+pub struct Task {
+    pub plugin: str, pub args: Vec<str>, pub dir: str, pub back: u64 = 0,
+    pub input: str = "",
+    /// `show` opens the panel with the output, and `keep` only fills it.
+    pub output: str = "",
+    pub asked: bool = false,
+    /// For a formatter: the file whose text it gets, and the state of that text.
+    pub file: str = "", pub seen: str = "",
+}
+
+/// A function a plugin waits to have called. With `drop` it is only forgotten.
+pub struct Back { pub plugin: str, pub id: u64, pub dir: str, pub value: lua.Value, pub drop: bool = false }
+
+/// Something that happened to a file, for the plugins that asked to hear of it.
+pub struct Event { pub name: str, pub path: str }
+
+/// Text of an open file as a call sees it. `lines` is empty for one that is as it is on disk.
+struct Held { path: str, version: str, lines: Vec<str>, final_newline: bool }
+
+fn word(s: str) -> lua.Value { lua.Value.from_str(s) }
+fn number(n: u64) -> lua.Value { .Num(n.to_f64()) }
+fn table(entries: Vec<(str, lua.Value)>) -> lua.Value {
+    let out: Vec<lua.Entry> = []
+    for (k, v) in entries { out.push(lua.Entry { key: word(k), value: v.clone() }) }
+    .Table(move out)
+}
+fn list_value(items: Vec<lua.Value>) -> lua.Value {
+    let out: Vec<lua.Entry> = []
+    for i in 0..items.len() { out.push(lua.Entry { key: number(i + 1), value: items[i].clone() }) }
+    .Table(move out)
+}
+
+fn text_in(v: lua.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.to_str() ?? "" } else { "" } }
+fn number_in(v: lua.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { let n = x.as_num() ?? 0.0; if n >= 1.0 && n < 4294967296.0 { n.to_u64() } else { 0 } } else { 0 }
+}
+/// The items of a Lua list, in order.
+fn items_in(v: lua.Value, key: str) -> Vec<lua.Value> { if v.get_view(key) is .Some(x) { items_of(x) } else { [] } }
+fn items_of(v: lua.Value) -> Vec<lua.Value> {
+    let out: Vec<lua.Value> = []
+    let .Table(entries) = v else { return out }
+    let at: Vec<(u64, u64)> = []
+    for i in 0..entries.len() { let n = entries[i].key.as_num() ?? 0.0; if n >= 1.0 { at.push((n.to_u64(), i)) } }
+    at.sort()
+    for (_, i) in at { out.push(entries[i].value.clone()) }
+    out
+}
+
+/// What a function of a plugin can read: its project, and the open files as they are now.
+layer Host.Project(dir: str, move held: Vec<Held>, move settings: Vec<(str, lua.Value)>): lua.Host needs { std.sys.Fs } {
+    fn call(_name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        let op = args[0].to_str() ?? ""
+        let what = if args.len() > 1 { args[1].to_str() ?? "" } else { "" }
+        match op {
+            "line" | "rows" | "text" => {
+                let .Some(i) = held.find_index({ h => h.path == what && !h.lines.is_empty() }) else { fail lua.Error.host("$what is not on screen any more") }
+                if held[i].version != (args[2].to_str() ?? "") { fail lua.Error.host("$what has changed since. ven.file() is the file as it is now") }
+                if op == "rows" { return [number(held[i].lines.len())] }
+                if op == "text" { return [word(whole_text(held[i]))] }
+                let n = args[3].as_num() ?? 0.0
+                if n < 1.0 || n > held[i].lines.len().to_f64() { return [.Nil] }
+                [word(held[i].lines[n.to_u64() - 1])]
+            },
+            "read" => {
+                if held.find_index({ h => h.path == what }) is .Some(i) { if !held[i].lines.is_empty() { return [word(whole_text(held[i])), word(held[i].version)] } }
+                let .Some(path) = in_project(dir, what) else { fail lua.Error.host("$what is outside of the project") }
+                let stamp = stamp_of(path)
+                let .Some(ns) = stamp else { return [.Nil, .Nil] }
+                let read: Option<str> = try std.sys.Fs.read_text(path)
+                let .Some(text) = move read else { return [.Nil, .Nil] }
+                let open = held.find_index({ h => h.path == what })
+                [word(text), word(if open is .Some(i) { held[i].version.clone() } else { "d$ns" })]
+            },
+            "exists" => {
+                let .Some(path) = in_project(dir, what) else { return [.Bool(false)] }
+                [.Bool(std.sys.Fs.exists(path) ?? false)]
+            },
+            "find" => [list_value(find_files(dir, what))],
+            "json" => {
+                let doc: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(what).view_of(), 200)
+                [if doc is .Some(v) { from_json(v) } else { .Nil }]
+            },
+            "setting" => [if settings.find_index({ s => s.0 == what }) is .Some(i) { settings[i].1.clone() } else { .Nil }],
+            _ => [],
+        }
+    }
+    fn print(_line: str) {}
+}
+
+fn whole_text(h: Held) -> str { "${std.text.join(h.lines, "\n")}${if h.final_newline { "\n" } else { "" }}" }
+
+/// `path` in the folder `dir`, or nothing if it leads out of it, by a link too.
+fn in_project(dir: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let full = full_path(dir, path)
+    if !is_inside(full, dir) { return .None }
+    let real: Option<str> = try std.path.resolve(full)
+    let home: Option<str> = try std.path.resolve(dir)
+    if real is .Some(r) { if home is .Some(h) { if !is_inside(r, h) { return .None } } }
+    .Some(full)
+}
+
+/// The files in `dir` that match a pattern like `tests/**/*Test.php`, without the ones git ignores.
+fn find_files(dir: str, pattern: str) -> Vec<lua.Value> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let w = walk.Walk.new(walk.Options.new([dir.clone()]))
+    for _ in 0..MAX_FILES {
+        let .Some(x) = w.next() else { break }
+        if x.kind is std.sys.FileKind.Dir || x.rel.is_empty() || !walk.glob_at_bytes(pattern, std.bytes.of_str(x.rel).view_of(), .Sensitive) { continue }
+        out.push(x.rel.clone())
+        if out.len() >= MOST_FOUND { break }
+    }
+    out.sort()
+    let all: Vec<lua.Value> = []
+    for p in out { all.push(word(p)) }
+    all
+}
+
+fn from_json(v: std.json.Value) -> lua.Value {
+    match v {
+        .Null => .Nil,
+        .Bool { value } => .Bool(value),
+        .Number { value } => .Num(std.num.parse_f64(value.text) ?? 0.0),
+        .Str { value } => word(value),
+        .List { items } => { let out: Vec<lua.Value> = []; for i in 0..items.len() { out.push(from_json(items.get(i))) }; list_value(out) },
+        .Object { keys, values } => { let out: Vec<(str, lua.Value)> = []; for i in 0..keys.len() { out.push((keys.get(i).clone(), from_json(values.get(i)))) }; table(out) },
+    }
+}
+
+fn from_toml(v: toml.Value) -> lua.Value {
+    match v {
+        .Str { v: s } => word(s),
+        .Int { v: n } => .Num(n.to_f64()),
+        .Float { v: x } => .Num(x),
+        .Bool { v: b } => .Bool(b),
+        .Array { items } => { let out: Vec<lua.Value> = []; for x in items { out.push(from_toml(x)) }; list_value(out) },
+        _ => .Nil,
+    }
+}
+
+// --- Paths ---
+
+/// The project a file belongs to: the nearest folder around it that has one of the files in
+/// `marks`, or the folder Venule shows. A full path.
+fn Editor.project_of(mut e: Editor, marks: Vec<str>, path: str) -> str needs { std.sys.Fs } {
+    let here = e.here()
+    let open = full_path(here, e.root)
+    let dir = if path.is_empty() { open.clone() } else { dir_of(full_path(here, path)) }
+    let at = dir
+    while !at.is_empty() && at != "/" {
+        for m in marks { if std.sys.Fs.exists("$at/$m") ?? false { return at } }
+        at = dir_of(at)
+    }
+    open
+}
+
+/// `path` as a plugin sees it: from the project's folder if it is in there.
+fn seen_from(dir: str, full: str) -> str { if dir != "/" && is_inside(full, dir) && full != dir { full[dir.len() + 1..full.len()].clone() } else { full.clone() } }
+
+// --- Calls ---
+
+/// The table for buffer `i`, which `File` in the prelude turns into an object.
+fn Editor.file_value(e: Editor, i: u64, path: str) -> lua.Value {
+    let b: view Buffer = e.bufs[i]
+    let out: Vec<(str, lua.Value)> = [("path", word(path)), ("language", word(e.langs.name(b.lang))), ("version", word("b${b.ver}")), ("row", number(b.cur.r + 1)), ("col", number(b.cur.c + 1))]
+    if i == e.at && (e.mode == Mode.Visual || e.mode == Mode.Lines) {
+        let s = e.selected()
+        let end = if s.line { b.lines[s.z.r].len() } else { s.z.c }
+        out.push(("selected", table([("row", number(s.a.r + 1)), ("col", number(s.a.c + 1)), ("end_row", number(s.z.r + 1)), ("end_col", number(end + 1)), ("text", word(b.text_of(s)))])))
+    }
+    table(out)
+}
+
+/// Makes the machine of plugin `p` ready. Answers what is wrong with its code.
+fn Editor.wake_plugin(mut e: Editor, p: u64) -> str needs { std.sys.Fs } {
+    if e.plugins[p].vm is .Some(_) { return "" }
+    let read: Option<str> = try std.sys.Fs.read_text("${e.plugins[p].dir}/main.lua")
+    let .Some(code) = move read else { return "it has no main.lua" }
+    try {
+        let vm = lua.Vm.with_limits(lua.Limits { max_steps: MAX_STEPS, max_mem_bytes: MAX_MEM })?
+        vm.register_fn("__host")?
+        let _ = vm.eval(std.bytes.of_str(PRELUDE).view_of())?
+        // On one line with the code, so that its lines keep their numbers.
+        let _ = vm.eval(std.bytes.of_str("__main = function() $code\nend").view_of())?
+        e.plugins[p].vm = .Some(move vm)
+        ""
+    } catch { lua.Error { message, .. } => message.replace("[string]:", "main.lua:") }
+}
+
+/// Calls a function of plugin `p` and does what it asked for. `kind` is `run` for a function that
+/// `main.lua` returned, which gets the file at `path`, and `back` or `drop` for a kept one.
+fn Editor.call_plugin(mut e: Editor, p: u64, kind: str, what: lua.Value, at_dir: str, path: str, arg: lua.Value) needs { std.sys.Fs } {
+    let name = e.plugins[p].name.clone()
+    let bad = e.wake_plugin(p)
+    if !bad.is_empty() { e.say("Plugin $name: $bad", Tone.Bad); return }
+    let here = e.here()
+    let marks = e.plugins[p].root.clone()
+    // What a plugin does later happens where it began.
+    let dir = if kind == "run" { e.project_of(marks, path) } else { at_dir.clone() }
+    let held: Vec<Held> = []
+    for i in 0..e.bufs.len() {
+        let b: view Buffer = e.bufs[i]
+        if b.path.is_empty() && i != e.at { continue }
+        let whole = i == e.at || b.path == path || b.dirty()
+        held.push(Held { path: if b.path.is_empty() { "" } else { seen_from(dir, full_path(here, b.path)) }, version: "b${b.ver}", lines: if whole { b.lines.clone() } else { [] }, final_newline: b.final_newline })
+    }
+    let at = e.bufs.find_index({ b => b.path == path }) ?? e.at
+    let file = e.file_value(at, if e.bufs[at].path.is_empty() { "" } else { seen_from(dir, full_path(here, e.bufs[at].path)) })
+    let now = e.file_value(e.at, if e.bufs[e.at].path.is_empty() { "" } else { seen_from(dir, full_path(here, e.bufs[e.at].path)) })
+    let settings: Vec<(str, lua.Value)> = []
+    for (k, v) in e.plugins[p].settings { settings.push((k.clone(), from_toml(v))) }
+    let .Some(vm) = e.plugins[p].vm.take() else { return }
+    let done: Result<lua.Value, str> = provide { Host.Project(dir.clone(), move held, move settings) } {
+        try { .Ok(vm.call_with_host("__call", [word(kind), what.clone(), file, now, arg.clone()])?) } catch { lua.Error { kind: k, message } => .Err(if k is .Limit { "it took too long or too much memory, so it was stopped ($message)" } else { message }) }
+    }
+    let line: u64 = 0
+    if done is .Err(_) { for (chunk, l) in vm.fault() { if chunk == 2 && line == 0 { line = l } } }
+    vm.collect()
+    e.plugins[p].vm = .Some(move vm)
+    match move done {
+        .Ok(acts) => e.act(p, dir, items_of(acts)),
+        .Err(m) => e.say("Plugin $name: ${if line > 0 { "main.lua:$line: " } else { "" }}$m", Tone.Bad),
+    }
+}
+
+/// Runs the function `run` of plugin `p`, as one of its commands does.
+pub fn Editor.run_plugin(mut e: Editor, p: u64, run: str) needs { std.sys.Fs } {
+    let path = e.bufs[e.at].path.clone()
+    e.call_plugin(p, "run", word(run), "", path, .Nil)
+    if e.mode == Mode.Visual || e.mode == Mode.Lines { e.mode = Mode.Normal }
+}
+
+/// Tells the plugins about a file, as soon as `settle` gets to it.
+fn Editor.tell(mut e: Editor, name: str, path: str) {
+    if !e.quiet && !path.is_empty() && e.plugins.any({ p => p.hooks.any({ h => h.event == name }) }) { e.events.push(Event { name: name.clone(), path: path.clone() }) }
+}
+
+/// Whether a plugin may act now: no code of one runs while you type or choose something.
+fn Editor.at_rest(e: Editor) -> bool { e.mode != Mode.Insert && e.over is .None && e.keys.is_empty() && !e.quit }
+
+/// Calls the functions that wait. True if there was one.
+pub fn Editor.settle(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let any = false
+    for _ in 0..100 {
+        if !e.at_rest() { break }
+        if !e.backs.is_empty() {
+            let Ok(b) = try e.backs.remove(0) else { break }
+            any = true
+            if e.plugins.find_index({ p => p.name == b.plugin }) is .Some(p) { e.call_plugin(p, if b.drop { "drop" } else { "back" }, number(b.id), b.dir, "", b.value) }
+        } else if !e.events.is_empty() {
+            let Ok(x) = try e.events.remove(0) else { break }
+            let .Some(i) = e.bufs.find_index({ b => b.path == x.path }) else { continue }
+            let lang = e.bufs[i].lang
+            // What a plugin does because of an event does not cause more of them.
+            e.quiet = true
+            for p in 0..e.plugins.len() {
+                let runs: Vec<str> = []
+                for h in e.plugins[p].hooks { if h.event == x.name && (h.langs.is_empty() || h.langs.contains(lang)) { runs.push(h.run.clone()) } }
+                for r in runs { any = true; e.call_plugin(p, "run", word(r), "", x.path, .Nil) }
+            }
+            e.quiet = false
+        } else { break }
+    }
+    any
+}
+
+fn Editor.call_back(mut e: Editor, plugin: str, id: u64, dir: str, move value: lua.Value) { if id > 0 { e.backs.push(Back { plugin: plugin.clone(), id, dir: dir.clone(), value }) } }
+fn Editor.forget(mut e: Editor, plugin: str, id: u64) { if id > 0 { e.backs.push(Back { plugin: plugin.clone(), id, dir: "", value: .Nil, drop: true }) } }
+
+// --- What a plugin asked for ---
+
+fn split_lines(s: str) -> Vec<str> { let out: Vec<str> = []; for l in s.split("\n") { out.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }) }; out }
+
+fn patch_of(c: lua.Value) -> Patch {
+    let r = number_in(c, "row")
+    let z = number_in(c, "end_row")
+    if c.get_view("whole") is .Some(_) {
+        let put: Vec<str> = []
+        for l in items_in(c, "lines") { for x in split_lines(l.to_str() ?? "") { put.push(x.clone()) } }
+        // `end_row` before `row` means that lines are only added.
+        return Patch { a: Pos { r: r - std.num.min(r, 1), c: 0 }, z: Pos { r: z, c: 0 }, put, whole: true }
+    }
+    let from = number_in(c, "col")
+    let to = number_in(c, "end_col")
+    if r == 0 || z == 0 || from == 0 || to == 0 { return Patch { a: Pos { r: FAR, c: 0 }, z: Pos { r: FAR, c: 0 }, put: [""] } }
+    Patch { a: Pos { r: r - 1, c: from - 1 }, z: Pos { r: z - 1, c: to - 1 }, put: split_lines(text_in(c, "text")) }
+}
+
+fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std.sys.Fs } {
+    let name = e.plugins[p].name.clone()
+    // The changes first, all of them or none.
+    let changes: Vec<FileChange> = []
+    for a in acts {
+        let kind = text_in(a, "kind")
+        if kind != "edit" { continue }
+        let path = text_in(a, "path")
+        // The file on screen may be anywhere, others have to be in the project.
+        let full = if path.is_empty() { "" } else { full_path(dir, path) }
+        let to = if full.is_empty() { "" } else { e.short_path(full) }
+        if !full.is_empty() && in_project(dir, path) is .None && !e.bufs.any({ b => b.path == to }) { e.say("Plugin $name: $path is outside of the project", Tone.Bad); return }
+        let seen = text_in(a, "version")
+        let i = changes.find_index({ c => c.path == to }) ?? FAR
+        if i == FAR { i = changes.len(); changes.push(FileChange { path: to, seen, patches: [] }) }
+        else if changes[i].seen != seen { e.say("Plugin $name: two changes to $path do not belong together", Tone.Bad); return }
+        for c in items_in(a, "changes") { changes[i].patches.push(patch_of(c)) }
+    }
+    if !changes.is_empty() {
+        let n = changes.len()
+        let wrong = e.change_files(move changes)
+        if !wrong.is_empty() { e.say("Plugin $name: $wrong, so nothing was changed", Tone.Bad); return }
+        if n > 1 { e.say("$n files changed. :wa saves them", Tone.Good) }
+    }
+    for a in acts {
+        match text_in(a, "kind") {
+            "say" => e.say(text_in(a, "text").replace("\n", " "), match text_in(a, "tone") { "good" => Tone.Good, "bad" => Tone.Bad, _ => Tone.Plain }),
+            "open" | "create" => {
+                let path = text_in(a, "path")
+                let .Some(full) = in_project(dir, path) else { e.say("Plugin $name: $path is outside of the project", Tone.Bad); continue }
+                let to = e.short_path(full)
+                e.leave_mark()
+                if text_in(a, "kind") == "create" { e.create_file(to, text_in(a, "text")); continue }
+                if !e.open(to) { continue }
+                let r = number_in(a, "row")
+                if r > 0 { e.go_to(r - 1, std.num.max(number_in(a, "col"), 1) - 1) }
+            },
+            "panel" => {
+                if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); continue }
+                e.shell = Shell { on: true, line: text_in(a, "title"), lines: split_lines(text_in(a, "text").trim_end()), follow: false, good: true }
+            },
+            "problems" => {
+                let from = text_in(a, "source")
+                let list: Vec<Report> = []
+                for x in items_in(a, "list") {
+                    let r = std.num.max(number_in(x, "row"), 1) - 1
+                    let c = number_in(x, "col")
+                    let z = number_in(x, "end_col")
+                    let level = match text_in(x, "level") { "warning" => Level.Warn, "hint" => Level.Hint, _ => Level.Bad }
+                    list.push(Report { path: e.short_path(full_path(dir, text_in(x, "path"))), problem: Problem { level, a: Pos { r, c: std.num.max(c, 1) - 1 }, z: Pos { r, c: if c == 0 { FAR } else { std.num.max(z, 1) - 1 } }, msg: text_in(x, "message").trim_end(), from: from.clone() } })
+                }
+                e.report(from, move list)
+            },
+            "run" => {
+                let args: Vec<str> = []
+                for x in items_in(a, "args") { args.push(x.to_str() ?? "") }
+                if !e.plugins[p].programs.contains(args[0]) { e.say("Plugin $name: ${args[0]} is not in its list of programs", Tone.Bad); continue }
+                e.tasks.push(Task { plugin: name.clone(), args, dir: dir.clone(), back: number_in(a, "back"), input: text_in(a, "input"), output: text_in(a, "output") })
+            },
+            "ask" | "pick" => {
+                // Only one question fits on the screen.
+                if e.over is .Some(_) { e.forget(name, number_in(a, "back")); continue }
+                let picks: Vec<(str, str)> = []
+                for x in items_in(a, "items") { picks.push((text_in(x, "title"), text_in(x, "note"))) }
+                let ask = text_in(a, "kind") == "ask"
+                if !ask && picks.is_empty() { e.say("Nothing to choose from", Tone.Plain); e.forget(name, number_in(a, "back")); continue }
+                e.shell.on = false
+                e.over = .Some(Over { kind: if ask { Kind.Ask } else { Kind.Pick }, title: text_in(a, "title"), q: if ask { text_in(a, "text") } else { "" }, picks, plugin: name.clone(), dir: dir.clone(), answer: number_in(a, "back") })
+                e.refresh()
+            },
+            _ => (),
+        }
+    }
+    e.clamp()
+}
+
+fn Editor.go_to(mut e: Editor, r: u64, c: u64) {
+    let i = e.at
+    let row = std.num.min(r, e.bufs[i].last())
+    e.go(Pos { r: row, c: std.num.min(c, e.bufs[i].lines[row].len()) })
+    e.clamp()
+    e.set_want()
+    if row < e.bufs[i].top || row >= e.bufs[i].top + e.view_h { e.bufs[i].top = row - std.num.min(row, e.view_h / 2) }
+}
+
+/// Opens a new file that already has text, without saving it.
+fn Editor.create_file(mut e: Editor, path: str, text: str) needs { std.sys.Fs } {
+    // The one who makes it also fills it, so nobody else has to hear of it.
+    let quiet = e.quiet
+    e.quiet = true
+    let good = e.open(path)
+    e.quiet = quiet
+    if !good { return }
+    let i = e.at
+    if e.bufs[i].stamp is .Some(_) || e.bufs[i].dirty() { e.say("$path is there already", Tone.Plain); return }
+    let lines = split_lines(if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() })
+    e.bufs[i].begin()
+    e.bufs[i].splice(0, 1, move lines)
+    e.bufs[i].unit = guess_unit(e.bufs[i].lines)
+}
+
+// --- Programs ---
+
+/// The next program to start in the background, if none of them runs. One whose output goes to
+/// the panel is handed to the shell instead. Asks before anything runs in a new folder.
+pub fn Editor.next_task(mut e: Editor, busy: bool) -> Option<Task> needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < e.tasks.len() {
+        let t = e.tasks[i].clone()
+        match e.may_run(t.dir) {
+            .Some(true) => {
+                if t.output.is_empty() && busy { i += 1; continue }
+                let _ = try e.tasks.remove(i)
+                if t.output.is_empty() { return .Some(t) }
+                if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); e.forget(t.plugin, t.back); continue }
+                let line = std.text.join(t.args, " ")
+                e.shell = Shell { on: t.output == "show", line: line.clone(), want: line, running: true, task: .Some(t) }
+                continue
+            },
+            .Some(false) => {
+                e.say("Programs may not start in this folder. ${folders_file(e.config)} has the list", Tone.Bad)
+                e.forget(t.plugin, t.back)
+                let _ = try e.tasks.remove(i)
+                continue
+            },
+            .None => (),
+        }
+        if !t.asked { e.tasks[i].asked = true; e.ask_run(t.args[0], t.dir, "is started by the plugin ${t.plugin}") }
+        else if !e.asks_about(t.dir) { e.forget(t.plugin, t.back); let _ = try e.tasks.remove(i); continue }
+        i += 1
+    }
+    .None
+}
+
+/// Where the program of a task is: one of the project's own by its path, others by name.
+pub fn Task.program(t: Task) -> str { if t.args[0].contains("/") { full_path(t.dir, t.args[0]) } else { t.args[0].clone() } }
+
+/// The program is over. Without a code it could not start or was stopped.
+pub fn Editor.task_done(mut e: Editor, t: Task, code: Option<i64>, out: str, err: str) needs { std.sys.Fs } {
+    e.reload()
+    if !t.file.is_empty() { e.take_formatted(t, code, out, err); return }
+    e.call_back(t.plugin, t.back, t.dir, table([("code", if code is .Some(n) { .Num(n.to_f64()) } else { .Num(-1.0) }), ("out", word(out)), ("err", word(err))]))
+}
+
+// --- Formatters ---
+
+/// Starts the formatter a plugin has for the file on screen. False if there is none.
+fn Editor.format_with(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let i = e.at
+    let lang = e.bufs[i].lang
+    let path = e.bufs[i].path.clone()
+    let missing: Vec<str> = []
+    for p in 0..e.plugins.len() {
+        for k in 0..e.plugins[p].formatters.len() {
+            let f = e.plugins[p].formatters[k].clone()
+            if !f.langs.contains(lang) { continue }
+            let marks = e.plugins[p].root.clone()
+            let dir = e.project_of(marks, path)
+            if !f.config.is_empty() && !f.config.any({ c => std.sys.Fs.exists("$dir/$c") ?? false }) { for c in f.config { missing.push(c.clone()) }; continue }
+            let args: Vec<str> = [f.program.clone()]
+            let name = seen_from(dir, full_path(e.here(), path))
+            for a in f.args { args.push(a.replace("{file}", name)) }
+            let seen = e.version_of(path)
+            let plugin = e.plugins[p].name.clone()
+            e.tasks.push(Task { plugin, args, dir, input: e.bufs[i].to_text(), file: path, seen })
+            return true
+        }
+    }
+    if missing.is_empty() { return false }
+    e.say("No formatter is set up here. It needs ${std.text.join(missing, " or ")}", Tone.Plain)
+    true
+}
+
+fn Editor.take_formatted(mut e: Editor, t: Task, code: Option<i64>, out: str, err: str) needs { std.sys.Fs } {
+    if code != Option.Some(0) || out.is_empty() { e.say("${t.args[0]}: ${if err.trim().is_empty() { "it gave no text back" } else { first_line(plain_line(err.trim())) }}", Tone.Bad); return }
+    let .Some(i) = e.bufs.find_index({ b => b.path == t.file }) else { return }
+    let new = Buffer.from_text(t.file, out)
+    // Only the lines that differ, so that the cursor and the marks stay where they are.
+    let a: u64 = 0
+    let (n, m) = (e.bufs[i].lines.len(), new.lines.len())
+    while a < n && a < m && e.bufs[i].lines[a] == new.lines[a] { a += 1 }
+    if a == n && a == m { e.say("Already formatted", Tone.Plain); return }
+    let z: u64 = 0
+    while z < n - a && z < m - a && e.bufs[i].lines[n - 1 - z] == new.lines[m - 1 - z] { z += 1 }
+    let put: Vec<str> = []
+    for r in a..m - z { put.push(new.lines[r].clone()) }
+    let wrong = e.change_files([FileChange { path: t.file.clone(), seen: t.seen.clone(), patches: [Patch { a: Pos { r: a, c: 0 }, z: Pos { r: n - z, c: 0 }, put, whole: true }] }])
+    if wrong.is_empty() { e.say("Formatted", Tone.Good) } else { e.say("$wrong, so it was not formatted", Tone.Bad) }
+}
