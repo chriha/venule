@@ -151,3 +151,7 @@ test "the mark, the message and the count are on the screen" {
 }
 
 test "long messages wrap" { assert wrap("one two three", 7) == ["one two", "three"] && wrap("", 5) == [""] }
+test "a long path keeps its name and line" {
+    assert shorten_front("/a/long/way/x.json:12", 11) == "…/x.json:12"
+    assert shorten_front("x.json:12", 9) == "x.json:12" && shorten_front("é/ü.json", 7) == "…ü.json" && shorten_front("abc", 0) == ""
+}
