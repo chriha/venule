@@ -104,6 +104,55 @@ test "questions, lists and programs call back" {
     }
 }
 
+test "a proposed change is made only after a yes" {
+    provide { std.sys.MemFs } {
+        let code = "ven.read('a.txt') ven.review('Try', { ['a.txt'] = { row = 2, lines = { 'TWO', 'more' } } }, function(yes) ven.problems('t', { { path = 'a.txt', row = 1, message = tostring(yes) } }) end)"
+        let e = ran(code)
+        assert e.bufs[0].lines[1] == "two" && !e.bufs[0].dirty()
+        let .Some(r) = e.review else { assert false; return }
+        assert r.title == "Try" && r.add == 2 && r.del == 1
+        // Keys go to the question, and no other code of a plugin runs meanwhile.
+        e.key("x")
+        e.key("j")
+        assert e.review is .Some(_) && !e.settle() && !e.bufs[0].dirty()
+        e.key("Enter")
+        assert e.review is .None && e.bufs[0].to_text() == "one\nTWO\nmore\nthree\n"
+        assert e.settle() && e.reports[0].problem.msg == "true"
+        e.key("u")
+        assert e.bufs[0].to_text() == "one\ntwo\nthree\n"
+
+        let n = ran(code)
+        n.key("Esc")
+        assert n.settle() && n.reports[0].problem.msg == "false" && !n.bufs[0].dirty() && n.review is .None
+        assert said("ven.review('T', { ['a.txt'] = { row = 1, lines = { 'one' } } })") == "There is nothing to change"
+        assert said("ven.review('T', { ['a.txt'] = { row = 9, lines = { 'x' } } })") == "Plugin p: a change does not fit /w/a.txt, so there is nothing to look at"
+        assert said("ven.review('T', { ['../secret'] = { row = 1, lines = { 'x' } } })") == "Plugin p: ../secret is outside of the project, so there is nothing to look at"
+
+        // In files that are not open too, all or none.
+        let m = ran("ven.review('T', { ['a.txt'] = { row = 1, lines = { '1' } }, ['sub/b.txt'] = { row = 1, end_row = 0, lines = { 'top' } } })")
+        m.key("Enter")
+        assert m.bufs[0].lines[0] == "1" && m.bufs[1].to_text() == "top\nb\n" && m.msg.contains("2 files")
+    }
+}
+
+test "a long program runs beside the others and can be stopped" {
+    provide { std.sys.MemFs } {
+        let e = ran("local n = ven.run({ 'tool', 'long', beside = true }, function(r) ven.say(r.code .. r.err) end) ven.run({ 'tool', 'short' }) ven.ask('', function() ven.stop(n) end)")
+        e.allow_run("/w", true)
+        e.to_ask = []
+        let .Some(a) = e.next_task(true) else { assert false; return }
+        assert a.args[1] == "long" && e.next_task(true) is .None
+        let .Some(b) = e.next_task(false, true) else { assert false; return }
+        assert b.args[1] == "short"
+        e.key("Enter")
+        assert e.settle() && e.stops == [("p", a.back)]
+
+        // One that has not started yet never does.
+        let q = ran("local n = ven.run({ 'tool', beside = true }, function(r) ven.say(r.code .. r.err) end) ven.stop(n)")
+        assert q.tasks.is_empty() && q.msg == "-1stopped"
+    }
+}
+
 test "new files, problems and what happens to files" {
     provide { std.sys.MemFs } {
         let e = ran("ven.open('sub/new.txt')")

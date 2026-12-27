@@ -69,6 +69,7 @@ pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
     if e.parting != Parting.No { return ("ASK", Ink.Yellow) }
     if e.over is .Some(o) { return if o.kind == Kind.Search { ("FIND", Ink.Yellow) } else if o.kind == Kind.Ask { ("ASK", Ink.Peach) } else { ("PICK", Ink.Peach) } }
     if e.tree.on { return ("TREE", Ink.Teal) }
+    if e.review is .Some(_) { return ("REVIEW", Ink.Peach) }
     if e.shell.on { return ("SHELL", Ink.Sky) }
     if e.git_on() && e.mode == Mode.Normal { return ("GIT", Ink.Pink) }
     match e.mode {
@@ -135,6 +136,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
         if e.tree.menu { return e.menu_hints(e.tree.typed) }
         return Hints { items: [("j k", "move"), ("l", "open"), ("h", "up"), ("/", "find file"), ("Esc", "back to text")] }
     }
+    if e.review is .Some(_) { return Hints { items: [("Enter", "make this change"), ("Esc", "drop it"), ("j k", "scroll"), ("g G", "start, end")] } }
     if e.shell.on {
         let items: Vec<(str, str)> = if e.shell.running { [("Ctrl c", "stop"), ("Esc", "hide, it keeps running")] } else if e.shell.is_text() { [("Esc", "close")] } else { [("Esc", "close"), ("r", "run again")] }
         for x in [("y", "copy all"), ("j k", "scroll"), ("h l", "sideways"), ("g G", "start, end")] { items.push(x.clone()) }
@@ -235,6 +237,7 @@ pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
         if info.panel { let (_, _, rows) = hint_columns(info.items, w - 2); return std.num.min(rows + 2, most) }
     }
     if e.tree.on { return std.num.min(14, most) }
+    if e.review is .Some(r) { return std.num.min(std.num.min(r.rows.len() + 1, std.num.max(17, h * 55 / 100)), most) }
     if e.git_on() && !e.shell.on { return e.git_rows(h, most) }
     if e.asking is .Some(q) { return std.num.min(question_rows(q, w).len() + 2, most) }
     if e.has_details() { return std.num.min(std.num.min(e.detail_rows(w).len() + 2, 17), most) }
@@ -709,7 +712,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
         found: if pale { e.label_hits(e.panes.on) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: if e.next_label() is .Some(l) { if l.pane == e.panes.on { l.at } else { b.cur } } else { b.cur }, pale,
         marked: if visual { .Some(e.selected()) } else { e.flash },
-        say: e.mode == Mode.Normal && e.over is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
+        say: e.mode == Mode.Normal && e.over is .None && e.review is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
@@ -721,17 +724,19 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         if !who.is_empty() && x + 12 < end && b.cur.r >= b.top { let _ = put(mut g, Line { y: area.y + b.cur.r - b.top, end: end - 1, bg: lit_ground(t) }, x, shorten(who, end - 1 - x), t.of(Ink.Dim), Face.Italic) }
     }
     let cx = area.x + bw + gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
-    terminal.set_cursor(mut g, std.num.min(cx, area.x + area.w - 1), area.y + b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && (!e.git_on() || e.git.view is .Blame) && !fresh)
+    terminal.set_cursor(mut g, std.num.min(cx, area.x + area.w - 1), area.y + b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && e.review is .None && (!e.git_on() || e.git.view is .Blame) && !fresh)
 
     if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, area, y, hue, t) }
 
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "${if e.shell.is_text() { "" } else { "! " }}${shorten(e.shell.line, w / 2)}" } else { "Files" }
     if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Branches => "Switch branch", .Past => "Undo history", .Pick => o.title.clone(), _ => "Open files" } }
-    let git = e.git_on() && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
+    let reviewing = e.review is .Some(_) && e.over is .None && e.parting == Parting.No
+    let git = e.git_on() && !reviewing && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
     if git { let (name, note) = e.git_title(); titled = name; git_note = note }
-    let plain = e.over is .None && !git && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
+    if reviewing { if e.review is .Some(r) { titled = r.title.clone(); hue = t.of(Ink.Peach) } }
+    let plain = e.over is .None && !git && !reviewing && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let rows: Vec<(str, Ink)> = if !plain { [] } else if e.parting != Parting.No { e.parting_rows(w) } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
     if plain {
         if e.parting != Parting.No { titled = e.parting_title() }
@@ -745,7 +750,11 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         let _ = put(mut g, edge, 0, std.text.repeat("▔", w), hue)
         let _ = put(mut g, edge, 2, " $titled ", hue, Face.Bold)
         if git && !git_note.is_empty() { let _ = put(mut g, edge, w - std.num.min(w, git_note.str_width() + 4), " $git_note ", hue, Face.Bold) }
-        if e.shell.on && !e.shell.is_text() && !e.tree.on && e.over is .None && !(info.panel && e.panel) {
+        if reviewing { if e.review is .Some(r) {
+            let note = " +${r.add} −${r.del} "
+            let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 2), note, hue, Face.Bold)
+        } }
+        if e.shell.on && !reviewing && !e.shell.is_text() && !e.tree.on && e.over is .None && !(info.panel && e.panel) {
             let s: view Shell = e.shell
             let note = if s.running { "running ${s.secs} s" } else { s.end.clone() }
             let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 4), " $note ", t.of(if s.running { Ink.Yellow } else if s.good { Ink.Green } else { Ink.Red }), Face.Bold)
@@ -779,6 +788,9 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
                 let x = cap(mut g, l, 1 + j / rows * cw, key, t) + 1
                 let _ = put(mut g, l, x, label, t.of(Ink.Sub))
             }
+        } else if reviewing {
+            e.shell_h = ph
+            if ph > 1 { if e.review is .Some(r) { draw_review(mut g, e, r, Box.at(0, y + 1, w, ph - 1), t) } }
         } else if ph > 1 && e.shell.on && !e.tree.on {
             e.shell_h = ph
             draw_shell(mut g, mut e.shell, Box.at(0, y + 1, w, ph - 1), t)
@@ -856,6 +868,8 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
     if w < 24 || h < 4 { return }
     let ph = e.panel_rows(w, h)
     let edge = h - 2 - ph
+    // A click beside it is no answer.
+    if e.review is .Some(_) { return }
     if y < edge {
         let (id, p) = e.pane_at(x, y, w, edge)
         let named = e.pane_boxes(w, edge).len() > 1
@@ -895,7 +909,7 @@ pub fn Editor.wheel(mut e: Editor, down: bool, x: u64, y: u64, w: u64, h: u64) n
     if e.parting != Parting.No { return }
     if e.over is .Some(o) { if !o.kind.is_line() { e.key(if down { "Down" } else { "Up" }) }; return }
     if e.tree.on { e.key(if down { "j" } else { "k" }); return }
-    if e.shell.on { for _ in 0..3 { e.key(if down { "j" } else { "k" }) }; return }
+    if e.shell.on || e.review is .Some(_) { for _ in 0..3 { e.key(if down { "j" } else { "k" }) }; return }
     if e.git_on() { let look = e.git.view is .Commit; if !look || e.git.pick { e.git_key(if down { "j" } else { "k" }) }; return }
     let (id, _) = e.pane_at(x, y, w, h - std.num.min(h, 2) - e.panel_rows(w, h))
     if id != e.panes.on {
