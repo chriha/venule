@@ -6,7 +6,7 @@ namespace venule
 @derive(Copy, Eq, Show)
 pub struct Hunk { pub a: u64, pub an: u64, pub b: u64, pub bn: u64 }
 
-pub enum Side { Head, File, Both, Old, New }
+pub enum Side { Head, File, Both, Old, New, Note }
 
 /// One row of a difference as the panels show it.
 pub struct Row {
@@ -232,7 +232,27 @@ pub fn rows_from_patch(x: Langs, text: str) -> Vec<Row> {
         else if l.starts_with("-") { out.push(Row { side: .Old, a, b, text: l[1..l.len()].clone(), lang }); a += 1 }
         else if l.starts_with(" ") { out.push(Row { side: .Both, a, b, text: l[1..l.len()].clone(), lang }); a += 1; b += 1 }
     }
+    heat(mut out)
     out
+}
+
+/// Finds the parts that changed where old lines are followed by new ones.
+priv fn heat(mut rows: Vec<Row>) {
+    let i: u64 = 0
+    while i < rows.len() {
+        let mid = i
+        while mid < rows.len() && rows[mid].side is .Old { mid += 1 }
+        let end = mid
+        while end < rows.len() && rows[end].side is .New { end += 1 }
+        for k in 0..std.num.min(mid - i, end - mid) {
+            let ((oa, oz), (na, nz)) = hot_parts(rows[i + k].text, rows[mid + k].text)
+            rows[i + k].hot = oa
+            rows[i + k].hot_end = oz
+            rows[mid + k].hot = na
+            rows[mid + k].hot_end = nz
+        }
+        i = std.num.max(end, i + 1)
+    }
 }
 
 /// The line, counted from 0, in the `-12,3` or `+12` of a hunk's head.

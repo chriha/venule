@@ -12,6 +12,8 @@ fn Editor.git_open(mut e: Editor, view: View) {
     e.git.pick = false
     e.git.view = view
     e.git.diff = Diff {}
+    e.git.top = 0
+    e.git_end_blame()
 }
 
 pub fn Editor.git_close(mut e: Editor) {
@@ -19,9 +21,20 @@ pub fn Editor.git_close(mut e: Editor) {
     e.git.pick = false
     e.git.sure = ""
     e.mode = Mode.Normal
+    e.git.past.open = .None
+    e.git.blame.older = .None
+    e.git_end_blame()
+    // Nobody waits for these any more, and a long history would hold up the rest.
+    let busy = e.git.busy
+    let i: u64 = if busy { 1 } else { 0 }
+    while i < e.git.runs.len() { if is_history(e.git.runs[i].name) { let _ = try e.git.runs.remove(i) } else { i += 1 } }
+    if busy && !e.git.runs.is_empty() && is_history(e.git.runs[0].name) { e.git.stop = true }
 }
 
+fn is_history(name: str) -> bool { name == "log" || name == "show" || name == "blame" }
+
 pub fn Editor.git_open_change(mut e: Editor) {
+    if e.git_open_clash() { return }
     if e.git_change() is .Some(_) { e.git_open(View.Change) }
 }
 
@@ -31,13 +44,19 @@ pub fn Editor.git_open_status(mut e: Editor) {
     e.git_look()
 }
 
-pub fn Editor.git_open_commit(mut e: Editor, amend: bool) {
+pub fn Editor.git_open_commit(mut e: Editor, amend: bool) needs { std.sys.Fs } {
+    if !amend && e.git.op == "rebase" { e.git_go_on(); return }
     if amend && e.git.oid.is_empty() { e.say("There is no commit to change yet", Tone.Plain); return }
     if e.git.committing { e.say("The last commit is still running", Tone.Plain); return }
-    if !amend && e.git_staged() == 0 { e.say("Nothing is staged yet. s stages in Space g g", Tone.Plain); return }
+    if !amend && e.git_clash_files().len() > 0 { e.say("Both sides are still in ${count_files(e.git_clash_files().len())}. Space g g shows them", Tone.Bad); return }
+    if !amend && e.git_staged() == 0 && e.git.op.is_empty() { e.say("Nothing is staged yet. s stages in Space g g", Tone.Plain); return }
     e.git_open(View.Commit)
     e.git.amend = amend
     while e.git.notes.len() < 2 { e.git.notes.push(Buffer.from_text("", "")) }
+    if !amend && e.git.notes[0].count() == 0 {
+        let note = e.git_merge_note()
+        if !note.is_empty() { e.git.notes[0] = Buffer.from_text("", note) }
+    }
     if amend && e.git.notes_for != e.git.oid {
         e.git.notes_for = e.git.oid.clone()
         e.git.notes[1] = Buffer.from_text("", "")
@@ -75,12 +94,19 @@ fn Editor.git_sure(mut e: Editor, what: str) -> bool {
 pub fn Editor.git_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     let asked = e.git.sure.clone()
     if k == "C-c" && e.git.busy && e.git.committing { e.git.stop = true; return }
+    if k == "C-c" && e.git.far_busy { e.git.far_stop = true; return }
     match e.git.view {
         .None => (),
         .Change => e.git_change_key(k),
         .Status => if e.git.pick { e.git_pick_key(k) } else { e.git_status_key(k) },
         .Commit => e.git_commit_key(k),
-        .Trouble => if is_escape(k) || k == "q" || k == "Enter" { let back = e.git.back; e.git.view = back; e.git.diff = Diff {}; e.git.stale = true },
+        .Log => e.git_log_key(k),
+        .Show => e.git_show_key(k),
+        .Blame => e.git_blame_key(k),
+        .Clash => e.git_clash_key(k),
+        .Trouble => if e.git.way == "pull" && k == "p" { let back = e.git.back; e.git.view = back; e.git_pull("", true) }
+            else if e.git.way == "choose" && (k == "m" || k == "r") { let back = e.git.back; e.git.view = back; e.git_pull(if k == "m" { "--no-rebase" } else { "--rebase" }, false) }
+            else if is_escape(k) || k == "q" || k == "Enter" { let back = e.git.back; e.git.view = back; e.git.diff = Diff {}; e.git.stale = true },
     }
     // Any other key takes the question back.
     if e.git.sure == asked { e.git.sure = "" }
@@ -140,6 +166,9 @@ fn Editor.git_status_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         "C" => { e.git_open_commit(true); return },
         "u" => { e.git_undo(); return },
         "r" => { e.git_look(); return },
+        "p" => { e.git_pull("", false); return },
+        "P" => { e.git_push(); return },
+        "A" => { e.git_give_up(); return },
         ":" => { e.git_close(); e.run(Cmd.Commands); return },
         _ => if is_escape(k) || k == "q" { e.git_close(); return },
     }
@@ -158,10 +187,12 @@ fn Editor.git_status_key(mut e: Editor, k: str) needs { std.sys.Fs } {
                 if !e.git_sure("s $file") { e.say("$file has unsaved changes. s again saves and stages it", Tone.Plain); return }
                 if !e.save(b, false) { return }
             }
+            if s.group == Group.Clash && !read_clashes(Buffer.from_text("", read_side(file) ?? "")).is_empty() && !e.git_sure("m $file") { e.say("Both sides are still in this file. s again stages it anyway", Tone.Bad); return }
             e.git_ask("", ["add", "-A", "--", s.path.clone()], Then.Done { say: "${s.path} is staged" })
             e.git_step_down(i)
         },
         "S" => {
+            if e.git_clash_files().len() > 0 { e.say("Decide in the files both sides changed first", Tone.Bad); return }
             let open: Vec<u64> = []
             for x in e.git.spots { if x.group != Group.Staged { if e.git_unsaved(e.git_file(x.path)) is .Some(b) { if !open.contains(b) { open.push(b) } } } }
             if !open.is_empty() {
@@ -184,6 +215,7 @@ fn Editor.git_status_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         },
         "Enter" => {
             if s.path.ends_with("/") { e.say("This is a folder. Space e shows it", Tone.Plain); return }
+            if s.group == Group.Clash { e.git_go_clash(file); return }
             e.git_go(file, if e.git.diff.hunks.is_empty() { .None } else { .Some(e.git.diff.hunks[0].b) })
         },
         _ => (),
@@ -393,7 +425,7 @@ fn Editor.git_commit(mut e: Editor) {
     let amend = e.git.amend
     let text = e.git.notes[if amend { 1u64 } else { 0u64 }].to_text().trim()
     if text.is_empty() { e.say("Write what this commit does first", Tone.Plain); return }
-    if !amend && e.git_staged() == 0 { e.say("Nothing is staged", Tone.Plain); return }
+    if !amend && e.git_staged() == 0 && e.git.op.is_empty() { e.say("Nothing is staged", Tone.Plain); return }
     if amend && e.git.pushed && !e.git_sure("amend") { e.say("This commit is on the server already. Enter again changes your copy anyway", Tone.Bad); return }
     let args: Vec<str> = ["commit", "-q", "--cleanup=whitespace", "-F", "-"]
     if amend { args.push("--amend") }
@@ -421,13 +453,32 @@ fn Editor.git_hints(e: Editor) -> Hints {
         .Status => if e.git.pick {
             let what = if e.git.diff.anchor is .Some(_) { "these lines" } else { "this change" }
             [("s", if staged { "take back $what" } else { "stage $what" }), ("v", "select lines"), ("x", "discard"), ("j k", "move"), ("Enter", "open"), ("Esc", "back")]
-        } else if e.git.spots.is_empty() { [("C", "change last commit"), ("Esc", "close")] }
-        else { [("s", if staged { "take back" } else { "stage" }), ("S", "stage all"), ("l", "pick lines"), ("x", "discard"), ("c", "commit"), ("Enter", "open"), ("u", "undo discard"), ("Esc", "close")] },
+        } else if !e.git.op.is_empty() { [("Enter", "open"), ("s", if staged { "take back" } else { "stage" }), ("c", if e.git.op == "rebase" { "go on" } else { "commit" }), ("A", "give up the ${e.git.op}"), ("Esc", "close")] }
+        else if e.git.spots.is_empty() { [("p P", "pull, push"), ("C", "change last commit"), ("Esc", "close")] }
+        else { [("s", if staged { "take back" } else { "stage" }), ("S", "stage all"), ("l", "pick lines"), ("x", "discard"), ("c", "commit"), ("p P", "pull, push"), ("Enter", "open"), ("u", "undo discard"), ("Esc", "close")] },
         .Commit => if e.git.committing { [("Ctrl c", "stop"), ("Esc", "hide")] }
             else if e.git.pick { [("j k", "scroll"), ("Tab", "back to the message")] }
             else if e.mode == Mode.Insert { [("Esc", "done writing"), ("Enter", "new line")] }
             else { [("Enter", if e.git.amend { "change commit" } else { "commit" }), ("i", "keep writing"), ("Tab", "look through the changes"), ("Esc", "not now, keeps the text")] },
-        .Trouble => [("Esc", "back")],
+        .Trouble => match e.git.way {
+            "pull" => [("p", "pull, then push again"), ("Esc", "back")],
+            "choose" => [("m", "merge both"), ("r", "put yours on top (rebase)"), ("Esc", "back")],
+            _ => [("Esc", "back")],
+        },
+        .Log => {
+            if e.git.past.typing { return Hints { title: "/", head: "${e.git.past.find}▏", items: [("Enter", "keep"), ("Esc", "show all")] } }
+            if e.git.pick { [("j k", "scroll"), ("Tab", "back to the list")] }
+            else if e.git.past.path.is_empty() || e.git.past.lines is .Some(_) { [("j k", "move"), ("Enter", "whole commit"), ("Tab", "scroll the changes"), ("y", "copy id"), ("/", "filter"), ("Esc", "close")] }
+            else { [("j k", "move"), ("Enter", "open it"), ("o", "whole commit"), ("=", if e.git.past.now { "what it changed" } else { "compare with now" }), ("Tab", "scroll"), ("y", "copy id"), ("/", "filter"), ("Esc", "close")] }
+        },
+        .Show => [("j k", "scroll"), ("n p", "next, previous file"), ("y", "copy id"), ("Esc", "back")],
+        .Blame => {
+            let items: Vec<(str, str)> = [("Enter", "whole commit"), ("h", "older: before this commit"), ("y", "copy id"), ("j k", "move"), ("Esc", "close")]
+            if !e.git.blame.back.is_empty() { let _ = try items.insert(2, ("l", "newer")) }
+            items
+        },
+        .Clash => if e.git.clashes.is_empty() { [("s", "save and stage"), ("u", "undo"), ("Esc", "back to text")] }
+            else { [("o", "keep yours"), ("t", "keep theirs"), ("a", "keep both"), ("i", "edit by hand"), ("j k", "next, previous"), ("u", "undo"), ("Esc", "back to text")] },
     }
     Hints { items }
 }
@@ -443,6 +494,8 @@ fn Editor.git_rows(e: Editor, h: u64, most: u64) -> u64 {
             std.num.min(std.num.min(n + 1, std.num.max(h * 40 / 100, 6)), most)
         },
         .Trouble => std.num.min(std.num.min(e.git.trouble.len() + 1, h * 60 / 100), most),
+        .Blame => std.num.min(3, most),
+        .Clash => std.num.min(if e.git_clash_at() is .Some(i) { std.num.min(clash_rows(e.git.clashes[i]) + 3, h * 45 / 100) } else { 2 }, most),
         _ => std.num.min(h * 63 / 100, most),
     }
 }
@@ -454,12 +507,21 @@ fn Editor.git_title(e: Editor) -> (str, str) {
             let i = change_at(e.git.marks.hunks, e.bufs[e.at].cur.r) ?? 0
             ("Change ${i + 1} of ${e.git.marks.hunks.len()}", "not staged")
         },
-        .Status => (if e.git.pick && e.git.sel < e.git.spots.len() { "Lines of ${e.git.spots[e.git.sel].path}" } else { "Git status" }, "${e.git.branch}${if !e.git.upstream { "" } else { "${if e.git.ahead > 0 { "   ↑${e.git.ahead} to push" } else { "" }}${if e.git.behind > 0 { "   ↓${e.git.behind} to pull" } else { "" }}" }}"),
+        .Status => (if e.git.pick && e.git.sel < e.git.spots.len() { "Lines of ${e.git.spots[e.git.sel].path}" } else { "Git status" }, "${e.git.branch}${if e.git.op.is_empty() { "" } else { "   ${doing_name(e.git.op)}" }}${if !e.git.upstream { "" } else { "${if e.git.ahead > 0 { "   ↑${e.git.ahead} to push" } else { "" }}${if e.git.behind > 0 { "   ↓${e.git.behind} to pull" } else { "" }}" }}"),
         .Commit => {
             let (n, add, del) = (0u64, 0u64, 0u64)
             for s in e.git.spots { if s.group == Group.Staged { n += 1; add += s.add ?? 0; del += s.del ?? 0 } }
             (if e.git.amend { "Change last commit on ${e.git.branch}" } else { "Commit to ${e.git.branch}" }, "${count_files(n)}${if add > 0 { "  +$add" } else { "" }}${if del > 0 { "  −$del" } else { "" }}")
         },
+        .Log => {
+            let p: view Past = e.git.past
+            let n = p.shown.len()
+            let many = if p.have.is_empty() { "" } else { "${if n == 0 { 0 } else { p.sel + 1 }} of $n${if p.list.len() >= p.most { "+" } else { "" }}${if p.find.is_empty() || p.typing { "" } else { " with “${p.find}”" }}" }
+            (if p.path.is_empty() { "All commits on ${e.git.branch}" } else if p.lines is .Some((a, z)) { "History of ${if a == z { "line ${a + 1}" } else { "lines ${a + 1} to ${z + 1}" }} of ${p.path}" } else if p.now { "${p.path}, then and now" } else { "History of ${p.path}" }, many)
+        },
+        .Show => ("Commit ${short_id(e.git.shown.id)}", "${e.git.shown.who}, ${ago(e.now, e.git.shown.when)}"),
+        .Blame => ("Who changed this line", if e.git.blame.back.is_empty() { "" } else { e.bufs[e.at].title.clone() }),
+        .Clash => (if e.git_clash_at() is .Some(i) { "Conflict ${i + 1} of ${e.git.clashes.len()} in ${e.bufs[e.at].path}" } else { "All decided in ${e.bufs[e.at].path}" }, doing_name(e.git.op)),
         _ => ("Git did not do it", ""),
     }
 }
@@ -470,6 +532,10 @@ fn draw_git(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) 
         .Change => draw_change(mut g, e, area, t),
         .Status => draw_git_status(mut g, mut e, area, hue, t),
         .Commit => draw_commit(mut g, mut e, area, t),
+        .Log => draw_log(mut g, mut e, area, hue, t),
+        .Show => draw_diff(mut g, mut e, area, false, t),
+        .Blame => draw_blame(mut g, e, area, t),
+        .Clash => draw_clash(mut g, mut e, area, t),
         .Trouble => for i in 0..std.num.min(area.h, e.git.trouble.len()) {
             let _ = put(mut g, Line { y: area.y + i, end: area.x + area.w - 1, bg: t.mantle }, area.x + 2, shorten(e.git.trouble[e.git.trouble.len() - std.num.min(area.h, e.git.trouble.len()) + i], area.w - 4), t.of(Ink.Text))
         },
@@ -505,6 +571,7 @@ fn draw_row(mut g: terminal.Grid, x0: Langs, area: Box, y: u64, r: Row, digits: 
     let bg = match r.side { .Old | .New => mix(t.base, t.of(ink), 14), _ => t.mantle }
     if picked { bg = mix(bg, t.of(Ink.Mauve), 25) }
     let l = Line { y, end: area.x + area.w, bg }
+    if r.side is .Note { let _ = put(mut g, l, area.x + 2, shorten(r.text, area.w - 3), t.of(if r.b == 0 { Ink.Text } else { Ink.Sub }), if r.b == 0 { Face.Bold } else { Face.Plain }); return }
     if r.side is .File || r.side is .Head {
         if r.side is .File { let _ = put(mut g, l, area.x + 1, shorten(r.text, area.w - 2), t.of(Ink.Text), Face.Bold); return }
         let x = put(mut g, l, area.x + 1, if r.text == "not text" { "" } else { "line ${r.b + 1}" }, t.of(Ink.Sky)) + 2
@@ -655,12 +722,12 @@ fn draw_commit(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
 }
 
 /// The marks beside the line numbers of the text on screen.
-fn draw_marks(mut g: terminal.Grid, e: Editor, h: u64, t: Theme) {
+fn draw_marks(mut g: terminal.Grid, e: Editor, x0: u64, h: u64, t: Theme) {
     let b: view Buffer = e.bufs[e.at]
     let m: view Marks = e.git.marks
     if m.hunks.is_empty() && m.staged.is_empty() { return }
     let gw = gutter(b, e.set.numbers)
-    let x = if e.set.numbers == Numbers.Off { 1 } else { gw - 2 }
+    let x = x0 + (if e.set.numbers == Numbers.Off { 1 } else { gw - 2 })
     let bg = lit_ground(t)
     for (a, z, new) in m.staged {
         for r in std.num.max(a, b.top)..std.num.min(z + 1, b.top + h) { let _ = put(mut g, Line { y: r - b.top, end: x + 1, bg: if r == b.cur.r { bg } else { t.base } }, x, "┃", mix(t.of(if new { Ink.Green } else { Ink.Yellow }), t.base, 55)) }
@@ -702,6 +769,7 @@ fn draw_git_info(mut g: terminal.Grid, e: Editor, at: u64, least: u64, y: u64, t
 /// What the status line says while the status panel is open.
 fn Editor.git_summary(e: Editor) -> str {
     if e.git.committing { return "Committing…" }
+    if e.git.view is .Log || e.git.view is .Show || e.git.view is .Blame || e.git.view is .Clash { let b: view Buffer = e.bufs[e.at]; return if b.path.is_empty() { b.title.clone() } else { b.path.clone() } }
     let n = e.git_staged()
     if e.git.spots.is_empty() { return "" }
     "$n staged   ${e.git.spots.len() - n} not staged"

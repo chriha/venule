@@ -77,8 +77,17 @@ In a git repository Venule marks the lines you changed beside their numbers: gre
 | `Space g s`, `Space g x` | stage or discard it, or only the selected lines |
 | `Space g g` | every changed file. `s` stages or takes back, `S` stages all, `l` picks single changes and lines, `x` discards, `u` undoes a discard |
 | `Space g c`, `Space g C` | write a commit message, or change the last commit. `Enter` in normal mode commits, `Esc` keeps the text for later |
+| `Space g h` | every version of this file, or of the selected lines. `Enter` opens one, `=` compares it with now, `o` shows the whole commit, `/` filters |
+| `Space g l` | all commits of the branch |
+| `Space g b` | who wrote each line. `h` goes to the text before that commit, `l` comes back, `Enter` shows the commit |
+| `Space g w` | switch to another branch, or type a new name to make one |
+| `Space g p`, `Space g P` | pull and push. They run beside your work; `Ctrl c` in `Space g g` stops them |
 
-A discard in the open file is an edit like any other, so `u` brings the lines back. In the status panel the discarded text is stored in the repository first. Venule runs the `git` you have installed, in the background, so your hooks, filters and signing work as they do in the shell. History, blame, switching branches, pulling and pushing are not in yet; `:! git push` works.
+A discard in the open file is an edit like any other, so `u` brings the lines back. In the status panel the discarded text is stored in the repository first. Venule runs the `git` you have installed, in the background, so your hooks, filters and signing work as they do in the shell.
+
+Pulling merges or rebases as your git settings say, and asks if they say nothing. When both sides changed the same lines, Venule shows them next to each other: `o` keeps yours, `t` theirs, `a` both, `i` lets you edit, and `s` saves and stages the file and goes on to the next. `Space g c` then commits the merge or goes on with the rebase, and `A` in `Space g g` gives it up. In a rebase, yours are the lines of your own commit.
+
+Git cannot ask for a password from inside Venule, so use a key agent or a credential helper. There is no force push, stash or cherry-pick; `:! git …` does those. `line_author = true` in the settings shows who wrote the cursor's line at its end.
 
 ## Shell commands
 
@@ -126,6 +135,8 @@ Split windows, macros and the system clipboard for `y` and `p`. Pasting from the
 | `shell.blood` | shell commands and the panel with their output |
 | `git.blood` | what is known about the repository, and what git gets asked |
 | `git_panel.blood` | keys and looks of the git panels, and the marks |
+| `git_log.blood` | file history, all commits, one commit, and who wrote each line |
+| `git_sync.blood` | branches, pulling and pushing, and choosing between both sides |
 | `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
