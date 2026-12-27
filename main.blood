@@ -74,8 +74,11 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     // This one shows the code for a wavy line as something else.
     e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
     let job: Option<Job> = .None
+    let git: Option<GitJob> = .None
     while !e.quit {
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
+        if dirty { e.git_follow() }
+        git = start_git(move git, mut e)
         if dirty {
             draw(mut e, mut g)
             out.clear()
@@ -99,6 +102,12 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = std.perf.now_ns() + (if j.busy { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
         }
+        if git is .Some(j) {
+            // Most answers take a few milliseconds, and hooks can take minutes.
+            let now = std.perf.now_ns()
+            let soon = now + (if now - j.began < 100_000_000 { 500_000 } else { 15_000_000 })
+            if until == 0 || soon < until { until = soon }
+        }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
         let n = h.read(until, mut buf)
@@ -107,6 +116,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
         if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); dirty = true }
         if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
+        if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -129,6 +139,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Paste { span } => { let text = std.text.from_utf8_lossy(rx.view_range(span.off.to_u64(), (span.off + span.len).to_u64())); e.paste_text(text) },
                 .Mode { mode, value } => { terminal.encoder_on_mode(mut enc, mode.to_u64(), value.to_u64()); continue },
+                .Focus { gained } => { if !gained { continue }; e.git_look() },
                 .Truecolor => { enc.depth = terminal.ColorDepth.Truecolor; terminal.redraw(mut g, mut enc) },
                 _ => continue,
             }
@@ -137,6 +148,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         }
     }
     end_job(move job)
+    match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     (move h, move e)
 }
 
@@ -214,6 +226,74 @@ fn show(mut bytes: std.bytes.Bytes, mut e: Editor, all: bool) {
 fn seconds(ns: u64) -> str {
     let ms = ns / 1_000_000
     if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
+}
+
+// --- Git ---
+
+struct GitJob { child: std.sys.IoChild, out: std.bytes.Bytes, err: std.bytes.Bytes, began: u64 }
+
+/// Starts the first of the runs the editor wants, unless one goes on.
+fn start_git(move old: Option<GitJob>, mut e: Editor) -> Option<GitJob> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    match move old { .Some(j) => return .Some(move j), .None => () }
+    if e.git.runs.is_empty() { return .None }
+    let run = e.git.runs[0].clone()
+    let cmd = std.sys.command("git")
+    // Names are names, never patterns, and nothing may wait for an answer from the keyboard.
+    std.sys.arg(mut cmd, "--literal-pathspecs")
+    if !run.name.is_empty() { std.sys.arg(mut cmd, "--no-optional-locks") }
+    for a in run.args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = run.dir.clone()
+    cmd.env = quiet_env()
+    let input = std.bytes.of_str(run.input)
+    let how = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, how)? } catch {
+        std.sys.IoError { kind, .. } => { e.git_done(.None, std.bytes.Bytes.new(), "could not start git: $kind"); return .None }
+    }
+    e.git.busy = true
+    if !input.is_empty() { let _ = try child.write_all(input.view_of()); child.close_stdin() }
+    .Some(GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() })
+}
+
+/// Our own environment, with a word to git not to ask for passwords. `None` if it is not all text.
+fn quiet_env() -> Option<Vec<str>> needs { std.sys.Env } {
+    let out: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
+    for x in std.sys.Env.vars_bytes() {
+        let key: Option<str> = try x.key.to_str()
+        let value: Option<str> = try x.value.to_str()
+        out.push("${key?}=${value?}")
+    }
+    .Some(out)
+}
+
+/// Reads what git printed so far. Answers the run if it goes on, and whether it is over.
+fn follow_git(move job: Option<GitJob>, mut e: Editor) -> (Option<GitJob>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(j) = move job else { return (.None, false) }
+    let GitJob { child, out, err, began } = move j
+    if e.git.stop {
+        child.abort()
+        e.git_done(.None, out, "stopped")
+        return (.None, true)
+    }
+    let end = child.try_wait() ?? .None
+    let from = std.perf.now_ns()
+    let over = false
+    let dry = false
+    while std.perf.now_ns() - from < 6_000_000 {
+        let n: Option<u64> = try { Option.Some(child.read_stdout_within(mut out, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { over = true }; .None } }
+        if n is .Some(k) { if k == 0 { over = true; break } } else { dry = true; break }
+    }
+    while std.perf.now_ns() - from < 12_000_000 {
+        let n: Option<u64> = try { Option.Some(child.read_stderr_within(mut err, 0)?) } catch { std.sys.IoError { .. } => .None }
+        if (n ?? 0) == 0 { break }
+    }
+    // A hook may leave something running that keeps the pipe open, so do not wait for that.
+    if end is .Some(x) && (over || (dry && from - began > 1_000_000_000)) {
+        match child.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } }
+        let code: Option<i32> = match x { .Code { code } => .Some(code.to_i32()), _ => .None }
+        e.git_done(code, out, std.text.from_utf8_lossy(err.view_of()))
+        return (.None, true)
+    }
+    (.Some(GitJob { child: move child, out: move out, err: move err, began }), false)
 }
 
 /// The name the editor knows a key by, or nothing for one it has no use for.

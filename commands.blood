@@ -10,6 +10,7 @@ pub enum Cmd {
     Turn { next: bool },
     Settings, NoHighlight, Format,
     Shell { line: str }, AskShell, Output,
+    GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
     /// Presses keys, for commands that already are keys.
     Keys { keys: str },
     /// One key with a name.
@@ -22,12 +23,12 @@ pub enum Cmd {
 pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
 /// Keys in the Space menu that open more keys.
-pub const GROUPS: [(str, str); 2] = [("f", "files"), ("a", "actions")]
+pub const GROUPS: [(str, str); 3] = [("f", "files"), ("g", "git"), ("a", "actions")]
 
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 45] = [
+pub const COMMANDS: [Command; 53] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -37,6 +38,12 @@ pub const COMMANDS: [Command; 45] = [
     Command { title: "Close file", cmd: Cmd.Close, ex: "q", keys: "Space f x", menu: "fx", hint: "close" },
     Command { title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format JSON", only: Lang.Json },
     Command { title: "Format TOML", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format TOML", only: Lang.Toml },
+    Command { title: "Git status", cmd: Cmd.GitStatus, ex: "git", keys: "Space g g", menu: "gg", hint: "status" },
+    Command { title: "Commit", cmd: Cmd.GitCommit { amend: false }, ex: "commit", keys: "Space g c", menu: "gc", hint: "commit" },
+    Command { title: "Change the last commit", cmd: Cmd.GitCommit { amend: true }, ex: "amend", keys: "Space g C", menu: "gC", hint: "change last commit" },
+    Command { title: "Show the change here", cmd: Cmd.GitShow, keys: "Space g d", menu: "gd", hint: "show change" },
+    Command { title: "Stage the change here", cmd: Cmd.GitStage, keys: "Space g s", menu: "gs", hint: "stage change" },
+    Command { title: "Discard the change here", cmd: Cmd.GitDiscard, keys: "Space g x", menu: "gx", hint: "discard change" },
     Command { title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
     Command { title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
     Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
@@ -57,6 +64,8 @@ pub const COMMANDS: [Command; 45] = [
     Command { title: "Next problem", cmd: Cmd.Keys { keys: "]d" }, keys: "] d" },
     Command { title: "Previous problem", cmd: Cmd.Keys { keys: "[d" }, keys: "[ d" },
     Command { title: "Whole message of the problem here", cmd: Cmd.Keys { keys: "K" }, keys: "K" },
+    Command { title: "Next change since the last commit", cmd: Cmd.Keys { keys: "]h" }, keys: "] h" },
+    Command { title: "Previous change since the last commit", cmd: Cmd.Keys { keys: "[h" }, keys: "[ h" },
     Command { title: "Undo", cmd: Cmd.Keys { keys: "u" }, keys: "u" },
     Command { title: "Redo", cmd: Cmd.Press { key: "C-r" }, keys: "Ctrl r" },
     Command { title: "Repeat last change", cmd: Cmd.Keys { keys: "." }, keys: "." },
@@ -100,6 +109,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Close => e.close(false),
         .CloseForce => e.close(true),
         .Quit => {
+            if e.git.committing { e.say("Still committing. :qa! quits anyway", Tone.Bad); return }
             for j in 0..e.bufs.len() {
                 if e.bufs[j].dirty() {
                     e.at = j
@@ -120,6 +130,11 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             if any { e.open_over(Kind.Problems) } else { e.say("No problems in your open files", Tone.Good) }
         },
         .Tree => e.open_tree(),
+        .GitStatus => e.git_open_status(),
+        .GitCommit { amend } => e.git_open_commit(amend),
+        .GitShow => e.git_open_change(),
+        .GitStage => e.git_stage_here(),
+        .GitDiscard => e.git_discard_here(),
         .Edit { path } => { let _ = e.open_place(path) },
         .Turn { next } => {
             let n = e.bufs.len()
@@ -238,7 +253,11 @@ fn Editor.close(mut e: Editor, force: bool) {
         e.say("Unsaved changes. Save with :w or close with :q!", Tone.Bad)
         return
     }
-    if e.bufs.len() == 1 { e.quit = true; return }
+    if e.bufs.len() == 1 {
+        if e.git.committing && !force { e.say("Still committing. :q! quits anyway", Tone.Bad); return }
+        e.quit = true
+        return
+    }
     let _ = try e.bufs.remove(e.at)
     e.at = if e.at > 0 { e.at - 1 } else { 0 }
 }
@@ -248,7 +267,10 @@ fn Editor.close(mut e: Editor, force: bool) {
 pub struct MenuItem { pub key: str, pub label: str, pub group: bool }
 
 /// Whether `c` makes sense where the cursor is.
-pub fn Editor.has(e: Editor, c: Command) -> bool { c.only == Lang.Text || c.only == e.block().lang }
+pub fn Editor.has(e: Editor, c: Command) -> bool {
+    if c.menu.starts_with("g") && !e.git_here() { return false }
+    c.only == Lang.Text || c.only == e.block().lang
+}
 
 /// What can follow `typed` in the menu, groups first.
 pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {

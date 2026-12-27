@@ -1,0 +1,149 @@
+/// Feeds the editor what `git` would answer and looks at what it asks for next.
+namespace venule
+
+const HEAD: str = "1111111111111111111111111111111111111111"
+const STAGED: str = "2222222222222222222222222222222222222222"
+const NONE: str = "0000000000000000000000000000000000000000"
+
+/// Answers every run until there are none left, for a repository with one file `src/a.txt` that
+/// is `staged` in the index. Writes are noted in the answer and change nothing.
+fn serve(mut e: Editor, staged: str, status: str) -> Vec<str> needs { std.sys.Fs } {
+    let wrote: Vec<str> = []
+    for _ in 0..50 {
+        e.git_follow()
+        if e.git.runs.is_empty() { return wrote }
+        let args = std.text.join(e.git.runs[0].args, " ")
+        let input = e.git.runs[0].input.clone()
+        let out = match e.git.runs[0].args[0] {
+            "rev-parse" => "/repo\nsrc/\n",
+            "status" => status.clone(),
+            "ls-files" => "100644 $STAGED 0\tsrc/a.txt\0",
+            "cat-file" => staged.clone(),
+            "hash-object" => { wrote.push(input); "3333333333333333333333333333333333333333\n" },
+            _ => { wrote.push(args); "" },
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(out)
+        e.git_done(.Some(0), bytes, "")
+    }
+    wrote
+}
+
+const STATUS: str = "# branch.oid 1111111111111111111111111111111111111111\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0"
+const CHANGED: str = "1 .M N... 100644 100644 100644 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 src/a.txt\0"
+
+fn opened(text: str) -> Editor { Editor.new(Buffer.from_text("a.txt", text)) }
+
+test "status" {
+    let e = opened("x\n")
+    e.git.root = "/repo"
+    e.git_take_status("$STATUS${CHANGED}2 R. N... 100644 100644 100644 $HEAD $HEAD R100 new name.md\0old name.md\01 AM N... 000000 100755 100755 $NONE $STAGED run me\0u UU N... 100644 100644 100644 100644 $HEAD $HEAD $HEAD both.md\0? a b/\0")
+    assert e.git.branch == "main" && e.git.upstream && e.git.ahead == 2 && e.git.behind == 1
+    let got: Vec<str> = []
+    for s in e.git.spots { got.push("${s.group} ${s.sign} ${s.path} ${s.from}") }
+    std.test.assert_eq_str("rows", std.text.join(got, "|"), "Group.Clash ! both.md |Group.Staged → new name.md old name.md|Group.Staged + run me |Group.Changed ~ src/a.txt |Group.Changed ~ run me |Group.New + a b/ ")
+}
+
+test "counts" {
+    let c = read_counts("3\t1\tsrc/a b.txt\00\t0\t\0old\0new\0-\t-\tpic.png\0", true)
+    assert c.len() == 2
+    assert c[0].path == "src/a b.txt" && c[0].add == 3 && c[0].del == 1 && c[1].path == "new"
+}
+
+test "names from a folder inside" {
+    assert way_to("", "a/b.md") == "a/b.md"
+    assert way_to("a/", "a/b.md") == "b.md"
+    assert way_to("a/b/", "a/c.md") == "../c.md"
+    assert way_to("a/b/", "x.md") == "../../x.md"
+    assert way_to("a/", "ab/x.md") == "../ab/x.md"
+}
+
+test "marks, jumping and staging one change" {
+    provide { std.sys.MemFs } {
+        let e = opened("one\nTWO\nthree\nfour\nfive\nsix\n")
+        let _ = serve(mut e, "one\ntwo\nthree\nfour\nsix\n", "$STATUS$CHANGED")
+        e.git_marks()
+        assert e.git.marks.add == 1 && e.git.marks.change == 1 && e.git.marks.del == 0
+        for k in typed("]h") { e.key(k) }
+        assert e.bufs[0].cur.r == 1
+        for k in typed("]h gs") { e.key(k) }
+        assert e.bufs[0].cur.r == 4
+        let wrote = serve(mut e, "one\ntwo\nthree\nfour\nsix\n", "$STATUS$CHANGED")
+        std.test.assert_eq_str("staged", std.text.join(wrote, "|"), "one\ntwo\nthree\nfour\nfive\nsix\n|update-index --add --cacheinfo 100644,3333333333333333333333333333333333333333,src/a.txt")
+    }
+}
+
+test "staging gives way when someone else staged" {
+    provide { std.sys.MemFs } {
+        let e = opened("ONE\n")
+        let _ = serve(mut e, "one\n", "$STATUS$CHANGED")
+        e.git_stage_here()
+        // The key was pressed before the last look, so the ids do not match.
+        if e.git.runs.any({ r => r.then is .Stored { .. } }) { e.git.runs[0].then = Then.Stored { path: "src/a.txt", mode: "100644", old: HEAD, say: "" } }
+        let wrote = serve(mut e, "one\n", "$STATUS$CHANGED")
+        assert wrote.len() == 1
+        assert e.msg.contains("Try again")
+    }
+}
+
+test "discarding is an edit" {
+    provide { std.sys.MemFs } {
+        let e = opened("a\nB\nc\nnew\n")
+        let _ = serve(mut e, "a\nb\nc\nd\ne\n", "$STATUS$CHANGED")
+        for k in typed("j gx") { e.key(k) }
+        assert e.bufs[0].to_text() == "a\nb\nc\nnew\n"
+        for k in typed("Vjj gx") { e.key(k) }
+        assert e.bufs[0].to_text() == "a\nb\nc\nd\ne\n"
+        for k in typed("uu") { e.key(k) }
+        assert e.bufs[0].to_text() == "a\nB\nc\nnew\n"
+    }
+}
+
+test "a message is a text of its own" {
+    provide { std.sys.MemFs } {
+        let e = opened("text\n")
+        let status = "${STATUS}1 M. N... 100644 100644 100644 $HEAD $STAGED src/a.txt\0"
+        let _ = serve(mut e, "text\n", status)
+        for k in typed(" gcFix it<Enter><Esc>") { e.key(k) }
+        assert e.bufs.len() == 1 && e.bufs[0].to_text() == "text\n"
+        // Closing keeps it, and the file's own keys work again.
+        for k in typed("<Esc>x gc<Enter>") { e.key(k) }
+        assert e.bufs[0].to_text() == "ext\n"
+        assert e.git.committing
+        let last = e.git.runs.len() - 1
+        assert e.git.runs[last].input == "Fix it\n"
+        let wrote = serve(mut e, "text\n", status)
+        assert wrote.any({ w => w == "commit -q --cleanup=whitespace -F -" })
+        assert !e.git.committing && !e.git_on() && e.msg == "Committed: Fix it"
+    }
+}
+
+test "a refusal keeps the message and shows why" {
+    provide { std.sys.MemFs } {
+        let e = opened("text\n")
+        let _ = serve(mut e, "text\n", "${STATUS}1 M. N... 100644 100644 100644 $HEAD $STAGED src/a.txt\0")
+        for k in typed(" gcFix it<Esc>") { e.key(k) }
+        let _ = serve(mut e, "text\n", "${STATUS}1 M. N... 100644 100644 100644 $HEAD $STAGED src/a.txt\0")
+        e.key("Enter")
+        while e.git.runs.len() > 1 { e.git_done(.Some(1), std.bytes.Bytes.new(), "") }
+        e.git_done(.Some(1), std.bytes.Bytes.new(), "check failed\nline 3 is bad\n")
+        assert e.git.view == View.Trouble && e.git.trouble.len() == 2
+        e.key("Esc")
+        assert e.git.view == View.Commit && e.git.notes[0].to_text().contains("Fix it")
+    }
+}
+
+test "no repository, no git keys" {
+    provide { std.sys.MemFs } {
+        let e = opened("text\n")
+        e.git_follow()
+        e.git_done(.Some(128), std.bytes.Bytes.new(), "fatal: not a git repository")
+        e.git_follow()
+        assert e.git.runs.is_empty() && !e.git_here()
+        assert e.menu_items("g").is_empty()
+        for k in typed(" gsx") { e.key(k) }
+        // The group stays away, but its keys must not become others.
+        assert e.bufs[0].to_text() == "ext\n"
+        assert !e.git_on()
+    }
+}

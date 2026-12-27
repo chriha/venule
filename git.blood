@@ -1,0 +1,739 @@
+/// Git: what the editor knows about the repository, and the runs of `git` it wants. `main.blood`
+/// starts them one after another and hands the answers to `git_done`, so nothing here waits.
+///
+/// Reading is driven by what is missing: `git_follow` compares what is known with what the screen
+/// needs and asks for the rest. Writing is driven by keys, and always ends in a new look.
+namespace venule
+
+@derive(Copy, Eq, Show)
+pub enum View { None, Change, Status, Commit, Trouble }
+
+/// One run of git. Reads have a `name`, so that the same one is not asked for twice.
+pub struct Run { pub name: str = "", pub dir: str, pub args: Vec<str>, pub input: str = "", pub then: Then }
+
+/// What an answer is for.
+pub enum Then {
+    /// Where the repository around `dir` starts.
+    Folder { dir: str },
+    Status,
+    Counts { staged: bool },
+    /// The staged state of the file on screen.
+    Entry { path: str, serial: u64 },
+    Blob { key: str },
+    Staged,
+    LastMessage,
+    Pushed,
+    /// A change is through. `say` is for the status line.
+    Done { say: str },
+    /// The new staged text of `path` is stored; put it in place if `old` is still what is there.
+    Stored { path: str, mode: str, old: str, say: str },
+    Checked { path: str, mode: str, old: str, new: str, say: str },
+    /// What the discard overwrites is stored; go on with it.
+    Kept { spot: Spot, mode: u16, text: Option<str> },
+    Back { file: str, mode: u16 },
+    Committed { amend: bool, title: str },
+}
+
+/// A folder with open files: where its repository starts, or "", and the way from there to it.
+pub struct Folder { pub dir: str, pub root: str, pub prefix: str }
+
+/// A file git has something to say about. `x` is its staged state, `y` the one on disk.
+pub struct Entry {
+    pub path: str,
+    /// The name before a staged rename.
+    pub from: str = "",
+    pub x: str, pub y: str,
+    pub head: str = "", pub index: str = "",
+    pub mode: str = "", pub mode_disk: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum Group { Clash, Staged, Changed, New }
+
+/// One row of the status panel.
+pub struct Spot { pub group: Group, pub path: str, pub from: str = "", pub sign: str, pub add: Option<u64> = .None, pub del: Option<u64> = .None, pub entry: Entry }
+
+pub struct Count { pub staged: bool, pub path: str, pub add: u64, pub del: u64 }
+
+/// A stored text as it would be on disk; `None` if it is not text.
+pub struct Blob { pub key: str, pub text: Option<Buffer>, pub even: bool }
+
+/// The file on screen: its staged text and the one of the last commit, by their ids.
+pub struct Here { pub path: str = "", pub serial: u64 = 0, pub tracked: bool = false, pub mode: str = "", pub index: str = "", pub head: str = "" }
+
+/// How the text on screen differs from what is staged, for the state `key`.
+pub struct Marks {
+    pub key: str = "",
+    /// The part of `key` that says which text it is.
+    pub of: str = "",
+    pub hunks: Vec<Hunk> = [],
+    /// Lines that differ from the last commit and are staged: their first and last, and whether
+    /// they are new.
+    pub staged: Vec<(u64, u64, bool)> = [],
+    pub add: u64 = 0, pub change: u64 = 0, pub del: u64 = 0,
+}
+
+/// The difference in the right half of the status panel.
+pub struct Diff {
+    pub key: str = "",
+    pub rows: Vec<Row> = [],
+    pub hunks: Vec<Hunk> = [],
+    pub old: Option<Buffer> = .None,
+    pub new: Option<Buffer> = .None,
+    /// Shown when there are no rows.
+    pub note: str = "",
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    pub anchor: Option<u64> = .None,
+}
+
+/// A discard that can be taken back: the stored text it took, or "" if there was no file.
+pub struct Undone {
+    pub file: str, pub oid: str, pub mode: u16,
+    /// When the file changed with the discard, once that is `done`.
+    pub done: bool = false,
+    pub after: Option<i64> = .None,
+}
+
+pub struct Git {
+    pub view: View = View.None,
+    /// The repository of the file on screen, or "".
+    pub root: str = "",
+    pub folders: Vec<Folder> = [],
+    pub runs: Vec<Run> = [],
+    /// The first of `runs` has been started; and whether to stop it.
+    pub busy: bool = false,
+    pub stop: bool = false,
+    pub stale: bool = true,
+    /// Counts the answers of `git status`.
+    pub serial: u64 = 0,
+    /// What the files on disk looked like at the last look.
+    pub seen: str = "",
+    pub branch: str = "", pub oid: str = "", pub upstream: bool = false, pub ahead: u64 = 0, pub behind: u64 = 0,
+    pub entries: Vec<Entry> = [],
+    pub counts: Vec<Count> = [],
+    pub blobs: Vec<Blob> = [],
+    pub here: Here = Here {},
+    pub marks: Marks = Marks {},
+    /// The file's staged changes, for the state `staged_for`.
+    pub staged: Vec<Hunk> = [],
+    pub staged_for: str = "",
+    pub spots: Vec<Spot> = [],
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    /// The keys go to the difference on the right.
+    pub pick: bool = false,
+    pub diff: Diff = Diff {},
+    pub undo: Vec<Undone> = [],
+    /// The messages being written: for a new commit, and for changing the last one.
+    pub notes: Vec<Buffer> = [],
+    /// The commit the second message belongs to.
+    pub notes_for: str = "",
+    pub amend: bool = false,
+    pub pushed: bool = false,
+    pub committing: bool = false,
+    /// A key that is waiting to be pressed once more.
+    pub sure: str = "",
+    pub trouble: Vec<str> = [],
+    pub back: View = View.None,
+}
+
+const MAX_BLOBS: u64 = 64
+const MAX_SIDE: u64 = 4_000_000
+
+pub fn Editor.git_on(e: Editor) -> bool { !(e.git.view is .None) }
+
+/// Whether the file on screen is in a repository.
+pub fn Editor.git_here(e: Editor) -> bool { !e.git.root.is_empty() }
+
+// --- Names ---
+
+/// The folder whose repository counts.
+fn Editor.git_dir(e: Editor) -> str {
+    let path: view str = e.bufs[e.at].path
+    if path.is_empty() { if e.root.is_empty() { "." } else { e.root.clone() } } else { let d = dir_of(path); if d.is_empty() { "." } else { d } }
+}
+
+/// The way from the folder `prefix` ("a/b/", or "" for the top) to `path`, both seen from the top.
+pub fn way_to(prefix: str, path: str) -> str {
+    let p = prefix.clone()
+    let rest = path.clone()
+    while !p.is_empty() {
+        let i = (p.find_from("/", 0) ?? p.len() - 1) + 1
+        if !rest.starts_with(p[0..i]) { break }
+        rest = rest[i..rest.len()].clone()
+        p = p[i..p.len()].clone()
+    }
+    let ups = ""
+    for i in 0..p.len() { if p.byte(i) == '/' { ups.push("../") } }
+    "$ups$rest"
+}
+
+/// The name git has for the open file `path`, if its folder is known to be in this repository.
+fn Editor.git_name(e: Editor, path: str) -> Option<str> {
+    if path.is_empty() { return .None }
+    let d = dir_of(path)
+    let i = e.git.folders.find_index({ f => f.dir == (if d.is_empty() { "." } else { d }) })?
+    if e.git.folders[i].root != e.git.root || e.git.root.is_empty() { return .None }
+    .Some("${e.git.folders[i].prefix}${name_of(path)}")
+}
+
+/// The name to open git's `path` with: the one it is open under, or else the shortest.
+fn Editor.git_file(e: Editor, path: str) -> str {
+    for b in e.bufs { if e.git_name(b.path) is .Some(p) { if p == path { return b.path.clone() } } }
+    for f in e.git.folders { if f.dir == "." && f.root == e.git.root { return way_to(f.prefix, path) } }
+    "${e.git.root}/$path"
+}
+
+// --- Asking ---
+
+fn Editor.git_ask(mut e: Editor, name: str, args: Vec<str>, move then: Then) {
+    if !name.is_empty() && e.git.runs.any({ r => r.name == name }) { return }
+    e.git.runs.push(Run { name: name.clone(), dir: e.git.root.clone(), args: args.clone(), then: move then })
+}
+
+/// Asks for a stored text if it is not known. Whether it is there.
+fn Editor.git_want(mut e: Editor, path: str, oid: str) -> bool {
+    if no_blob(oid) { return true }
+    let key = "$path\n$oid"
+    if e.git.blobs.any({ b => b.key == key }) { return true }
+    e.git_ask(key, ["cat-file", "--filters", "--path=$path", oid.clone()], Then.Blob { key: key.clone() })
+    false
+}
+
+/// Git writes an id of zeros for a side that does not exist.
+fn no_blob(oid: str) -> bool { oid.trim_matches("0").is_empty() }
+
+/// The stored text; an empty one for a file that is not there, `None` if it is not text or not
+/// known yet.
+fn Editor.git_text(e: Editor, path: str, oid: str) -> Option<Buffer> {
+    if no_blob(oid) { return .Some(Buffer.from_text(path, "")) }
+    let i = e.git_blob(path, oid)?
+    e.git.blobs[i].text.clone()
+}
+
+/// Where the stored text is in `blobs`.
+fn Editor.git_blob(e: Editor, path: str, oid: str) -> Option<u64> {
+    let key = "$path\n$oid"
+    e.git.blobs.find_index({ b => b.key == key })
+}
+
+/// Asks for what is missing. The caller does this whenever something may have changed.
+pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
+    let dir = e.git_dir()
+    let known = e.git.folders.find_index({ f => f.dir == dir })
+    let .Some(i) = known else {
+        let name = "folder $dir"
+        if !e.git.runs.any({ r => r.name == name }) {
+            e.git.runs.push(Run { name, dir: dir.clone(), args: ["rev-parse", "--show-toplevel", "--show-prefix"], then: Then.Folder { dir } })
+        }
+        return
+    }
+    if e.git.folders[i].root != e.git.root {
+        // Another repository. Texts being written and what can be undone belong to the old one.
+        e.git = Git { root: e.git.folders[i].root.clone(), folders: e.git.folders.clone(), runs: std.mem.take(mut e.git.runs), busy: e.git.busy, serial: e.git.serial }
+    }
+    if e.git.root.is_empty() { return }
+    let seen = if e.shell.running { "shell" } else { "" }
+    for b in e.bufs { if b.stamp is .Some(t) { seen.push(" $t") } }
+    if seen != e.git.seen { e.git.seen = move seen; e.git.stale = true }
+    if e.git.stale {
+        e.git.stale = false
+        e.git_ask("status", ["status", "--porcelain=v2", "--branch", "-z"], Then.Status)
+        if e.git.view is .Status || e.git.view is .Commit { e.git_ask_counts() }
+    }
+    if e.git.serial == 0 { return }
+    e.git_follow_here()
+    if e.git.view is .Status { e.git_load_diff() }
+}
+
+fn Editor.git_ask_counts(mut e: Editor) {
+    e.git_ask("counts", ["diff", "--no-ext-diff", "--numstat", "-z"], Then.Counts { staged: false })
+    e.git_ask("staged counts", ["diff", "--no-ext-diff", "--cached", "--numstat", "-z"], Then.Counts { staged: true })
+    if e.git.view is .Commit { e.git_ask("staged", ["diff", "--no-ext-diff", "--no-color", "--cached", "-U3"], Then.Staged) }
+}
+
+fn Editor.git_follow_here(mut e: Editor) {
+    let path = e.bufs[e.at].path.clone()
+    let .Some(name) = e.git_name(path) else { e.git.here = Here {}; return }
+    if e.git.here.path != name { e.git.here = Here { path: name.clone() } }
+    if e.git.here.serial != e.git.serial {
+        e.git_ask("entry $name", ["ls-files", "--stage", "-z", "--", name.clone()], Then.Entry { path: name.clone(), serial: e.git.serial })
+    }
+    if e.git.here.tracked {
+        let index = e.git.here.index.clone()
+        let head = e.git.here.head.clone()
+        let _ = e.git_want(name, index)
+        if head != index { let _ = e.git_want(name, head) }
+    }
+}
+
+/// Something outside may have changed files or the repository.
+pub fn Editor.git_look(mut e: Editor) {
+    e.git.stale = true
+    // A folder may have become a repository meanwhile.
+    e.git.folders.retain({ f => !f.root.is_empty() })
+}
+
+// --- Answers ---
+
+fn text_of_bytes(b: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+/// Takes the answer to the first run: its exit code (or `None` if git could not start), what it
+/// printed, and its complaints.
+pub fn Editor.git_done(mut e: Editor, code: Option<i32>, out: std.bytes.Bytes, err: str) needs { std.sys.Fs } {
+    e.git.busy = false
+    e.git.stop = false
+    if e.git.runs.is_empty() { return }
+    let .Ok(run) = try e.git.runs.remove(0) else { return }
+    let good = code == Option.Some(0)
+    let Run { dir: at, then, .. } = move run
+    if then is .Folder { dir } {
+        let lines = text_of_bytes(out).split("\n")
+        let root = if good && lines.len() > 1 { lines[0].clone() } else { "" }
+        e.git.folders.push(Folder { dir: dir.clone(), root, prefix: if good && lines.len() > 1 { lines[1].clone() } else { "" } })
+        return
+    }
+    // The answer to a question about another repository.
+    if at != e.git.root { return }
+    match move then {
+        .Folder { .. } => (),
+        .Status => if good { e.git_take_status(text_of_bytes(out)) },
+        .Counts { staged } => if good {
+            e.git.counts.retain({ c => c.staged != staged })
+            e.git.counts.append_move(read_counts(text_of_bytes(out), staged))
+            e.git_list()
+        },
+        .Entry { path, serial } => {
+            let line = text_of_bytes(out)
+            let words = line.split("\t")[0].split(" ")
+            let here = Here { path: path.clone(), serial }
+            if good && words.len() == 3 && words[2] == "0" && !is_odd(words[0]) {
+                here.tracked = true
+                here.mode = words[0].clone()
+                here.index = words[1].clone()
+                here.head = words[1].clone()
+                for x in e.git.entries { if x.path == path && x.x != "." { here.head = x.head.clone() } }
+            }
+            e.git.here = move here
+        },
+        .Blob { key } => {
+            if e.git.blobs.len() >= MAX_BLOBS { let _ = try e.git.blobs.remove(0) }
+            let path = key.split("\n")[0].clone()
+            let text: Option<Buffer> = .None
+            let even = true
+            if good && out.len() <= MAX_SIDE {
+                let s: Option<str> = try out.to_str(); if s is .Some(s) { if !s.contains("\0") { let b = Buffer.from_text(path, s); even = is_even(b, s); text = .Some(move b) } }
+            }
+            e.git.blobs.push(Blob { key, text: move text, even })
+        },
+        .Staged => {
+            let rows = rows_from_patch(text_of_bytes(out))
+            let top = std.num.min(e.git.diff.top, rows.len())
+            e.git.diff = Diff { rows, top, note: "Nothing is staged" }
+        },
+        .LastMessage => if good && e.git.notes.len() == 2 && e.git.notes[1].undo.is_empty() {
+            e.git.notes[1] = Buffer.from_text("", text_of_bytes(out).trim_end())
+        },
+        .Pushed => e.git.pushed = good && out.len() > 0,
+        .Done { say } => e.git_wrote(good, say, err, out),
+        .Stored { path, mode, old, say } => {
+            if !good { e.git_wrote(false, "", err, out); return }
+            let new = text_of_bytes(out).trim()
+            e.git_ask("", ["ls-files", "--stage", "-z", "--", path.clone()], Then.Checked { path, mode, old, new, say })
+        },
+        .Checked { path, mode, old, new, say } => {
+            let words = text_of_bytes(out).split("\t")[0].split(" ")
+            let now = if words.len() == 3 { words[1].clone() } else { "" }
+            if !good || now != old { e.git.stale = true; e.say("${name_of(path)} was staged differently meanwhile. Try again", Tone.Bad); return }
+            e.git_ask("", ["update-index", "--add", "--cacheinfo", "$mode,$new,$path"], Then.Done { say })
+        },
+        .Kept { spot, mode, text } => {
+            if !good { e.git_wrote(false, "", err, out); return }
+            e.git_discard_now(spot, text_of_bytes(out).trim(), mode, move text)
+        },
+        .Back { file, mode } => {
+            if !good { e.git_wrote(false, "", err, out); return }
+            if e.git_write(file, out.view_of().to_vec(), mode) { e.git_wrote(true, "${name_of(file)} is back", err, out) }
+        },
+        .Committed { amend, title } => {
+            e.git.committing = false
+            if good {
+                let i: u64 = if amend { 1 } else { 0 }
+                if i < e.git.notes.len() { e.git.notes[i] = Buffer.from_text("", "") }
+                e.git.notes_for = ""
+                if e.git.view is .Commit { e.git_close() }
+            }
+            e.git_wrote(good, if amend { "Last commit changed: $title" } else { "Committed: $title" }, err, out)
+        },
+    }
+}
+
+/// After a change: a fresh look, files read again, and what git said if it did not work.
+fn Editor.git_wrote(mut e: Editor, good: bool, say: str, err: str, out: std.bytes.Bytes) needs { std.sys.Fs } {
+    e.git.stale = true
+    e.reload()
+    for i in 0..e.git.undo.len() {
+        if !good || e.git.undo[i].done { continue }
+        let at = stamp_of(e.git.undo[i].file)
+        e.git.undo[i].done = true
+        e.git.undo[i].after = at
+    }
+    // A discard that did not work leaves nothing to take back.
+    if !good { e.git.undo.retain({ u => u.done }) }
+    if good { if !say.is_empty() { e.say(say.clone(), Tone.Good) }; return }
+    let lines: Vec<str> = []
+    for l in "$err\n${text_of_bytes(out)}".split("\n") { if !is_blank(l) { lines.push(plain_line(l)) } }
+    if lines.is_empty() { lines.push("It stopped without saying why") }
+    if lines.len() == 1 { e.say("Git: ${lines[0]}", Tone.Bad); return }
+    if !(e.git.view is .Trouble) { e.git.back = e.git.view }
+    // Someone typing in the text should not have the keys go elsewhere.
+    if e.git.view is .None { e.say("Git: ${lines[lines.len() - 1]}", Tone.Bad); return }
+    e.git.trouble = move lines
+    e.git.view = View.Trouble
+    e.mode = Mode.Normal
+}
+
+/// Reads `git status --porcelain=v2 --branch -z`.
+pub fn Editor.git_take_status(mut e: Editor, text: str) {
+    e.git.serial += 1
+    e.git.entries.clear()
+    e.git.branch = ""
+    e.git.oid = ""
+    e.git.upstream = false
+    e.git.ahead = 0
+    e.git.behind = 0
+    let parts = text.split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i].clone()
+        i += 1
+        if p.len() < 3 { continue }
+        let kind = p.byte(0)
+        if kind == '#' {
+            let w = p.split(" ")
+            if w.len() < 3 { continue }
+            match w[1] {
+                "branch.oid" => e.git.oid = if w[2] == "(initial)" { "" } else { w[2].clone() },
+                "branch.head" => e.git.branch = w[2].clone(),
+                "branch.upstream" => e.git.upstream = true,
+                "branch.ab" => if w.len() == 4 {
+                    e.git.ahead = std.text.parse_u64(w[2][1..w[2].len()]) ?? 0
+                    e.git.behind = std.text.parse_u64(w[3][1..w[3].len()]) ?? 0
+                },
+                _ => (),
+            }
+            continue
+        }
+        if kind == '?' { e.git.entries.push(Entry { path: p[2..p.len()].clone(), x: "?", y: "?" }); continue }
+        // The path is last and may hold spaces, so count the fields before it.
+        let fields: u64 = match kind { '1' => 8, '2' => 9, 'u' => 10, _ => 0 }
+        if fields == 0 { continue }
+        let w: Vec<str> = []
+        let at: u64 = 0
+        for _ in 0..fields { let z = p.find_from(" ", at) ?? FAR; if z == FAR { break }; w.push(p[at..z].clone()); at = z + 1 }
+        if w.len() < fields { continue }
+        let x = Entry { path: p[at..p.len()].clone(), x: w[1][0..1].clone(), y: w[1][1..2].clone() }
+        if kind == 'u' { x.x = "u"; x.y = "u"; x.mode_disk = w[6].clone(); x.index = w[8].clone() }
+        else { x.mode = w[4].clone(); x.mode_disk = w[5].clone(); x.head = w[6].clone(); x.index = w[7].clone() }
+        if kind == '2' && i < parts.len() { x.from = parts[i].clone(); i += 1 }
+        e.git.entries.push(move x)
+    }
+    if e.git.branch == "(detached)" { e.git.branch = e.git.oid[0..std.num.min(7, e.git.oid.len())].clone() }
+    e.git_list()
+}
+
+/// Reads `git diff --numstat -z`: added, deleted and path, or two paths after an empty one.
+pub fn read_counts(text: str, staged: bool) -> Vec<Count> {
+    let out: Vec<Count> = []
+    let parts = text.split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let w = parts[i].split("\t")
+        i += 1
+        if w.len() < 3 { continue }
+        let path = w[2].clone()
+        if path.is_empty() && i + 1 < parts.len() { path = parts[i + 1].clone(); i += 2 }
+        if w[0] == "-" { continue }
+        out.push(Count { staged, path, add: std.text.parse_u64(w[0]) ?? 0, del: std.text.parse_u64(w[1]) ?? 0 })
+    }
+    out
+}
+
+fn sign_of(c: str) -> str { match c { "A" | "?" | "C" => "+", "D" => "−", "R" => "→", "u" => "!", _ => "~" } }
+
+/// Makes the rows of the status panel out of what is known.
+fn Editor.git_list(mut e: Editor) {
+    let out: Vec<Spot> = []
+    for group in [Group.Clash, Group.Staged, Group.Changed, Group.New] {
+        for x in e.git.entries {
+            let c = match group {
+                .Clash => if x.x == "u" { "u" } else { "" },
+                .Staged => if x.x == "u" || x.x == "?" || x.x == "." { "" } else { x.x.clone() },
+                .Changed => if x.x == "u" || x.x == "?" || x.y == "." { "" } else { x.y.clone() },
+                .New => if x.x == "?" { "?" } else { "" },
+            }
+            if c.is_empty() { continue }
+            let s = Spot { group, path: x.path.clone(), from: if group == Group.Staged { x.from.clone() } else { "" }, sign: sign_of(c), entry: x.clone() }
+            for n in e.git.counts { if n.path == x.path && n.staged == (group == Group.Staged) && group != Group.New && group != Group.Clash { s.add = .Some(n.add); s.del = .Some(n.del) } }
+            out.push(move s)
+        }
+    }
+    e.git.spots = move out
+    if e.git.sel >= e.git.spots.len() { e.git.sel = std.num.max(e.git.spots.len(), 1) - 1 }
+}
+
+pub fn Editor.git_staged(e: Editor) -> u64 { let n: u64 = 0; for s in e.git.spots { if s.group == Group.Staged { n += 1 } }; n }
+
+// --- Marks in the text ---
+
+/// Brings the marks up to date with the text on screen.
+pub fn Editor.git_marks(mut e: Editor) {
+    let b: view Buffer = e.bufs[e.at]
+    let h: view Here = e.git.here
+    let key = "${h.path}\n${b.path}\n${b.ver}\n${h.serial > 0}\n${h.index}\n${h.head}\n${h.tracked}\n${e.git.blobs.len()}"
+    if key == e.git.marks.key { return }
+    // While the new staged text is on its way the old marks are better than none.
+    let of = "${h.path}\n${b.path}\n${b.ver}"
+    if of == e.git.marks.of && !e.git_ready() { return }
+    let m = Marks { key, of }
+    if h.tracked && e.git_name(b.path) == Option.Some(h.path.clone()) {
+        e.git_know_staged()
+        // Compared in place: a copy of a long file for every key would be felt.
+        if no_blob(e.git.here.index) { m.compare(Buffer.from_text("", ""), e.bufs[e.at], e.git.staged) }
+        else if e.git_blob(e.git.here.path, e.git.here.index) is .Some(i) {
+            if e.git.blobs[i].text is .Some(base) { m.compare(base, e.bufs[e.at], e.git.staged) }
+        }
+    }
+    e.git.marks = move m
+    // A change that got staged while its panel is open makes way for the next one.
+    if e.git.view is .Change && e.git.here.tracked && e.git_ready() { e.git_next_change() }
+}
+
+/// How the staged text of the file on screen differs from the last commit.
+fn Editor.git_know_staged(mut e: Editor) {
+    let h = e.git.here.clone()
+    let key = "${h.path}\n${h.index}\n${h.head}\n${e.git.blobs.len()}"
+    if key == e.git.staged_for { return }
+    e.git.staged_for = move key
+    e.git.staged = []
+    if h.head == h.index { return }
+    let .Some(first) = e.git_text(h.path, h.head) else { return }
+    let .Some(base) = e.git_text(h.path, h.index) else { return }
+    e.git.staged = hunks_of(first, base)
+}
+
+fn Marks.compare(mut m: Marks, base: Buffer, b: Buffer, staged: Vec<Hunk>) {
+    m.hunks = hunks_of(base, b)
+    let (add, change, del) = tally(m.hunks)
+    m.add = add
+    m.change = change
+    m.del = del
+    for x in staged {
+        let both = std.num.min(x.an, x.bn)
+        for r in x.b..x.b + x.bn {
+            let .Some(to) = moved(m.hunks, r) else { continue }
+            let new = r >= x.b + both
+            let n = m.staged.len()
+            if n > 0 { let (from, last, same) = m.staged[n - 1]; if last + 1 == to && same == new { m.staged[n - 1] = (from, to, new); continue } }
+            m.staged.push((to, to, new))
+        }
+    }
+}
+
+/// Whether the staged text of the file on screen is there to compare with.
+fn Editor.git_ready(e: Editor) -> bool {
+    let key = "${e.git.here.path}\n${e.git.here.index}"
+    !e.git.here.path.is_empty() && (!e.git.here.tracked || no_blob(e.git.here.index) || e.git.blobs.any({ b => b.key == key }))
+}
+
+/// The change at line `r`. A deletion belongs to the line above it.
+pub fn change_at(hunks: Vec<Hunk>, r: u64) -> Option<u64> {
+    for i in 0..hunks.len() {
+        let h = hunks[i]
+        if h.bn > 0 { if r >= h.b && r < h.b + h.bn { return .Some(i) } }
+        else if r + 1 == h.b || (r == 0 && h.b == 0) { return .Some(i) }
+    }
+    .None
+}
+
+fn Hunk.row(h: Hunk) -> u64 { if h.bn == 0 && h.b > 0 { h.b - 1 } else { h.b } }
+
+/// Where the next change is, or the previous one, going around the end of the file.
+pub fn Editor.git_jump(mut e: Editor, back: bool, times: u64) -> Option<Goal> {
+    e.git_marks()
+    let n = e.git.marks.hunks.len()
+    if n == 0 { e.say(if e.git.here.tracked { "No changes in this file" } else if e.git_here() { "Git does not know this file yet" } else { "This file is not in a git repository" }, Tone.Plain); return .None }
+    let r = e.bufs[e.at].cur.r
+    let i = if back { n - 1 } else { 0 }
+    for k in 0..n {
+        let j = if back { k } else { n - 1 - k }
+        let x = e.git.marks.hunks[j].row()
+        if if back { x < r } else { x > r } { i = j }
+    }
+    let more = (std.num.max(times, 1) - 1) % n
+    i = if back { (i + n - more) % n } else { (i + more) % n }
+    if !(e.git.view is .Change) { e.say("Change ${i + 1} of $n", Tone.Plain) }
+    let to = std.num.min(e.git.marks.hunks[i].row(), e.bufs[e.at].last())
+    .Some(Goal { r: to, c: first_text(e.bufs[e.at].lines[to]), line: true })
+}
+
+/// The change under the cursor, or none with a word about why.
+fn Editor.git_change(mut e: Editor) -> Option<Hunk> {
+    e.git_marks()
+    if e.git.here.path.is_empty() || !e.git.here.tracked {
+        e.say(if e.bufs[e.at].path.is_empty() { "This file has no name yet" } else { "Git does not know this file yet. Space g g stages it" }, Tone.Plain)
+        return .None
+    }
+    if !e.git_ready() { e.say("Still looking at this file", Tone.Plain); return .None }
+    let r = e.bufs[e.at].cur.r
+    if change_at(e.git.marks.hunks, r) is .Some(i) { return .Some(e.git.marks.hunks[i]) }
+    for (a, z, _) in e.git.marks.staged { if r >= a && r <= z { e.say("This line is staged already. Space g g shows it", Tone.Plain); return .None } }
+    e.say("No change here. ]h goes to the next one", Tone.Plain)
+    .None
+}
+
+/// What the cursor or the selected lines mean. In a replaced block each selected line takes the
+/// old line it stands for with it.
+fn Editor.git_picks(mut e: Editor, base: Buffer) -> Option<Picks> {
+    let i = e.at
+    let p = Picks.none(base, e.bufs[i])
+    if e.mode != Mode.Visual && e.mode != Mode.Lines { p.take(e.git_change()?); return .Some(p) }
+    e.git_marks()
+    if !e.git.here.tracked || !e.git_ready() { let _ = e.git_change(); return .None }
+    let s = e.selected()
+    let any = false
+    for h in e.git.marks.hunks {
+        if h.bn == 0 { let r = h.row(); if r >= s.a.r && r <= s.z.r { p.take(h); any = true }; continue }
+        for k in 0..h.bn {
+            if h.b + k < s.a.r || h.b + k > s.z.r { continue }
+            any = true
+            p.new[h.b + k] = true
+            if k < h.an { p.old[h.a + k] = true }
+            if k + 1 == h.bn { for j in h.bn..h.an { p.old[h.a + j] = true } }
+        }
+    }
+    if !any { e.say("No change in the selected lines", Tone.Plain); return .None }
+    .Some(p)
+}
+
+/// Stages the change under the cursor, or the selected lines.
+pub fn Editor.git_stage_here(mut e: Editor) {
+    let path = e.git.here.path.clone()
+    let old = e.git.here.index.clone()
+    let mode = e.git.here.mode.clone()
+    if e.git.here.tracked && !e.git_even(path, old) { e.say("This file mixes line endings, so only all of it can be staged", Tone.Bad); return }
+    let base = e.git_text(path, old) ?? Buffer.from_text(path, "")
+    let .Some(p) = e.git_picks(base) else { return }
+    let text = compose(base, e.bufs[e.at], e.git.marks.hunks, p)
+    let one = e.mode == Mode.Normal
+    if !one { e.mode = Mode.Normal; let r = std.num.min(e.anchor.r, e.bufs[e.at].cur.r); e.bufs[e.at].cur.r = r }
+    e.git_store(path, mode, old, text, if one { "Change staged" } else { "Lines staged" })
+}
+
+fn Editor.git_even(e: Editor, path: str, oid: str) -> bool {
+    let key = "$path\n$oid"
+    !e.git.blobs.any({ b => b.key == key && !b.even })
+}
+
+/// Makes `text` the staged state of `path`, which was `old` until now.
+fn Editor.git_store(mut e: Editor, path: str, mode: str, old: str, move text: str, say: str) {
+    let args: Vec<str> = ["hash-object", "-w", "--stdin", "--path=$path"]
+    e.git.runs.push(Run { dir: e.git.root.clone(), args, input: move text, then: Then.Stored { path: path.clone(), mode: mode.clone(), old: old.clone(), say: say.clone() } })
+}
+
+/// Puts the staged lines back into the text, as an edit that `u` undoes.
+pub fn Editor.git_discard_here(mut e: Editor) {
+    let base = e.git_text(e.git.here.path, e.git.here.index) ?? Buffer.from_text("", "")
+    let .Some(p) = e.git_picks(base) else { return }
+    let i = e.at
+    let rest = p.others(e.git.marks.hunks)
+    let one = e.mode == Mode.Normal
+    e.mode = Mode.Normal
+    let r = e.bufs[i].cur.r
+    e.bufs[i].begin()
+    let n = e.git.marks.hunks.len()
+    for k in 0..n {
+        let h = e.git.marks.hunks[n - 1 - k]
+        let hit = false
+        for j in h.a..h.a + h.an { hit = hit || p.old[j] }
+        for j in h.b..h.b + h.bn { hit = hit || p.new[j] }
+        if !hit { continue }
+        let put = part_of(base, e.bufs[i], h, rest)
+        if e.bufs[i].empty && e.bufs[i].count() == 0 { e.bufs[i].splice(0, 1, move put) } else { e.bufs[i].splice(h.b, h.bn, move put) }
+        r = std.num.min(r, h.b)
+    }
+    e.go(Pos { r: std.num.min(r, e.bufs[i].last()), c: 0 })
+    e.to_text_start()
+    e.say(if one { "Change discarded. u brings it back" } else { "Lines discarded. u brings them back" }, Tone.Good)
+}
+
+// --- The status panel's difference ---
+
+/// The file on disk as text.
+fn read_side(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if st.len > MAX_SIDE || !(st.kind is std.sys.FileKind.File) { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .Some(t) { if t.contains("\0") { return .None } }
+    text
+}
+
+/// Links and repositories inside this one.
+fn is_odd(mode: str) -> bool { mode == "160000" || mode == "120000" }
+
+fn Editor.git_load_diff(mut e: Editor) needs { std.sys.Fs } {
+    if e.git.spots.is_empty() { e.git.diff = Diff {}; return }
+    let s = e.git.spots[e.git.sel].clone()
+    let x: view Entry = s.entry
+    let file = e.git_file(s.path)
+    let staged = s.group == Group.Staged
+    let key = "${s.group} ${s.path} ${x.head} ${x.index}${if staged { "" } else { " ${stamp_of(file)}" }}"
+    if key == e.git.diff.key { return }
+    let odd = is_odd(x.mode) || is_odd(x.mode_disk)
+    let note = ""
+    if s.path.ends_with("/") { note = "A new folder. s stages everything in it" }
+    else if s.group == Group.Clash { note = "Both sides changed this file. Enter opens it" }
+    else if odd { note = "A link or another repository, so there is nothing to show" }
+    if !note.is_empty() { e.git.diff = Diff { key, note }; return }
+    let from = if s.from.is_empty() { s.path.clone() } else { s.from.clone() }
+    let a = if staged { e.git_want(from, x.head) } else if s.group == Group.New { true } else { e.git_want(s.path, x.index) }
+    let b = !staged || e.git_want(s.path, x.index)
+    if !a || !b { return }
+    let gone = !staged && x.y == "D"
+    let old = if staged { e.git_text(from, x.head) } else if s.group == Group.New { Option.Some(Buffer.from_text(s.path, "")) } else { e.git_text(s.path, x.index) }
+    let new = if staged { e.git_text(s.path, x.index) } else if gone { Option.Some(Buffer.from_text(s.path, "")) } else { read_side(file).map({ move t => Buffer.from_text(s.path, t) }) }
+    let d = Diff { key }
+    if old is .Some(o) {
+        if new is .Some(n) {
+            // `n` names the colours, and a file that moved is still the same kind.
+            let hunks = hunks_of(o, n)
+            let (one, two) = (o.clone(), n.clone())
+            d.rows = rows_of(mut one, mut two, hunks)
+            d.hunks = hunks
+            d.old = .Some(move one)
+            d.new = .Some(move two)
+        }
+    }
+    if d.rows.is_empty() {
+        d.note = if d.old is .None { "Not text, or too long to show" } else if !s.from.is_empty() { "Moved from ${s.from}" } else if x.mode != x.mode_disk && !staged { "Only its permissions changed" } else { "No lines changed" }
+    }
+    // Staging a part should leave the cursor where it was.
+    if e.git.pick {
+        d.sel = near_change(d.rows, e.git.diff.sel)
+        d.top = std.num.min(e.git.diff.top, d.sel)
+        if d.rows.is_empty() { e.git.pick = false }
+    }
+    e.git.diff = move d
+}
+
+/// The first row from `at` on that is a change, or the last one before it.
+pub fn near_change(rows: Vec<Row>, at: u64) -> u64 {
+    let last: u64 = 0
+    for i in 0..rows.len() {
+        if !(rows[i].side is .Old || rows[i].side is .New) { continue }
+        last = i
+        if i >= at { return i }
+    }
+    last
+}

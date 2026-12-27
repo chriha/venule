@@ -63,6 +63,7 @@ pub struct Editor {
     pub over: Option<Over> = .None,
     pub tree: Tree = Tree {},
     pub shell: Shell = Shell {},
+    pub git: Git = Git {},
     /// The problem whose whole message is open in the panel, until the next key.
     pub detail: Option<Problem> = .None,
     /// Whether the terminal can draw a wavy underline.
@@ -117,6 +118,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.over is .Some(_) { e.over_key(k); return }
     if e.tree.on { e.tree_key(k); return }
     if e.shell.on { e.shell_key(k); return }
+    if e.git_on() { e.git_key(k); return }
     if e.detail is .Some(_) && e.detail_key(k) { return }
     if e.mode == Mode.Insert {
         if e.rec_on && !replay { e.rec.push(k.clone()) }
@@ -156,6 +158,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     let .Some(todo) = move act else {
         if was_normal { e.rec_on = false }
         if typed == " a" { e.say("No actions for ${e.block().lang.name()} yet", Tone.Plain); return }
+        if typed.starts_with(" g") && !e.git_here() { e.say("This file is not in a git repository", Tone.Plain); return }
         e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
         return
     }
@@ -199,6 +202,8 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
         for j in i..e.keys.len() { typed.push(e.keys[j]) }
         if typed.is_empty() { e.know_block(); return .Some(.Wait { ask: Ask.Menu }) }
         if e.menu_command(typed) is .Some(cmd) { return .Some(.Run { cmd }) }
+        // Without a repository the group is not there, but its keys must not turn into others.
+        if typed == "g" { return .Some(.Wait { ask: Ask.Menu }) }
         return if e.menu_items(typed).is_empty() { .None } else { .Some(.Wait { ask: Ask.Menu }) }
     }
     if visual {
@@ -259,7 +264,7 @@ fn Editor.parse_motion(e: Editor, k: str, i: u64) -> Option<Act> {
     match k {
         "]" | "[" => {
             let .Some(x) = next else { return .Some(.Wait { ask: if k == "]" { Ask.Next } else { Ask.Previous } }) }
-            if x == "d" { .Some(.Move { k: "$k$x", n: 0, x: "" }) } else { .None }
+            if x == "d" || x == "h" { .Some(.Move { k: "$k$x", n: 0, x: "" }) } else { .None }
         },
         "g" => {
             let .Some(x) = next else { return .Some(.Wait { ask: Ask.Go }) }
@@ -399,6 +404,7 @@ fn Editor.motion(mut e: Editor, k: str, n: u64, x: str, op: bool) -> Option<Goal
             .Some(Goal { r: p.r, c: p.c })
         },
         "]d" | "[d" => e.next_problem(k == "[d", n),
+        "]h" | "[h" => e.git_jump(k == "[h", n),
         _ => e.bufs[e.at].motion(k, n, op),
     }
 }
@@ -706,6 +712,7 @@ pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
     if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
     if e.tree.on || e.shell.on { return }
+    if e.git_on() { e.git_paste(text); return }
     e.detail = .None
     e.leaving = 0
     let cur = e.bufs[e.at].cur
