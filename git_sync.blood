@@ -131,6 +131,7 @@ pub fn Editor.git_pull(mut e: Editor, how: str, push: bool) {
     if !e.git.upstream { e.say("${e.git.branch} is not on a server yet. Space g P puts it there", Tone.Plain); return }
     let args: Vec<str> = ["pull"]
     if !how.is_empty() { args.push(how.clone()) }
+    e.git.push_after = push
     e.git_far("Pulling", args, Then.Pulled { old: e.git.oid.clone(), push })
 }
 

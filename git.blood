@@ -151,6 +151,8 @@ pub struct Git {
     pub trouble: Vec<str> = [],
     /// What would help: "pull" before pushing again, or "choose" how to pull.
     pub way: str = "",
+    /// A push follows the pull, also after choosing how.
+    pub push_after: bool = false,
     pub past: Past = Past {},
     /// The commit that is open as a whole, and the panel it came from.
     pub shown: Commit = Commit { id: "" },
@@ -426,7 +428,7 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
         .Pulled { old, push } => {
             if !good { e.git_ask("", ["ls-files", "-u", "-z"], Then.Clashes { err: "$err\n${text_of_bytes(out)}" }); return }
             if old.is_empty() { e.git_wrote(true, "The rebase is through", err, out); return }
-            e.git_ask("", ["rev-list", "--count", "$old..HEAD"], Then.Fresh { push })
+            e.git_ask("", ["rev-list", "--count", "$old..HEAD@{upstream}"], Then.Fresh { push })
         },
         .Fresh { push } => {
             let n = text_of_bytes(out).trim()

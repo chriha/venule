@@ -105,7 +105,7 @@ pub fn Editor.git_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         .Blame => e.git_blame_key(k),
         .Clash => e.git_clash_key(k),
         .Trouble => if e.git.way == "pull" && k == "p" { let back = e.git.back; e.git.view = back; e.git_pull("", true) }
-            else if e.git.way == "choose" && (k == "m" || k == "r") { let back = e.git.back; e.git.view = back; e.git_pull(if k == "m" { "--no-rebase" } else { "--rebase" }, false) }
+            else if e.git.way == "choose" && (k == "m" || k == "r") { let back = e.git.back; e.git.view = back; e.git_pull(if k == "m" { "--no-rebase" } else { "--rebase" }, e.git.push_after) }
             else if is_escape(k) || k == "q" || k == "Enter" { let back = e.git.back; e.git.view = back; e.git.diff = Diff {}; e.git.stale = true },
     }
     // Any other key takes the question back.
