@@ -55,8 +55,6 @@ pub struct Server {
     /// The project's folder.
     pub root: str,
     pub phase: Phase,
-    /// Tells this run from the one before it.
-    pub run: u64 = 0,
     pub out: std.bytes.Bytes,
     pub inbox: std.bytes.Bytes,
     /// Bytes that have to be there before it is worth looking for a message.
@@ -210,7 +208,6 @@ const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\
 pub fn Server.hello(mut s: Server) {
     s.phase = Phase.Starting
     s.leaving = false
-    s.run += 1
     s.out.clear()
     s.inbox.clear()
     s.need = 0

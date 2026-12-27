@@ -40,6 +40,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
+| `K`, `gd`, `gr`, `Ctrl o`, `Space l` | with a language server: documentation, definition, uses, back again, and the server itself |
 | `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
@@ -51,6 +52,16 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 Venule checks JSON, TOML and YAML itself while you edit. A line with an error gets a red `●`, one with a warning a yellow `▲`, and the message shows when the cursor is on that line. A new problem waits until you leave insert mode.
 
 The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
+
+## Language servers
+
+A plugin can name a language server for its language. With one, Venule also shows the server's problems, completes names while you type, shows the arguments of the call you are typing, and finds definitions and uses. Venule never installs a server. If one is missing it tells you the command to get it.
+
+A server runs on your computer and may run code from your project, so Venule asks once per folder before it starts one. `n` means never here, and `Esc` means not now. The answers are in `folders.toml` beside the settings file. `Space l s` starts or restarts the server, also after a no, `Space l x` stops it, and `Space l o` shows what it logged.
+
+In the list of names `Tab` takes the marked one, and the arrows or `Ctrl n` and `Ctrl p` move. `Enter` is a new line unless you moved. A name that needs an import brings it along, and one `u` takes back both.
+
+Renaming, quick fixes and formatting through a server are not in yet.
 
 ## Git
 
@@ -96,6 +107,10 @@ Plugins, split windows, macros and the system clipboard for `y` and `p`. Pasting
 | `commands.blood` | the table of commands, files, replace |
 | `pickers.blood` | file, text and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
+| `servers.blood` | what language servers are told and what they say |
+| `names.blood` | completion, documentation and the places a server finds |
+| `serve.blood` | starting language servers and moving bytes |
+| `folders.blood` | which folders may start programs |
 | `shell.blood` | shell commands and the panel with their output |
 | `git.blood` | what is known about the repository, and what git gets asked |
 | `git_panel.blood` | keys and looks of the git panels, and the marks |

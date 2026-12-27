@@ -1,0 +1,298 @@
+/// The tests play the server: they read what Venule sends it and write its answers.
+namespace venule
+
+const CAN: str = r#"{"textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"completionProvider":{"triggerCharacters":["."],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}"#
+
+/// An editor with `/p/a.json` open, whose folder may start the server `one`.
+fn with_server(text: str) -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("/p")
+    let _ = try std.sys.Fs.make_dir_all("/c")
+    // Files in memory have no working folder, so the short names are files of their own.
+    for dir in ["", "/p/"] {
+        let _ = try std.sys.write_text("${dir}a.json", text)
+        let _ = try std.sys.write_text("${dir}b.json", "[\n  \"ä日\", 1\n]\n")
+    }
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.config = "/c/config.toml"
+    e.cwd = "/p"
+    e.specs.push(ServerSpec { name: "one", program: "one-ls", langs: [(e.langs.name(Lang.Json), "json")], root: ["a.json"], settings: r#"{"a":{"b":1}}"# })
+    let _ = e.open("a.json")
+    e
+}
+
+fn server_says(mut e: Editor, body: str) needs { std.sys.Fs } { e.heard(0, std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body").view_of()) }
+
+/// What was sent since the last look.
+fn told(mut e: Editor) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let at: u64 = 0
+    while frame_at(e.servers[0].out.view_of(), at) is .Some((from, to)) {
+        out.push(std.json.Value.parse(std.text.from_utf8_lossy(e.servers[0].out.view_range(from, to))) ?? std.json.Value.Null)
+        at = to
+    }
+    e.servers[0].out.clear()
+    out
+}
+
+fn said(list: Vec<std.json.Value>) -> str {
+    let out: Vec<str> = []
+    for v in list { out.push(text_at(v, "method")) }
+    std.text.join(out, " ")
+}
+
+/// Answers the last question of kind `method` in `list`.
+fn answers(mut e: Editor, list: Vec<std.json.Value>, method: str, result: str) needs { std.sys.Fs } {
+    let id = FAR
+    for v in list { if text_at(v, "method") == method { id = num_at(v, "id") } }
+    server_says(mut e, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}
+
+/// Goes through the first words, until the file is open at the server.
+fn greet(mut e: Editor, able: str) needs { std.sys.Fs } {
+    e.serve(false)
+    e.key("Enter")
+    e.servers[0].hello()
+    let first = told(mut e)
+    answers(mut e, first, "initialize", "{\"capabilities\":$able}")
+}
+
+fn keys(mut e: Editor, s: str) needs { std.sys.Fs } { for k in typed(s) { e.key(k); e.serve(false) } }
+
+test "asks once for each folder and remembers the answer" {
+    provide { std.sys.MemFs } {
+        let e = with_server("{}\n")
+        e.serve(false)
+        assert e.asking is .Some(_)
+        assert e.servers[0].phase == Phase.Unasked
+        // Any other key works as always, and the question stays away.
+        e.key("i"); e.key("Esc")
+        e.serve(false)
+        assert e.asking is .None
+        e.start_servers()
+        assert e.servers[0].phase == Phase.Wanted
+        assert e.may_run("/p/deeper") == Option.Some(true)
+        assert e.may_run("/other") is .None
+
+        let e = with_server("{}\n")
+        e.serve(false)
+        assert e.asking is .None && e.servers[0].phase == Phase.Wanted
+        e.allow_run("/p", false)
+        assert e.may_run("/p") == Option.Some(false)
+        let text = std.sys.Fs.read_text("/c/folders.toml")?
+        assert read_folders(text).denied == ["/p"] && read_folders(text).allowed.is_empty()
+        e.ask_run("tests", "/q", "runs tests")
+        assert e.asks_about("/q")
+        e.serve(false)
+        e.key("n")
+        assert e.may_run("/q") == Option.Some(false) && !e.asks_about("/q")
+    }
+}
+
+test "opens, changes, saves and closes files at the server" {
+    provide { std.sys.MemFs } {
+        let e = with_server("{\n  \"ä\": 1\n}\n")
+        greet(mut e, CAN)
+        let list = told(mut e)
+        std.test.assert_eq_str("first", said(list), "initialized workspace/didChangeConfiguration textDocument/didOpen")
+        keys(mut e, "jx")
+        let v = told(mut e)[0].clone()
+        std.test.assert_eq_str("change", v.encode(), r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///p/a.json","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"text":" \"ä\": 1\n"}]}}"#)
+        let _ = e.save(0, false)
+        e.serve(false)
+        std.test.assert_eq_str("save", said(told(mut e)), "textDocument/didSave")
+        let _ = e.open("b.json")
+        e.serve(false)
+        e.at = 0
+        e.run(Cmd.Close)
+        e.serve(false)
+        std.test.assert_eq_str("close", said(told(mut e)), "textDocument/didOpen textDocument/didClose")
+        // Questions from the server.
+        server_says(mut e, r#"{"jsonrpc":"2.0","id":"x","method":"workspace/configuration","params":{"items":[{"section":"a.b"},{"section":"c"}]}}"#)
+        std.test.assert_eq_str("settings", told(mut e)[0].encode(), r#"{"jsonrpc":"2.0","id":"x","result":[1,null]}"#)
+    }
+}
+
+/// Applies one `didChange` as a server would.
+fn mirror(text: str, v: std.json.Value) -> str {
+    let out = text.clone()
+    let p = v.get_view("params")
+    let .Some(p) = p else { return out }
+    let .Some(list) = p.get_view("contentChanges") else { return out }
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { break }
+        let put = text_at(x, "text")
+        let .Some(range) = x.get_view("range") else { out = put; continue }
+        let at: Vec<u64> = []
+        for side in ["start", "end"] {
+            let .Some(q) = range.get_view(side) else { break }
+            let line = num_at(q, "line")
+            let c: u64 = 0
+            for _ in 0..line { c = (out.find_from("\n", c) ?? FAR) + 1 }
+            at.push(c)
+        }
+        out = "${out[0..at[0]]}$put${out[at[1]..out.len()]}"
+    }
+    out
+}
+
+test "the server has the same text after any keys" {
+    let seed: u64 = 11
+    for round in 0..40u64 {
+        provide { std.sys.MemFs } {
+            let e = with_server("{\n  \"a\": [1, 2, {\"b\": \"日本\"}],\n\n  \"c\": true\n}\n")
+            greet(mut e, CAN)
+            let _ = told(mut e)
+            let there = e.bufs[0].wire_text()
+            let g = terminal.new_grid(if round % 2 == 0 { 100 } else { 30 }, 24)
+            let log = ""
+            for _ in 0..200 {
+                seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                let k = POOL[(seed >> 8) % POOL.len]
+                log = "$log $k"
+                e.key(k)
+                if e.quit { break }
+                e.serve(seed % 3 == 0)
+                for v in told(mut e) {
+                    let m = text_at(v, "method")
+                    if m == "textDocument/didChange" { there = mirror(there, v) }
+                    // Names that replace what is typed, with an import above.
+                    if m == "textDocument/completion" { server_says(mut e, "{\"id\":${num_at(v, "id")},\"result\":[{\"label\":\"many\",\"insertText\":\"many\\nlines\",\"additionalTextEdits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"use x\\n\"}]},{\"label\":\"ähm\"},{\"label\":\"b日\"}]}") }
+                    if m == "textDocument/hover" { server_says(mut e, "{\"id\":${num_at(v, "id")},\"result\":{\"contents\":\"a\\n\\nb\"}}") }
+                    if m == "textDocument/references" { server_says(mut e, "{\"id\":${num_at(v, "id")},\"result\":[{\"uri\":\"file:///p/b.json\",\"range\":{\"start\":{\"line\":1,\"character\":4}}},{\"uri\":\"file:///p/a.json\",\"range\":{\"start\":{\"line\":99,\"character\":4}}}]}") }
+                }
+                draw(mut e, mut g)
+                if e.bufs.len() > 1 || e.bufs[0].path != "a.json" { break }
+                e.serve(false)
+                for v in told(mut e) { if text_at(v, "method") == "textDocument/didChange" { there = mirror(there, v) } }
+                std.test.assert_eq_str("text after$log", there, e.bufs[0].wire_text())
+            }
+        }
+    }
+}
+
+test "problems show, move with the text, and go with the server" {
+    provide { std.sys.MemFs } {
+        let e = with_server("{\n  \"日本\": 1\n}\n")
+        greet(mut e, CAN)
+        server_says(mut e, r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/a.json","diagnostics":[{"range":{"start":{"line":1,"character":3},"end":{"line":1,"character":5}},"severity":2,"code":"x1","message":"odd\nname"}]}}"#)
+        e.check(true)
+        let p = e.bufs[0].problems[0].clone()
+        assert p.msg == "odd name" && p.from == "one (x1)" && p.level == Level.Warn && p.a.c == 3 && p.z.c == 9
+        // A line above it moves it, also before the server says anything new.
+        keys(mut e, "O<Esc>")
+        e.check(true)
+        assert e.bufs[0].problems[0].a.r == 2
+        // While typing nothing new appears.
+        keys(mut e, "i")
+        server_says(mut e, r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/a.json","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"message":"new"}]}}"#)
+        e.check(true)
+        assert !e.bufs[0].problems.any({ p => p.msg == "new" })
+        keys(mut e, "<Esc>")
+        e.check(true)
+        assert e.bufs[0].problems.any({ p => p.msg == "new" })
+        e.server_gone(0, "ended", true)
+        e.check(true)
+        assert !e.bufs[0].problems.any({ p => p.msg == "new" }) && e.servers[0].phase == Phase.Wanted
+    }
+}
+
+test "names: choosing, replacing, importing, undoing and repeating" {
+    provide { std.sys.MemFs } {
+        let e = with_server("top\nfoo\nfoo\n")
+        greet(mut e, CAN)
+        let _ = told(mut e)
+        keys(mut e, "jccse")
+        answers(mut e, told(mut e), "textDocument/completion", r#"{"items":[{"label":"other"},{"label":"sendLater","sortText":"b"},{"label":"send","sortText":"a","detail":"bool","additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use Mail\n"}]}]}"#)
+        let .Some(n) = e.names else { assert false; return }
+        assert n.fit.len() == 2 && n.all[n.fit[0]].label == "send"
+        // Typing on narrows it, and Enter without choosing stays a new line.
+        keys(mut e, "n<Tab>")
+        std.test.assert_eq_str("taken", std.text.join(e.bufs[0].lines, "|"), "use Mail|top|send|foo")
+        assert e.names is .None && e.bufs[0].cur == Pos { r: 2, c: 4 }
+        keys(mut e, "<Esc>j.")
+        std.test.assert_eq_str("repeated", std.text.join(e.bufs[0].lines, "|"), "use Mail|top|send|send")
+        keys(mut e, "uu")
+        std.test.assert_eq_str("undone", std.text.join(e.bufs[0].lines, "|"), "top|foo|foo")
+        // The rest of a name comes after it was taken.
+        let _ = told(mut e)
+        keys(mut e, "ggccx")
+        answers(mut e, told(mut e), "textDocument/completion", r#"[{"label":"xylo","textEdit":{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"X.${1:ylo}$0"},"insertTextFormat":2}]"#)
+        keys(mut e, "<Down><Enter>")
+        std.test.assert_eq_str("snippet", e.bufs[0].lines[0], "X.ylo")
+        answers(mut e, told(mut e), "completionItem/resolve", r#"{"label":"xylo","additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use X\n"}]}"#)
+        std.test.assert_eq_str("import after", std.text.join(e.bufs[0].lines, "|"), "use X|X.ylo|foo|foo")
+        keys(mut e, "<Esc>")
+    }
+}
+
+test "documentation, places and the way back" {
+    provide { std.sys.MemFs } {
+        let e = with_server("[1, 2]\n[3]\n")
+        greet(mut e, CAN)
+        let _ = told(mut e)
+        keys(mut e, "K")
+        answers(mut e, told(mut e), "textDocument/hover", r#"{"contents":{"kind":"markdown","value":"```php\n<?php\nfn a_b()\n```\n\n**Does** `x` with my_own_name\n\n_@param_ [y](z)\n"}}"#)
+        std.test.assert_eq_str("doc", std.text.join(e.about, "|"), "fn a_b()||Does x with my_own_name||@param y")
+        keys(mut e, "<Esc>jgd")
+        let list = told(mut e)
+        // An answer that comes after the cursor moved is too late.
+        keys(mut e, "l")
+        answers(mut e, list, "textDocument/definition", r#"{"uri":"file:///p/b.json","range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}}}"#)
+        assert e.bufs.len() == 1
+        keys(mut e, "gd")
+        answers(mut e, told(mut e), "textDocument/definition", r#"[{"targetUri":"file:///p/b.json","targetSelectionRange":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}}}]"#)
+        assert e.bufs[e.at].path == "b.json" && e.bufs[e.at].cur == Pos { r: 1, c: 5 }
+        keys(mut e, "<C-o>")
+        assert e.bufs[e.at].path == "a.json" && e.bufs[e.at].cur == Pos { r: 1, c: 1 }
+        let _ = told(mut e)
+        keys(mut e, "gr")
+        answers(mut e, told(mut e), "textDocument/references", r#"[{"uri":"file:///p/b.json","range":{"start":{"line":1,"character":4}}},{"uri":"file:///p/a.json","range":{"start":{"line":0,"character":1}}}]"#)
+        if e.over is .Some(o) { assert o.items.len() == 2 } else { assert false }
+    }
+}
+
+test "the call being typed" {
+    provide { std.sys.MemFs } {
+        let e = with_server("x\n")
+        greet(mut e, CAN)
+        let _ = told(mut e)
+        keys(mut e, "A(")
+        answers(mut e, told(mut e), "textDocument/signatureHelp", r#"{"signatures":[{"label":"f(int a, b)","parameters":[{"label":[2,7]},{"label":"b"}]}],"activeParameter":1}"#)
+        let .Some(s) = e.sign else { assert false; return }
+        assert s.text[s.a..s.z] == "b"
+        keys(mut e, ")")
+        answers(mut e, told(mut e), "textDocument/signatureHelp", "null")
+        assert e.sign is .None
+        keys(mut e, "<Esc>")
+    }
+}
+
+test "messages in pieces, and a server that counts in bytes" {
+    provide { std.sys.MemFs } {
+        let e = with_server("{\"ä\": 1}\n")
+        e.serve(false); e.key("Enter"); e.servers[0].hello()
+        let _ = told(mut e)
+        let body = r#"{"id":1,"result":{"capabilities":{"positionEncoding":"utf-8","textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":true}},"diagnosticProvider":{"x":1}}}}"#
+        let whole = "Content-Type: x\r\ncontent-length: ${body.len()}\r\n\r\n$body"
+        for i in 0..whole.len() { e.heard(0, std.bytes.of_str(whole[i..i + 1]).view_of()) }
+        assert e.servers[0].utf8 && e.servers[0].sync == 1 && e.servers[0].phase == Phase.Ready
+        let list = told(mut e)
+        assert said(list).ends_with("textDocument/didOpen textDocument/diagnostic")
+        // It wants the whole text each time, so that waits until the keys rest.
+        keys(mut e, "xx")
+        assert told(mut e).is_empty() && e.late
+        e.serve(true)
+        let list = told(mut e)
+        std.test.assert_eq_str("all at once", said(list), "textDocument/didChange $$/cancelRequest textDocument/diagnostic")
+        answers(mut e, list, "textDocument/diagnostic", r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":4}},"message":"m"}]}"#)
+        e.check(true)
+        assert e.bufs[0].problems.any({ p => p.msg == "m" && p.a.c == 2 })
+    }
+}
+
+test "paths in addresses" {
+    assert uri_of("/a b/ü#1.php") == "file:///a%20b/%C3%BC%231.php"
+    assert path_of("file:///a%20b/%C3%BC%231.php") == "/a b/ü#1.php"
+    assert path_of("untitled:x") == ""
+    assert full_path("/a/b", "../c/./d") == "/a/c/d"
+}

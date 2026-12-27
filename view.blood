@@ -162,7 +162,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
     if e.has_details() {
         let items: Vec<(str, str)> = [("Esc", "close"), ("y", "copy")]
         if e.detail is .Some(_) { items.push(("]d", "next problem")) }
-        if !e.about.is_empty() { items.push(("Ctrl d", "down")); items.push(("Ctrl u", "up")) }
+        if e.about.len() > 8 { items.push(("Ctrl d", "down")); items.push(("Ctrl u", "up")) }
         return Hints { items }
     }
     let b: view Buffer = e.bufs[e.at]
@@ -545,7 +545,7 @@ fn draw_help(mut g: terminal.Grid, mut e: Editor, h: u64, hue: u32, t: Theme) {
             let more: u64 = 0
             for i in n.top..n.top + rows { let x: view Name = n.all[n.fit[i]]; wide = std.num.max(wide, x.label.str_width()); more = std.num.max(more, std.num.min(x.detail.str_width(), 36)) }
             wide = std.num.min(wide, 40)
-            let w = std.num.min(wide + 13 + (if more > 0 { more + 2 } else { 0 }), g.cols)
+            let w = std.num.min(wide + 14 + (if more > 0 { more + 2 } else { 0 }), g.cols)
             let x = gw + display_col(b.line(), n.start) - std.num.min(b.left, display_col(b.line(), n.start))
             x = std.num.min(x - std.num.min(x, 1), g.cols - w)
             let y = if above { row - rows } else { row + 1 }
@@ -555,8 +555,8 @@ fn draw_help(mut g: terminal.Grid, mut e: Editor, h: u64, hue: u32, t: Theme) {
                 let l = Line { y: y + i, end: x + w - 1, bg: if on { mix(t.surf0, hue, 30) } else { t.surf0 } }
                 fill(mut g, x, l.y, w, 1, l.bg)
                 let _ = put(mut g, l, x + 1, shorten(it.label, wide), t.of(Ink.Text), if on { Face.Bold } else { Face.Plain })
-                let _ = put(mut g, l, x + wide + 2, shorten(it.kind, 10), t.of(kind_ink(it.kind)))
-                if more > 0 { let _ = put(mut g, l, x + wide + 13, shorten(it.detail, more), t.of(Ink.Sub)) }
+                let _ = put(mut g, l, x + wide + 2, shorten(it.kind, 11), t.of(kind_ink(it.kind)))
+                if more > 0 { let _ = put(mut g, l, x + wide + 14, shorten(it.detail, more), t.of(Ink.Sub)) }
             }
         }
         e.names = .Some(move n)
@@ -617,6 +617,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let (_, ink) = e.mode_name()
     let hue = t.of(ink)
     e.know_block()
+    e.check(false)
     let info = e.hint_info()
     let picking = if e.over is .Some(o) { o.kind != Kind.Search } else { false }
     let ph = e.panel_rows(w, h)
@@ -628,7 +629,6 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     e.bufs[i].follow(w, y, e.mode == Mode.Insert, e.set)
     e.bufs[i].know_states(e.langs, std.num.max(e.bufs[i].top + y, e.bufs[i].cur.r + 1))
     if e.search.on && !e.search.q.is_empty() { e.count_hits() }
-    e.check(false)
     e.git_marks()
     let b: view Buffer = e.bufs[i]
     let visual = (e.mode == Mode.Visual || e.mode == Mode.Lines) && !e.git_on()
