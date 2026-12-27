@@ -168,9 +168,9 @@ test "text that is not ASCII" {
 }
 
 test "json is laid out again" {
-    expect("{\"a\":[1,2.5e3],\"b\":{}, \"c\":\"x\\\"y\"}", " m", "{\n  \"a\": [\n    1,\n    2.5e3\n  ],\n  \"b\": {},\n  \"c\": \"x\\\"y\"\n}")
-    expect("{\"a\":1,}", " m", "{\"a\":1,}")
-    expect("[01]", " m", "[01]")
+    expect("{\"a\":[1,2.5e3],\"b\":{}, \"c\":\"x\\\"y\"}", " af", "{\n  \"a\": [\n    1,\n    2.5e3\n  ],\n  \"b\": {},\n  \"c\": \"x\\\"y\"\n}")
+    expect("{\"a\":1,}", " af", "{\"a\":1,}")
+    expect("[01]", " af", "[01]")
 }
 
 test "files open, save and close" {
@@ -179,7 +179,7 @@ test "files open, save and close" {
         std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("two\n").view_of())?
         let e = Editor.new(Buffer.from_text("", ""))
         assert e.open("a.txt")
-        for k in typed("x fb.t") { e.key(k) }
+        for k in typed("x ffb.t") { e.key(k) }
         e.key("Enter")
         assert e.bufs[e.at].path == "b.txt" && e.bufs.len() == 2
         for k in typed("dw:wq<Enter>") { e.key(k) }
@@ -187,7 +187,7 @@ test "files open, save and close" {
         assert e.bufs.len() == 1 && !e.quit
         for k in typed(":q<Enter>") { e.key(k) }
         assert !e.quit && e.bufs[0].dirty()
-        for k in typed(" s:q<Enter>") { e.key(k) }
+        for k in typed(" fs:q<Enter>") { e.key(k) }
         assert e.quit
         assert std.sys.Fs.read_text("a.txt")? == "ne\n"
     }
@@ -206,5 +206,153 @@ test "search in every file, and the tree" {
         assert e.tree.on && e.tree.at == "src/b.txt" && e.tree.above.len() == 2
         for k in typed("hjl") { e.key(k) }
         assert !e.tree.on && e.bufs[e.at].path == "a.txt"
+    }
+}
+
+test "jj leaves insert mode as if it had not been typed" {
+    expect("foo", "ihijj", "hifoo", "0,1")
+    expect("foo", "ijjx", "oo")
+    expect("foo", "ijkjj", "jkfoo")
+    expect("a\nb", "ix-jjj0.", "x-a\nx-b")
+    expect("foo", "ia<Enter>jjx", "a\noo")
+    expect("foo", "ihijju", "foo")
+    provide { std.sys.MemFs } {
+        let e = after("foo", "ijj")
+        assert e.mode == Mode.Normal && !e.bufs[0].dirty()
+        // Typed slowly, they are letters, and stay letters when repeated.
+        let e = after("foo", "ij")
+        e.clock = 800_000_000
+        for k in typed("j<Esc>.") { e.key(k) }
+        assert e.bufs[0].line().to_owned() == "jjjjfoo"
+        let e = Editor.new(Buffer.from_text("x", "foo"))
+        e.set.leave = ""
+        for k in typed("ijj") { e.key(k) }
+        assert e.mode == Mode.Insert
+    }
+}
+
+test "groups in the Space menu" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
+        std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("two\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt") && e.open("b.txt")
+        for k in typed(" fn") { e.key(k) }
+        assert e.bufs[e.at].path == "a.txt"
+        for k in typed(" fp") { e.key(k) }
+        assert e.bufs[e.at].path == "b.txt"
+        for k in typed(" f") { e.key(k) }
+        assert e.ask == Ask.Menu && e.hint_info().groups == 0 && e.hint_info().title == "Space f"
+        e.key("BS")
+        // No actions for plain text, so only the files group is there.
+        assert e.hint_info().groups == 1
+        for k in typed("fx") { e.key(k) }
+        assert e.bufs.len() == 1
+        for k in typed(" e f") { e.key(k) }
+        assert e.tree.on && e.tree.typed == "f"
+        e.key("f")
+        assert !e.tree.on && e.over is .Some(_)
+    }
+}
+
+test "json is formatted only in a json block" {
+    let doc = "# T\n\n- x\n\n  ```json\n  {\"a\":[1]}\n  ```\n\n```toml\na=1\n```\n{\"b\":1}"
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.md", doc))
+        for (line, want) in [(1u64, Lang.Markdown), (5, Lang.Json), (6, Lang.Json), (7, Lang.Json), (8, Lang.Markdown), (10, Lang.Toml), (12, Lang.Markdown)] {
+            e.run(Cmd.Line { n: line })
+            e.know_block()
+            std.test.assert_eq_str("line $line", e.block().lang.name(), want.name())
+        }
+        for k in typed("gg a") { e.key(k) }
+        assert !e.bufs[0].dirty()
+        for k in typed("10G af6G af") { e.key(k) }
+        std.test.assert_eq_str("both blocks", e.bufs[0].to_text(), "# T\n\n- x\n\n  ```json\n  {\n    \"a\": [\n      1\n    ]\n  }\n  ```\n\n```toml\na = 1\n```\n{\"b\":1}")
+    }
+}
+
+test "a name can end in a line and a column" {
+    assert split_place("README.md:42") == .Some(("README.md", 42, 1))
+    assert split_place("a/b.rs:42:7:") == .Some(("a/b.rs", 42, 7))
+    assert split_place("a:b") is .None && split_place(":42") is .None && split_place("a") is .None
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a", std.bytes.of_str("one\ntwö x\nthree\n").view_of())?
+        std.sys.Fs.write_atomic("a:2", std.bytes.of_str("odd\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open_place("a:2:5") && e.bufs[e.at].path == "a" && e.bufs[e.at].cur == Pos { r: 1, c: 5 }
+        assert e.open_place("a:99") && e.bufs[e.at].cur.r == 2
+        assert e.open_place("a:2") && e.bufs[e.at].path == "a:2"
+    }
+}
+
+test "settings" {
+    let (s, wrong) = read_settings(NEW_SETTINGS)
+    let d = Settings {}
+    assert wrong.is_empty() && s.theme == d.theme && s.numbers == d.numbers && s.center == d.center && s.hints == d.hints && s.leave == d.leave
+    let (s, wrong) = read_settings("theme = 'blue'\ncenter_cursor = true\nline_numbers = 'off'")
+    assert s.center && s.numbers == Numbers.Off && wrong == "theme has to be mocha, macchiato, frappe or latte"
+    let (_, wrong) = read_settings("x = 1")
+    assert wrong == "there is no setting called x"
+    let (_, wrong) = read_settings("theme = 'mocha'\ntheme")
+    assert wrong.starts_with("line 2: ")
+    assert settings_path("", "/h") == "/h/.config/venule/config.toml" && settings_path("/c", "/h") == "/c/venule/config.toml"
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("", ""))
+        e.config = "/h/.config/venule/config.toml"
+        for k in typed(" ,") { e.key(k) }
+        assert e.bufs[0].lines.len() > 10 && !e.bufs[0].dirty()
+        for k in typed(":%s/mocha\"/latte\"/<Enter>:%s/false/true/<Enter>:w<Enter>") { e.key(k) }
+        std.test.assert_eq_str("message", e.msg, "Settings saved and in use")
+        assert e.set.theme == 3 && e.set.center
+        let new = Editor.new(Buffer.from_text("", ""))
+        new.config = e.config.clone()
+        assert new.load_settings() && new.set.theme == 3
+    }
+}
+
+test "the cursor stays in the middle" {
+    let text = std.text.repeat("x\n", 100)
+    let e = Editor.new(Buffer.from_text("a.txt", text))
+    e.set.center = true
+    let g = terminal.new_grid(60, 23)
+    for r in [0u64, 5, 50, 99] {
+        e.go(Pos { r, c: 0 })
+        draw(mut e, mut g)
+        assert e.bufs[0].top == r - std.num.min(r, 10)
+    }
+}
+
+test "shell commands" {
+    assert fill_in("wc -l % && date +%F", "it's.txt") == "wc -l 'it'\\''s.txt' && date +%F"
+    assert plain_line("\u{1b}[1;32mok\u{1b}[0m a\tb") == "ok a    b"
+    assert plain_line("10%\r100%\r") == "100%"
+    assert plain_line("\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{1b}\\ ü\u{1b}") == "link ü"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt")
+        for k in typed(":! touch %<Enter>") { e.key(k) }
+        assert e.shell.want == "touch 'a.txt'" && e.shell.running && e.shell.on
+        e.shell.want = ""
+        for i in 0..40 { e.shell_print("line $i\n", "") }
+        e.shell_print("", "part")
+        let g = terminal.new_grid(60, 24)
+        draw(mut e, mut g)
+        assert e.shell.top == 41 - 13
+        for k in typed("kk") { e.key(k) }
+        e.shell_print("more\n", "")
+        draw(mut e, mut g)
+        assert e.shell.top == 41 - 15 && !e.shell.follow
+        e.key("C-c")
+        assert e.shell.stop && e.shell.running
+        // The file changed on disk and has no changes of its own, so it is read again.
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("two\n").view_of())?
+        e.bufs[0].stamp = .Some(1)
+        e.shell_done("done in 1 ms", true)
+        assert e.bufs[0].line().to_owned() == "two" && !e.bufs[0].dirty()
+        for k in typed("yqp") { e.key(k) }
+        assert !e.shell.on && e.bufs[0].lines.len() > 40
+        for k in typed(" o:!!<Enter>") { e.key(k) }
+        assert e.shell.want == "touch 'a.txt'"
     }
 }

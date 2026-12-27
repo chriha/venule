@@ -12,6 +12,9 @@ pub enum Mode { Normal, Insert, Visual, Lines }
 @derive(Copy, Eq, Show)
 pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace }
 
+/// The keys that leave insert mode have to follow each other within this time.
+const LEAVE_NS: u64 = 500_000_000
+
 pub enum Tone { Plain, Good, Bad }
 
 pub struct Search { pub q: str = "", pub back: bool = false, pub on: bool = false }
@@ -43,14 +46,25 @@ pub struct Editor {
     pub flash: Option<Span> = .None,
     pub msg: str = "",
     pub tone: Tone = Tone.Plain,
-    pub theme: u64 = 0,
-    pub relative: bool = true,
-    pub hints: bool = true,
+    pub set: Settings = Settings {},
+    /// The settings file.
+    pub config: str = "",
+    /// How much of `set.leave` was just typed, when, and the line and its version before that.
+    pub leaving: u64 = 0,
+    pub leaving_at: u64 = 0,
+    pub leaving_line: str = "",
+    pub leaving_c: u64 = 0,
+    pub leaving_ver: u64 = 0,
+    /// The time of the key being handled, in nanoseconds.
+    pub clock: u64 = 0,
     /// Set once the keys have paused long enough for the panel of possible next keys.
     pub panel: bool = false,
     pub view_h: u64 = 20,
     pub over: Option<Over> = .None,
     pub tree: Tree = Tree {},
+    pub shell: Shell = Shell {},
+    /// Rows its panel had when it was last drawn.
+    pub shell_h: u64 = 17,
     pub root: str = "",
     pub files: Vec<str> = [],
     pub texts: Vec<str> = [],
@@ -98,9 +112,10 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     e.flash = .None
     if e.over is .Some(_) { e.over_key(k); return }
     if e.tree.on { e.tree_key(k); return }
+    if e.shell.on { e.shell_key(k); return }
     if e.mode == Mode.Insert {
         if e.rec_on && !replay { e.rec.push(k.clone()) }
-        e.insert_key(k)
+        if replay || !e.leaves(k) { e.insert_key(k) }
         if e.mode == Mode.Normal && !replay { e.keep_change() }
         return
     }
@@ -110,6 +125,13 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
         e.drop_keys()
         e.rec_on = false
         e.clamp()
+        return
+    }
+    if k == "BS" && e.ask == Ask.Menu {
+        // Back to the menu this group is in, or out of the menu.
+        let _ = try e.keys.pop()
+        if !e.keys.is_empty() { return }
+        e.drop_keys()
         return
     }
     if !replay && e.keys.is_empty() && e.mode == Mode.Normal {
@@ -128,6 +150,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     e.drop_keys()
     let .Some(todo) = move act else {
         if was_normal { e.rec_on = false }
+        if typed == " a" { e.say("No actions for ${e.block().lang.name()} yet", Tone.Plain); return }
         e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
         return
     }
@@ -160,9 +183,11 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
     let next = e.keys.get_cloned(i)
     let visual = e.mode != Mode.Normal
     if k == " " {
-        let .Some(x) = next else { return .Some(.Wait { ask: Ask.Menu }) }
-        for c in COMMANDS { if c.menu == x { return .Some(.Run { cmd: c.cmd }) } }
-        return .None
+        let typed = ""
+        for j in i..e.keys.len() { typed.push(e.keys[j]) }
+        if typed.is_empty() { e.know_block(); return .Some(.Wait { ask: Ask.Menu }) }
+        if e.menu_command(typed) is .Some(cmd) { return .Some(.Run { cmd }) }
+        return if e.menu_items(typed).is_empty() { .None } else { .Some(.Wait { ask: Ask.Menu }) }
     }
     if visual {
         match k {
@@ -659,7 +684,8 @@ pub fn Editor.insert_text(mut e: Editor, at: Pos, text: str) -> Pos {
 pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
     if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
-    if e.tree.on { return }
+    if e.tree.on || e.shell.on { return }
+    e.leaving = 0
     let cur = e.bufs[e.at].cur
     if e.mode != Mode.Insert {
         e.mode = Mode.Normal
@@ -684,6 +710,38 @@ fn Editor.indent_after(e: Editor, r: u64) -> str {
     let deeper = t.ends_with("{") || t.ends_with("[") || t.ends_with("(")
         || (lang_of(b.path) is Lang.Yaml && (t.ends_with(":") || t.ends_with(": |") || t.ends_with(": >")))
     if deeper { "$ind${b.unit}" } else { ind }
+}
+
+/// Follows `set.leave` as it is typed. With its last key the characters go again, as if they had
+/// never been typed, and insert mode ends.
+fn Editor.leaves(mut e: Editor, k: str) -> bool {
+    let want: view str = e.set.leave
+    if want.is_empty() || !is_text(k) { e.leaving = 0; return false }
+    let i = e.at
+    if e.leaving > 0 && (e.clock - e.leaving_at > LEAVE_NS || !want[e.leaving..want.len()].starts_with(k)) { e.leaving = 0 }
+    if !want[e.leaving..want.len()].starts_with(k) { return false }
+    if e.leaving == 0 {
+        e.leaving_line = e.bufs[i].line().to_owned()
+        e.leaving_c = e.bufs[i].cur.c
+        e.leaving_ver = e.bufs[i].ver
+    }
+    e.leaving += k.len()
+    e.leaving_at = e.clock
+    if e.leaving < want.len() { return false }
+    e.leaving = 0
+    let r = e.bufs[i].cur.r
+    let line = e.leaving_line.clone()
+    e.bufs[i].set_line(r, move line)
+    e.bufs[i].drop_empty_edit()
+    e.bufs[i].ver = e.leaving_ver
+    e.bufs[i].cur.c = e.leaving_c
+    // Repeating the change must not depend on how fast it was typed.
+    if e.rec_on {
+        for _ in want.chars() { let _ = try e.rec.pop() }
+        e.rec.push("Esc")
+    }
+    e.insert_key("Esc")
+    true
 }
 
 fn Editor.insert_key(mut e: Editor, k: str) {
@@ -790,7 +848,14 @@ pub fn find_in(s: str, q: str, from: u64) -> u64 {
     if has_capital(q) { s.find_from(q, from) ?? FAR } else { std.text.find_fold_from(s, q, from) ?? FAR }
 }
 
-priv fn has_capital(q: str) -> bool { q.lower() != q }
+priv fn has_capital(q: str) -> bool {
+    for i in 0..q.len() {
+        let x = q.byte(i)
+        if x >= 128 { return q.lower() != q }
+        if x >= 'A' && x <= 'Z' { return true }
+    }
+    false
+}
 
 /// The match after `from`, or before it with `back`, going around the end of the file.
 pub fn Buffer.find_match(b: Buffer, q: str, from: Pos, back: bool) -> Option<Pos> {

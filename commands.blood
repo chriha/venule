@@ -6,7 +6,10 @@ pub enum Cmd {
     Save, SaveForce, SaveAll, SaveQuit, SaveAs { path: str },
     Close, CloseForce, Quit, QuitForce,
     Files, Grep, Commands, Buffers, Tree, Edit { path: str },
-    Theme { which: u64 }, NextTheme, Numbers, Hints, NoHighlight, Format,
+    /// The next or the previous open file.
+    Turn { next: bool },
+    Settings, NoHighlight, Format,
+    Shell { line: str }, AskShell, Output,
     /// Presses keys, for commands that already are keys.
     Keys { keys: str },
     /// One key with a name.
@@ -16,23 +19,30 @@ pub enum Cmd {
     Substitute { all: bool, find: str, put: str, every: bool },
 }
 
-pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "" }
+pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
-/// `keys` is what the shortcut looks like, one keycap per word. `menu` is the key after Space,
-/// with `hint` as its label there.
-pub const COMMANDS: [Command; 42] = [
-    Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f", menu: "f", hint: "find file" },
+/// Keys in the Space menu that open more keys.
+pub const GROUPS: [(str, str); 2] = [("f", "files"), ("a", "actions")]
+
+/// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
+/// the first of them a group if there are two, with `hint` as the label there. A command with
+/// `only` exists only while the cursor is in text of that kind.
+pub const COMMANDS: [Command; 41] = [
+    Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
+    Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
+    Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
+    Command { title: "Next open file", cmd: Cmd.Turn { next: true }, ex: "bn", keys: "Space f n", menu: "fn", hint: "next file" },
+    Command { title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
+    Command { title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
+    Command { title: "Close file", cmd: Cmd.Close, ex: "q", keys: "Space f x", menu: "fx", hint: "close" },
+    Command { title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format JSON", only: Lang.Json },
+    Command { title: "Format TOML", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format TOML", only: Lang.Toml },
     Command { title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
-    Command { title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
     Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
-    Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space b", menu: "b", hint: "open files" },
-    Command { title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space s", menu: "s", hint: "save" },
-    Command { title: "Close file", cmd: Cmd.Close, ex: "q", keys: "Space x", menu: "x", hint: "close file" },
-    Command { title: "Next theme", cmd: Cmd.NextTheme, keys: "Space t", menu: "t", hint: "next theme" },
-    Command { title: "Relative line numbers", cmd: Cmd.Numbers, ex: "set rnu", keys: "Space n", menu: "n", hint: "line numbers" },
-    Command { title: "Key hints on or off", cmd: Cmd.Hints, ex: "hints", keys: "Space h", menu: "h", hint: "hints on or off" },
-    Command { title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space m", menu: "m", hint: "format JSON" },
-    Command { title: "Save all files", cmd: Cmd.SaveAll, ex: "wa" },
+    Command { title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
+    Command { title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
+    Command { title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
+    Command { title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
     Command { title: "Save and close file", cmd: Cmd.SaveQuit, ex: "wq" },
     Command { title: "Save over changes on disk", cmd: Cmd.SaveForce, ex: "w!" },
     Command { title: "Close file without saving", cmd: Cmd.CloseForce, ex: "q!" },
@@ -59,10 +69,6 @@ pub const COMMANDS: [Command; 42] = [
     Command { title: "Half a page down", cmd: Cmd.Press { key: "C-d" }, keys: "Ctrl d" },
     Command { title: "Half a page up", cmd: Cmd.Press { key: "C-u" }, keys: "Ctrl u" },
     Command { title: "Select text", cmd: Cmd.Keys { keys: "v" }, keys: "v" },
-    Command { title: "Theme: Catppuccin Mocha", cmd: Cmd.Theme { which: 0 }, ex: "theme mocha" },
-    Command { title: "Theme: Catppuccin Macchiato", cmd: Cmd.Theme { which: 1 }, ex: "theme macchiato" },
-    Command { title: "Theme: Catppuccin Frappé", cmd: Cmd.Theme { which: 2 }, ex: "theme frappe" },
-    Command { title: "Theme: Catppuccin Latte", cmd: Cmd.Theme { which: 3 }, ex: "theme latte" },
 ]
 
 pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
@@ -105,11 +111,16 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Commands => e.open_over(Kind.Commands),
         .Buffers => e.open_over(Kind.Buffers),
         .Tree => e.open_tree(),
-        .Edit { path } => { let _ = e.open(path) },
-        .Theme { which } => e.theme = which,
-        .NextTheme => { e.theme = (e.theme + 1) % THEMES.len; e.say("Catppuccin ${THEMES[e.theme].name}", Tone.Plain) },
-        .Numbers => { e.relative = !e.relative; e.say(if e.relative { "Relative line numbers" } else { "Absolute line numbers" }, Tone.Plain) },
-        .Hints => { e.hints = !e.hints; e.say(if e.hints { "Key hints on" } else { "Key hints off, Space h brings them back" }, Tone.Plain) },
+        .Edit { path } => { let _ = e.open_place(path) },
+        .Turn { next } => {
+            let n = e.bufs.len()
+            if n == 1 { e.say("Only one file is open", Tone.Plain); return }
+            e.at = if next { (e.at + 1) % n } else { (e.at + n - 1) % n }
+        },
+        .Settings => e.open_settings(),
+        .Shell { line } => e.start_shell(line),
+        .AskShell => { e.open_over(Kind.Commands); e.over_type("!") },
+        .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.shell.on = true },
         .NoHighlight => e.search.on = false,
         .Format => e.format(),
         .Keys { keys } => for c in keys.chars() { e.key(std.text.from_scalar(c.to_u64().to_u32())) },
@@ -126,7 +137,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
 // --- Files ---
 
 /// When the file `path` leads to was last changed; `None` if there is no such file.
-priv fn stamp_of(path: str) -> Option<i64> needs { std.sys.Fs } {
+fn stamp_of(path: str) -> Option<i64> needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(std.path.resolve(path)?)? } catch { std.sys.IoError { .. } => return .None }
     .Some(st.modified.ns)
 }
@@ -151,6 +162,36 @@ pub fn Editor.open(mut e: Editor, path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// `README.md:42` or `README.md:42:7` as compilers and `grep -n` write it: a path, a line, a column.
+pub fn split_place(s: str) -> Option<(str, u64, u64)> {
+    let t = if s.ends_with(":") { s[0..s.len() - 1].clone() } else { s.clone() }
+    let (path, a) = last_number(t)?
+    if last_number(path) is .Some((shorter, line)) { return .Some((shorter, line, a)) }
+    .Some((path, a, 1))
+}
+
+priv fn last_number(s: str) -> Option<(str, u64)> {
+    let i = s.rfind(":") ?? 0
+    if i == 0 || !all_digits(s[i + 1..s.len()].clone()) { return .None }
+    .Some((s[0..i].clone(), std.text.parse_u64(s[i + 1..s.len()]) ?? 1))
+}
+
+/// Opens `name`, at the line it ends with unless there is a file with exactly that name.
+pub fn Editor.open_place(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
+    if stamp_of(name) is .Some(_) { return e.open(name) }
+    let .Some((path, line, col)) = split_place(name) else { return e.open(name) }
+    if !e.open(path) { return false }
+    let i = e.at
+    let r = std.num.min(std.num.max(line, 1) - 1, e.bufs[i].last())
+    let c: u64 = 0
+    for _ in 1..std.num.min(col, 100_000) { c = next_char(e.bufs[i].lines[r], c) }
+    e.go(Pos { r, c })
+    e.clamp()
+    e.set_want()
+    e.bufs[i].top = r - std.num.min(r, e.view_h / 2)
+    true
+}
+
 /// Writes file `i` to disk. False, with a message, if it did not happen.
 pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.Fs } {
     let path = e.bufs[i].path.clone()
@@ -161,7 +202,9 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
         return false
     }
     let text = e.bufs[i].to_text()
+    let config = e.is_config(path)
     let done = try {
+        if config { std.sys.Fs.make_dir_all(dir_of(path))? }
         // An existing file keeps its permissions, and a link keeps pointing where it points.
         if there is .Some(_) { std.sys.Fs.write(std.path.resolve(path)?, std.bytes.of_str(text))? }
         else { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? }
@@ -170,7 +213,8 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     if !done { return false }
     e.bufs[i].stamp = stamp_of(path)
     e.bufs[i].saved = e.bufs[i].ver
-    e.say("Saved $path", Tone.Good)
+    if !config { e.say("Saved $path", Tone.Good); return true }
+    if e.load_settings() { e.say("Settings saved and in use", Tone.Good) }
     true
 }
 
@@ -185,22 +229,91 @@ fn Editor.close(mut e: Editor, force: bool) {
     e.at = if e.at > 0 { e.at - 1 } else { 0 }
 }
 
-// --- Changes to the whole file ---
+// --- The Space menu ---
+
+pub struct MenuItem { pub key: str, pub label: str, pub group: bool }
+
+/// Whether `c` makes sense where the cursor is.
+pub fn Editor.has(e: Editor, c: Command) -> bool { c.only == Lang.Text || c.only == e.block().lang }
+
+/// What can follow `typed` in the menu, groups first.
+pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    let kind = e.block().lang
+    if typed.is_empty() {
+        for (key, name) in GROUPS {
+            if e.menu_items(key).is_empty() { continue }
+            out.push(MenuItem { key: key.clone(), label: if key == "a" { "${kind.name()} actions" } else { name.clone() }, group: true })
+        }
+    }
+    for c in COMMANDS {
+        if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has(c) { continue }
+        out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
+    }
+    out
+}
+
+pub fn Editor.menu_command(e: Editor, typed: str) -> Option<Cmd> {
+    for c in COMMANDS { if c.menu == typed && !typed.is_empty() && e.has(c) { return .Some(c.cmd.clone()) } }
+    .None
+}
+
+// --- Actions for a kind of text ---
+
+/// Lines `a` to before `z`, all of one kind: a code block in Markdown, or else the whole file.
+@derive(Copy)
+pub struct Block { pub lang: Lang, pub a: u64, pub z: u64 }
+
+/// Makes sure `block` knows what the lines above the cursor opened.
+pub fn Editor.know_block(mut e: Editor) { let r = e.bufs[e.at].cur.r; e.bufs[e.at].know_states(r + 2) }
+
+/// The block the cursor is in.
+pub fn Editor.block(e: Editor) -> Block {
+    let b: view Buffer = e.bufs[e.at]
+    let n = b.lines.len()
+    let r = b.cur.r
+    let lang = lang_of(b.path)
+    let whole = Block { lang, a: 0, z: n }
+    if lang != Lang.Markdown { return whole }
+    let a = r
+    if b.state_at(r) == 0 {
+        if !is_fence(b.lines[r]) || r + 1 >= n { return whole }
+        a = r + 1
+    } else { while a > 0 && b.state_at(a - 1) != 0 { a -= 1 } }
+    let z = if is_fence(b.lines[r]) && a <= r { r } else { std.num.max(a, r) }
+    while z < n && !is_fence(b.lines[z]) { z += 1 }
+    Block { lang: fence_lang(b.state_at(a)), a, z }
+}
 
 fn Editor.format(mut e: Editor) {
+    e.know_block()
     let i = e.at
-    if !(lang_of(e.bufs[i].path) is Lang.Json) { e.say("Only JSON files can be formatted so far", Tone.Plain); return }
-    match format_json(e.bufs[i].to_text(), e.bufs[i].unit) {
-        .Ok(text) => {
-            let n = e.bufs[i].lines.len()
-            let put = text.split("\n")
+    let k = e.block()
+    if k.lang != Lang.Json && k.lang != Lang.Toml { e.say("Put the cursor in JSON or TOML to format it", Tone.Plain); return }
+    if k.z <= k.a { e.say("Nothing to format", Tone.Plain); return }
+    let part: Vec<str> = []
+    for r in k.a..k.z { part.push(e.bufs[i].lines[r].clone()) }
+    let whole = k.a == 0 && k.z == e.bufs[i].lines.len()
+    let unit = if whole { e.bufs[i].unit.clone() } else { guess_unit(part) }
+    // A block in a list keeps its place.
+    let edge = if whole { "" } else { e.bufs[i].lines[k.a - 1][0..indent_of(e.bufs[i].lines[k.a - 1])].clone() }
+    let text = std.text.join(part, "\n")
+    let done: Result<str, u64> = if k.lang == Lang.Json { format_json(text, unit) }
+        else { try { .Ok(toml.format(text)?) } catch { toml.Error { line, .. } => .Err(line) } }
+    match done {
+        .Ok(new) => {
+            let put: Vec<str> = []
+            for l in new.trim_end().split("\n") { put.push(if l.is_empty() { "" } else { "$edge$l" }) }
+            if put == part { e.say("Already formatted", Tone.Plain); return }
             e.bufs[i].begin()
-            e.bufs[i].splice(0, n, move put)
+            e.bufs[i].splice(k.a, k.z - k.a, move put)
             e.say("Formatted", Tone.Good)
         },
-        .Err(line) => e.say("Not valid JSON, see line $line", Tone.Bad),
+        .Err(line) => e.say("Not valid ${if k.lang == Lang.Json { "JSON" } else { "TOML" }}, see line ${k.a + line}", Tone.Bad),
     }
 }
+
+// --- Replace ---
 
 /// `$1` to `$9`, `\1` to `\9` and `&` in the replacement stand for what the pattern found.
 priv fn expand(put: str, s: str, m: regex.Captures, mut out: std.bytes.Bytes) {

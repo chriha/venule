@@ -53,7 +53,7 @@ pub fn Buffer.from_text(path: str, text: str) -> Buffer {
 }
 
 /// A tab if the first indented line starts with one, else its spaces (2 to 8).
-priv fn guess_unit(lines: Vec<str>) -> str {
+fn guess_unit(lines: Vec<str>) -> str {
     for i in 0..std.num.min(lines.len(), 400) {
         let n = indent_of(lines[i])
         if n == 0 || n == lines[i].len() { continue }
@@ -92,6 +92,14 @@ pub fn Buffer.begin(mut b: Buffer) {
 pub fn Buffer.end_step(mut b: Buffer) {
     let n = b.undo.len()
     if n > 0 && b.undo[n - 1].edits.is_empty() { b.undo.truncate(n - 1) }
+}
+
+/// Drops the last edit if it left its lines as they were.
+pub fn Buffer.drop_empty_edit(mut b: Buffer) {
+    let s = b.undo.len()
+    if s == 0 { return }
+    let n = b.undo[s - 1].edits.len()
+    if n > 0 && b.undo[s - 1].edits[n - 1].old == b.undo[s - 1].edits[n - 1].new { b.undo[s - 1].edits.truncate(n - 1) }
 }
 
 /// Folds every step after the first `n` into step `n`, so that one `u` undoes them together.

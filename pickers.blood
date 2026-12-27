@@ -50,6 +50,8 @@ pub fn Editor.open_over(mut e: Editor, kind: Kind) needs { std.sys.Fs } {
     e.mode = Mode.Normal
     if kind == Kind.Files || kind == Kind.Grep { e.index() }
     if kind == Kind.Grep { e.texts.clear() }
+    e.know_block()
+    e.shell.on = false
     e.over = .Some(Over { kind })
     e.refresh()
 }
@@ -176,7 +178,7 @@ priv fn read_substitute(q: str) -> Option<(bool, str, str, bool)> {
     .Some((all, parts[0].replace("\\/", "/"), parts[1].replace("\\/", "/"), parts.len() == 3 && parts[2] == "g"))
 }
 
-priv fn all_digits(q: str) -> bool {
+fn all_digits(q: str) -> bool {
     if q.is_empty() || q.len() > 9 { return false }
     for i in 0..q.len() { if q.byte(i) < '0' || q.byte(i) > '9' { return false } }
     true
@@ -205,19 +207,32 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     }
     if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
     if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
+    if q.starts_with("!") {
+        let line = q[1..q.len()].trim()
+        if line.is_empty() || line == "!" {
+            if !e.shell.line.is_empty() { out.push(Item { title: "Run “${e.shell.line}” again", cmd: Cmd.Shell { line: e.shell.line.clone() } }) }
+        } else {
+            let full = fill_in(line, e.bufs[e.at].path)
+            out.push(Item { title: "Run “$full”", note: "in your shell", cmd: Cmd.Shell { line: move full } })
+        }
+        return out
+    }
     let exact = FAR
     let titles: Vec<str> = []
     for i in 0..COMMANDS.len {
-        titles.push(COMMANDS[i].title.clone())
-        if !q.is_empty() && (COMMANDS[i].ex == q || (q == "x" && COMMANDS[i].ex == "wq")) { exact = i }
+        // One that makes no sense here is left out, unless its name is typed: then it explains.
+        let fits = e.has(COMMANDS[i])
+        titles.push(if fits { COMMANDS[i].title.clone() } else { "" })
+        if q.is_empty() || (exact != FAR && !fits) { continue }
+        if COMMANDS[i].ex == q || (q == "x" && COMMANDS[i].ex == "wq") || (COMMANDS[i].cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
     }
     if exact != FAR { out.push(command_item(exact, [])) }
     let m = fuzzy.Matcher.new(.Smart)
     let ranked = rank(mut m, q, titles)
-    for i in ranked { if i != exact { out.push(command_item(i, matched(mut m, q, titles[i]))) } }
+    for i in ranked { if i != exact && !titles[i].is_empty() { out.push(command_item(i, matched(mut m, q, titles[i]))) } }
     // Names that start with the query, for `:th` and the like.
     for i in 0..COMMANDS.len {
-        if i != exact && !q.is_empty() && COMMANDS[i].ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(i, [])) }
+        if i != exact && !q.is_empty() && !titles[i].is_empty() && COMMANDS[i].ex.starts_with(q) && !ranked.contains(i) { out.push(command_item(i, [])) }
     }
     out
 }
@@ -327,6 +342,8 @@ pub struct Tree {
     pub on: bool = false,
     pub at: str = "",
     pub menu: bool = false,
+    /// The group of the menu that is open.
+    pub typed: str = "",
     pub above: Vec<Kid> = [],
     pub here: Vec<Kid> = [],
     pub inside: Vec<Kid> = [],
@@ -355,6 +372,7 @@ priv fn is_dir_link(path: str) -> bool needs { std.sys.Fs } {
 pub fn Editor.open_tree(mut e: Editor) needs { std.sys.Fs } {
     let path = e.bufs[e.at].path.clone()
     e.tree.on = true
+    e.shell.on = false
     if e.tree.at.is_empty() || !path.is_empty() { e.tree.at = if path.is_empty() { e.root.clone() } else { path } }
     e.tree_sync()
     if e.tree.here.is_empty() { e.tree.on = false; e.say("Nothing here yet", Tone.Plain) }
@@ -386,9 +404,12 @@ pub fn Editor.tree_index(e: Editor) -> u64 {
 
 fn Editor.tree_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     if e.tree.menu {
+        if k == "BS" && !e.tree.typed.is_empty() { e.tree.typed = ""; return }
+        let typed = "${e.tree.typed}$k"
+        if e.menu_command(typed) is .Some(cmd) { e.tree.on = false; e.tree.menu = false; e.panel = false; e.run(cmd); return }
+        if is_text(k) && !e.menu_items(typed).is_empty() { e.tree.typed = typed; return }
         e.tree.menu = false
         e.panel = false
-        for c in COMMANDS { if c.menu == k && !k.is_empty() { e.tree.on = false; e.run(c.cmd); return } }
         return
     }
     let i = e.tree_index()
@@ -398,7 +419,7 @@ fn Editor.tree_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         "k" | "Up" | "C-p" => if i > 0 { e.tree_look(i - 1) },
         "G" => e.tree_look(n - 1),
         "g" => e.tree_look(0),
-        " " => e.tree.menu = true,
+        " " => { e.know_block(); e.tree.menu = true; e.tree.typed = "" },
         "/" => { e.tree.on = false; e.run(Cmd.Files) },
         ":" => { e.tree.on = false; e.run(Cmd.Commands) },
         "q" => e.tree.on = false,

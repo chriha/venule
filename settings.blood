@@ -1,0 +1,98 @@
+/// The settings file: what can be set, the file a new one starts as, and reading it. Nothing
+/// else changes a setting, so the file always says how the editor behaves.
+namespace venule
+
+@derive(Copy, Eq, Show)
+pub enum Numbers { Relative, Absolute, Off }
+
+pub struct Settings {
+    /// An index into `THEMES`.
+    pub theme: u64 = 0,
+    pub numbers: Numbers = Numbers.Relative,
+    pub center: bool = false,
+    pub hints: bool = true,
+    /// Keys that leave insert mode when typed quickly, as Esc does. Empty for none.
+    pub leave: str = "jj",
+}
+
+const NEW_SETTINGS: str = "# Venule settings. They apply as soon as you save this file.
+
+# mocha, macchiato, frappe or latte
+theme = \"mocha\"
+
+# relative, absolute or off
+line_numbers = \"relative\"
+
+# true keeps the cursor's line in the middle of the screen
+center_cursor = false
+
+# the line of keys at the bottom, and the menu after a pause
+key_hints = true
+
+# typed quickly in insert mode, these keys work like Esc; \"\" turns it off
+leave_insert = \"jj\"
+"
+
+/// Where the settings file is, from `XDG_CONFIG_HOME` and `HOME`. Empty if neither is set.
+pub fn settings_path(xdg: str, home: str) -> str {
+    if xdg.starts_with("/") { return "$xdg/venule/config.toml" }
+    if home.is_empty() { "" } else { "$home/.config/venule/config.toml" }
+}
+
+/// The settings in `text`, and what is wrong with the first line that is. The others still count.
+pub fn read_settings(text: str) -> (Settings, str) {
+    let s = Settings {}
+    let wrong = ""
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return (move s, "line $line: $msg") }
+    if doc is .Table(entries) {
+        for x in entries {
+            let word = match x.value { .Str(v) => v.clone(), _ => "?" }
+            let bad = match x.key {
+                "theme" => {
+                    let at = THEMES.find_index({ t => t.name.lower().replace("é", "e") == word.lower().replace("é", "e") })
+                    if at is .Some(i) { s.theme = i; "" } else { "mocha, macchiato, frappe or latte" }
+                },
+                "line_numbers" => match word {
+                    "relative" => { s.numbers = Numbers.Relative; "" },
+                    "absolute" => { s.numbers = Numbers.Absolute; "" },
+                    "off" => { s.numbers = Numbers.Off; "" },
+                    _ => "relative, absolute or off",
+                },
+                "center_cursor" => if x.value is .Bool(v) { s.center = v; "" } else { "true or false" },
+                "key_hints" => if x.value is .Bool(v) { s.hints = v; "" } else { "true or false" },
+                "leave_insert" => if word != "?" && (word.is_empty() || next_char(word, 0) < word.len()) && !word.contains(" ") { s.leave = word; "" } else { "at least two characters, or empty" },
+                _ => "?",
+            }
+            if bad.is_empty() || !wrong.is_empty() { continue }
+            wrong = if bad == "?" { "there is no setting called ${x.key}" } else { "${x.key} has to be $bad" }
+        }
+    }
+    (move s, move wrong)
+}
+
+/// Reads the settings file again. A missing one means the defaults; a broken one is reported.
+pub fn Editor.load_settings(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if e.config.is_empty() || stamp_of(e.config) is .None { return true }
+    let text = std.sys.Fs.read_text(e.config) ?? ""
+    let (s, wrong) = read_settings(text)
+    e.set = move s
+    if wrong.is_empty() { return true }
+    e.say("Settings: $wrong", Tone.Bad)
+    false
+}
+
+/// Opens the settings file, or a new one that lists every setting.
+fn Editor.open_settings(mut e: Editor) needs { std.sys.Fs } {
+    if e.config.is_empty() { e.say("No home folder, so there is no place for settings", Tone.Bad); return }
+    let path = e.config.clone()
+    let known = e.bufs.find_index({ b => b.path == path }) is .Some(_)
+    if !e.open(path) || known || e.bufs[e.at].stamp is .Some(_) { return }
+    e.bufs[e.at] = Buffer.from_text(path, NEW_SETTINGS)
+    e.say("Change a line and save with :w", Tone.Plain)
+}
+
+/// Whether `path` leads to the settings file, by whatever name it was opened.
+fn Editor.is_config(e: Editor, path: str) -> bool needs { std.sys.Fs } {
+    if e.config.is_empty() { return false }
+    path == e.config || try { std.path.resolve(path)? == std.path.resolve(e.config)? } catch { std.sys.IoError { .. } => false }
+}

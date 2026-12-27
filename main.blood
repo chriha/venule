@@ -6,7 +6,7 @@ const VERSION: str = "0.1.0"
 const PAUSE_NS: u64 = 250_000_000
 
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
-ven +42 file      open at line 42
+ven file:42       open at line 42, or file:42:7 at column 7
 ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
@@ -14,8 +14,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } { start() }
 }
 
-fn start() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+fn start() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
     let e = Editor.new(Buffer.from_text("", ""))
+    e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    let _ = e.load_settings()
+    let trouble = e.msg.clone()
     let line: u64 = 0
     let folder = ""
     for a in std.os.args() {
@@ -23,9 +26,10 @@ fn start() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, st
         if a == "--help" || a == "-h" { say(USAGE); return 0 }
         if a.starts_with("+") { line = std.text.parse_u64(a[1..a.len()]) ?? 0; continue }
         if is_dir_link(a) { folder = a.trim_matches("/"); if a.starts_with("/") { folder = "/$folder" }; continue }
-        if !e.open(a) { std.sys.Stdio.eprintln(e.msg); return 1 }
+        if !e.open_place(a) { std.sys.Stdio.eprintln(e.msg); return 1 }
     }
     if e.bufs.len() > 1 { e.at = 0 }
+    if !trouble.is_empty() { e.say(trouble, Tone.Bad) }
     if folder == "." { folder = "" } else if !folder.is_empty() { e.root = folder.clone() }
     if line > 0 { e.run(Cmd.Line { n: line }) }
     if e.bufs[0].path.is_empty() {
@@ -49,7 +53,7 @@ fn start() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, st
 fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 
 /// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
-fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
     let ws = h.size()
     let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
     let enc = terminal.new_encoder(true)
@@ -64,7 +68,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let ink: u32 = 0
     let dirty = true
     let pause: u64 = 0
+    let job: Option<Job> = .None
     while !e.quit {
+        if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
         if dirty {
             draw(mut e, mut g)
             out.clear()
@@ -72,7 +78,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let want = e.cursor_shape()
             if want != shape { shape = want; h.set_cursor_shape(want) }
             let (_, c) = e.mode_name()
-            let hue = THEMES[e.theme].of(c)
+            let hue = THEMES[e.set.theme].of(c)
             if hue != ink { ink = hue; out.push_str("\u{1b}]12;#"); out.push_hex(hue.to_u64(), 6, .Lower); out.push_byte(7) }
             if out.len() > 0 && !h.write(out.view_of()) { break }
             dirty = false
@@ -81,12 +87,18 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         terminal.compact_input(mut keys, mut rx)
         let due = keys.deadline
         let until = if due == 0 || (pause != 0 && pause < due) { pause } else { due }
+        // Output does not wake the terminal, so look for it often while a command runs.
+        if job is .Some(j) {
+            let soon = std.perf.now_ns() + (if j.busy { 500_000 } else { 15_000_000 })
+            if until == 0 || soon < until { until = soon }
+        }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
         let n = h.read(until, mut buf)
         if n < 0 { break }
         if n > 0 { rx.push_bytes(buf[0..n.to_u64()]) }
         else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
+        if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -99,7 +111,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
                     let k = key_name(code, mods)
-                    if !k.is_empty() { e.key(k) }
+                    if !k.is_empty() { e.clock = std.perf.now_ns(); e.key(k) }
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
@@ -116,7 +128,84 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if e.quit { break }
         }
     }
+    end_job(move job)
     (move h, move e)
+}
+
+// --- Shell commands ---
+
+struct Job { child: std.sys.IoChild, bytes: std.bytes.Bytes, began: u64, busy: bool }
+
+fn end_job(move job: Option<Job>) needs { std.sys.Process } {
+    match move job { .Some(j) => { let Job { child, .. } = move j; child.abort() }, .None => () }
+}
+
+fn start_job(move old: Option<Job>, mut e: Editor) -> Option<Job> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    end_job(move old)
+    let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
+    let cmd = std.sys.command(if shell.is_empty() { "/bin/sh" } else { shell })
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, e.shell.want)
+    e.shell.want = ""
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, how)? } catch {
+        std.sys.IoError { kind, .. } => { e.shell_done("could not start: $kind", false); return .None }
+    }
+    .Some(Job { child: move child, bytes: std.bytes.Bytes.new(), began: std.perf.now_ns(), busy: true })
+}
+
+/// Takes in what the command has printed, for a few milliseconds at most, and notices its end.
+/// Answers the job if it goes on, and whether there is something new to draw.
+fn follow_job(move job: Option<Job>, mut e: Editor) -> (Option<Job>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(j) = move job else { return (.None, false) }
+    let Job { child, bytes, began, .. } = move j
+    let from = std.perf.now_ns()
+    let took = from - began
+    if e.shell.stop {
+        child.abort()
+        show(mut bytes, mut e, true)
+        e.shell_done("stopped after ${seconds(took)}", false)
+        return (.None, true)
+    }
+    // Ask before reading, so nothing printed before the end is missed.
+    let end = child.try_wait() ?? .None
+    let got = false
+    let over = false
+    while std.perf.now_ns() - from < 6_000_000 {
+        let n: Option<u64> = try { Option.Some(child.read_stdout_within(mut bytes, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { over = true }; .None } }
+        if n is .Some(k) { if k == 0 { over = true; break }; got = true } else { break }
+    }
+    let secs = took / 1_000_000_000
+    let changed = got || secs != e.shell.secs
+    e.shell.secs = secs
+    if got { show(mut bytes, mut e, false) }
+    if end is .Some(x) && (over || !got) {
+        // What it left running in the background may go on.
+        match child.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } }
+        show(mut bytes, mut e, true)
+        let (text, good) = match x { .Code { code } => if code == 0 { ("done in ${seconds(took)}", true) } else { ("exit code $code after ${seconds(took)}", false) }, .Signal { number } => ("ended by signal $number", false), .Unknown => ("ended", false) }
+        e.shell_done(text, good)
+        return (.None, true)
+    }
+    (.Some(Job { child: move child, bytes: move bytes, began, busy: got }), changed)
+}
+
+/// Hands whole lines to the editor and keeps the rest, which may end inside a character.
+fn show(mut bytes: std.bytes.Bytes, mut e: Editor, all: bool) {
+    let n = bytes.len()
+    let cut = n
+    if !all && n < 65_536 { while cut > 0 && bytes.byte(cut - 1) != 10 { cut -= 1 } }
+    let text = std.text.from_utf8_lossy(bytes.view_range(0, cut))
+    let tail = std.text.from_utf8_lossy(bytes.view_range(cut, n))
+    e.shell_print(text, tail)
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes.view_range(cut, n))
+    bytes = move rest
+}
+
+fn seconds(ns: u64) -> str {
+    let ms = ns / 1_000_000
+    if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
 }
 
 /// The name the editor knows a key by, or nothing for one it has no use for.
