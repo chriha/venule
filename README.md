@@ -190,9 +190,9 @@ test_here = "F5"
 ## Plugins
 
 ```sh
-ven plugin add chriha/venule-php         # PHP and Blade
-ven plugin add chriha/venule-snippets    # snippets for PHP, JavaScript, Python and more
-ven plugin add chriha/venule-test        # runs Vitest, Jest, pytest, Go and Rust tests
+ven plugin add venule-editor/venule-plugin-php         # PHP and Blade
+ven plugin add venule-editor/venule-plugin-snippets    # snippets for PHP, JavaScript, Python and more
+ven plugin add venule-editor/venule-plugin-test        # runs Vitest, Jest, pytest, Go and Rust tests
 ```
 
 A plugin can add languages with their colours, a language server, a formatter and commands of its own, which show up in the `Space` menu and the command search like Venule's. [docs/plugins.md](docs/plugins.md) says how to set them up and how to write one.

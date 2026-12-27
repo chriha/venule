@@ -3,9 +3,9 @@
 A plugin is a folder with a manifest, `plugin.toml`, that says what it adds. Colours, language servers and formatters need no code. For commands of its own it has a small Lua file, `main.lua`.
 
 ```sh
-ven plugin add chriha/venule-php    # from GitHub; an https or ssh address works too
-ven plugin add ~/code/my-plugin     # links your own folder, for writing one
-ven plugin update                   # newer versions, only when you ask
+ven plugin add venule-editor/venule-plugin-php    # from GitHub; an https or ssh address works too
+ven plugin add ~/code/my-plugin                   # links your own folder, for writing one
+ven plugin update                                 # newer versions, only when you ask
 ven plugin list
 ven plugin remove venule-php
 ven plugin test ~/code/my-plugin    # runs its tests
