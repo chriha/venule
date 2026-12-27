@@ -28,7 +28,7 @@ pub enum Cmd {
     Split { beside: bool, path: str, fresh: bool },
     /// The snippets for this file, and the file with your own.
     Snippets, OwnSnippets,
-    Settings, Shortcuts, Info, NoHighlight, Format, Comment,
+    Settings, Shortcuts, Info, Plugins, NoHighlight, Format, Comment,
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output,
@@ -52,7 +52,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 111] = [
+pub const COMMANDS: [Command; 112] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -123,6 +123,7 @@ pub const COMMANDS: [Command; 111] = [
     Command { name: "settings", title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
     Command { name: "shortcuts", title: "List all shortcuts", cmd: Cmd.Shortcuts, ex: "keys" },
     Command { name: "system_info", title: "Show debug and system info, or hide it", cmd: Cmd.Info, ex: "info", keys: "Space i", menu: "i", hint: "system info" },
+    Command { name: "plugins", title: "Plugins: install, update or remove", cmd: Cmd.Plugins, ex: "plugins", keys: "Space P", menu: "P", hint: "plugins" },
     Command { name: "insert_snippet", title: "Insert a snippet", cmd: Cmd.Snippets, ex: "snippets" },
     Command { name: "own_snippets", title: "Write your own snippets", cmd: Cmd.OwnSnippets, ex: "mysnippets" },
     Command { name: "quit_pane", title: "Close pane, or quit in the last one", cmd: Cmd.Leave, ex: "q" },
@@ -250,6 +251,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Settings => e.open_settings(),
         .Shortcuts => e.list_shortcuts(),
         .Info => e.toggle_info(),
+        .Plugins => e.open_market(),
         .Shell { line } => e.start_shell(line),
         .AskShell => { e.open_over(Kind.Commands); e.over_type("!") },
         .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.shell.on = true },
@@ -404,6 +406,7 @@ pub enum Parting { No, File, Quit }
 
 fn Editor.part(mut e: Editor, what: Parting) {
     if e.git_on() { e.git_close() }
+    e.market.on = false
     e.tree.on = false
     e.shell.on = false
     e.detail = .None

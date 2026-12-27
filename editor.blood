@@ -85,6 +85,7 @@ pub struct Editor {
     pub tree: Tree = Tree {},
     pub shell: Shell = Shell {},
     pub info: Info = Info {},
+    pub market: Market = Market {},
     /// The change a plugin proposes, until you have said yes or no.
     pub review: Option<Review> = .None,
     pub git: Git = Git {},
@@ -223,6 +224,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.review is .Some(_) { e.review_key(k); return }
     if e.shell.on { e.shell_key(k); return }
     if e.git_on() { e.git_key(k); return }
+    if e.market.on { e.market_key(k); return }
     if e.asking is .Some(_) && !replay && e.question_key(k) { return }
     if e.has_details() && e.detail_key(k) { return }
     if e.mode == Mode.Insert {
@@ -897,6 +899,7 @@ pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
     if e.tree.on || e.shell.on || e.review is .Some(_) { return }
     if e.git_on() { e.git_paste(text); return }
+    if e.market.on { return }
     e.detail = .None
     e.about.clear()
     e.names = .None

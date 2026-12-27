@@ -1,0 +1,505 @@
+/// The plugin panel, and where it knows the plugins from. A marketplace is a user or an organization
+/// on GitHub: every public repository there called `venule-plugin-…` is offered, so nobody keeps a
+/// list. First what is asked and what the answers do, then the keys, and then how it looks.
+namespace venule
+
+const OFFERED: str = "venule-plugin-"
+/// So long an answer from GitHub counts, in seconds. It allows ten searches a minute.
+const FRESH_S: u64 = 600
+/// So many programs may run at once for the panel.
+const MOST_TRIPS: u64 = 4
+
+/// A plugin in a marketplace, as its repository describes it.
+pub struct Offer { pub owner: str, pub url: str, pub doc: toml.Value }
+
+/// A plugin that is installed. `from` is empty for a folder that did not come from `ven plugin add`.
+pub struct Got { pub name: str, pub from: str = "", pub commit: str = "", pub link: bool = false, pub wrong: str = "", pub doc: toml.Value }
+
+/// A program to run for the panel, and what for.
+pub struct Trip { pub args: Vec<str>, pub why: Errand }
+
+pub enum Errand {
+    /// The names of the repositories of `owner`, and then the manifest of each.
+    List { owner: str }, Manifests { owner: str },
+    /// The newest commit of an installed plugin.
+    Newest { name: str },
+    /// Getting a plugin into the folder `to`, and then which commit that is. `name` is the one to
+    /// replace, or empty for a new one.
+    Clone { name: str, url: str, to: str }, Commit { name: str, url: str, to: str },
+    Show { url: str },
+}
+
+pub struct Market {
+    pub on: bool = false,
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    pub got: Vec<Got> = [],
+    pub offers: Vec<Offer> = [],
+    /// The newest commit of installed plugins, by name, and when that was asked, in seconds.
+    pub newest: Vec<(str, str)> = [],
+    pub asked: u64 = 0,
+    /// What waits to run, and how many do.
+    pub trips: Vec<Trip> = [],
+    pub out: u64 = 0,
+    /// The addresses that are being installed or updated.
+    pub busy: Vec<str> = [],
+    /// The plugin that a second `x` removes.
+    pub sure: str = "",
+    /// Why there is no list.
+    pub trouble: str = "",
+    /// What to say once the plugins are read again, which waits until the editor is at rest.
+    pub news: Vec<str> = [],
+}
+
+// --- What is on GitHub ---
+
+fn list_args(owner: str) -> Vec<str> {
+    ["curl", "-sSf", "--proto", "=https", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "https://api.github.com/search/repositories?per_page=100&q=$OFFERED+in:name+user:$owner"]
+}
+
+/// The repositories in GitHub's answer that are plugins of `owner`, or nothing if it is no answer.
+pub fn read_repos(text: str, owner: str) -> Option<Vec<str>> {
+    let doc: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 200)
+    let .Some(v) = move doc else { return .None }
+    let .Some(items) = v.get_view("items") else { return .None }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(x) = items.at_view(i) else { continue }
+        let name = if x.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        let full = if x.get_view("full_name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        let old = if x.get_view("archived") is .Some(a) { a.as_bool() ?? false } else { false }
+        // The name becomes a part of a path and of an address.
+        if !old && is_name(name) && name.starts_with(OFFERED) && full.lower() == "$owner/$name".lower() { out.push(move name) }
+    }
+    out.sort()
+    .Some(out)
+}
+
+fn market_dir(cache: str, owner: str) -> str { "$cache/plugins/$owner" }
+
+/// Gets the manifest of each repository into a file. One that has none just has no file.
+fn manifest_args(cache: str, owner: str, repos: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["curl", "-sSf", "--proto", "=https", "--max-time", "60"]
+    for r in repos { out.push("-o"); out.push("${market_dir(cache, owner)}/$r.toml"); out.push("https://raw.githubusercontent.com/$owner/$r/HEAD/plugin.toml") }
+    out
+}
+
+/// Makes room for the manifests that come next. The old ones go, so that a repository that is gone is too.
+fn clear_market(cache: str, owner: str) -> bool needs { std.sys.Fs } {
+    let dir = market_dir(cache, owner)
+    let _ = try std.sys.Fs.remove_tree(dir)
+    try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// What was offered when GitHub was last asked.
+fn read_offers(cache: str, owners: Vec<str>) -> Vec<Offer> needs { std.sys.Fs } {
+    let out: Vec<Offer> = []
+    for owner in owners {
+        let names: Vec<str> = []
+        for x in std.sys.Fs.list(market_dir(cache, owner)) ?? [] { if x.name.ends_with(".toml") { names.push(x.name[0..x.name.len() - 5].clone()) } }
+        names.sort()
+        for n in names {
+            let doc = try { toml.parse(std.sys.Fs.read_text("${market_dir(cache, owner)}/$n.toml") ?? "")? } catch { toml.Error { .. } => continue }
+            if is_name(doc.get_str("name") ?? "") { out.push(Offer { owner: owner.clone(), url: "https://github.com/$owner/$n", doc }) }
+        }
+    }
+    out
+}
+
+/// What curl says, for people.
+fn why_no_list(owner: str, err: str) -> str {
+    if err.contains("422") { "There is no user or organization called $owner on GitHub" }
+    else if err.contains("403") || err.contains("429") { "GitHub wants a pause. Try again in a minute" }
+    else if err.starts_with("could not start") { "The marketplace needs curl, which is not installed" }
+    else { "Cannot reach GitHub" }
+}
+
+/// An address to compare and to open: the same for every way to write it.
+pub fn web_address(from: str) -> Option<str> {
+    let s = from.clone()
+    for (start, web) in [("ssh://git@", "https://"), ("git@", "https://")] {
+        if s.starts_with(start) { let rest = s[start.len()..s.len()].clone(); s = "$web${if start == "git@" { rest.replace(":", "/") } else { rest }}"; break }
+    }
+    if s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    if s.ends_with(".git") { s = s[0..s.len() - 4].clone() }
+    if s.starts_with("https://") { .Some(s) } else { .None }
+}
+
+fn same_address(a: str, b: str) -> bool { (web_address(a) ?? a.clone()).lower() == (web_address(b) ?? b.clone()).lower() }
+
+// --- What is installed ---
+
+pub fn read_got(config: str) -> Vec<Got> needs { std.sys.Fs } {
+    let dir = plugins_dir(config)
+    let known = read_sources(config)
+    let out: Vec<Got> = []
+    for x in std.sys.Fs.list(dir) ?? [] {
+        if x.name.starts_with(".") { continue }
+        let read: Option<str> = try std.sys.Fs.read_text("$dir/${x.name}/plugin.toml")
+        let .Some(text) = move read else { continue }
+        let g = Got { name: x.name.clone(), link: x.kind is std.sys.FileKind.Symlink, doc: toml.Value.Table { entries: [] } }
+        g.doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => { g.wrong = "plugin.toml line $line: $msg"; toml.Value.Table { entries: [] } } }
+        if known.find_index({ s => s.name == x.name }) is .Some(i) { g.from = known[i].from.clone(); g.commit = known[i].commit.clone() }
+        out.push(move g)
+    }
+    out.sort_by({ x, y => if x.name < y.name { .Less } else { .Greater } })
+    out
+}
+
+/// Puts the copy at `to` where plugin `name` is, or adds it if `name` is empty. Answers the name.
+/// The copy is gone afterwards, and what was there stays if something goes wrong.
+fn take_copy(config: str, to: str, url: str, commit: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let done = swap_in(config, to, url, commit, name)
+    let _ = try std.sys.Fs.remove_tree(to)
+    done
+}
+
+fn swap_in(config: str, to: str, url: str, commit: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let dir = plugins_dir(config)
+    let _ = try std.sys.Fs.remove_tree("$to/.git")
+    let own = match manifest_in(to) { .Ok((n, _)) => n, .Err(m) => return .Err(m) }
+    let at = "$dir/$own"
+    let old = "$dir/.old-$own"
+    if name.is_empty() {
+        if std.sys.Fs.exists(at) ?? false { return .Err("$own is there already") }
+        if !put_at(to, at) { return .Err("cannot write to $dir") }
+    } else {
+        if own != name { return .Err("$name is now called $own. Remove it and add it again") }
+        let _ = try std.sys.Fs.remove_tree(old)
+        if !put_at(at, old) { return .Err("cannot write to $dir") }
+        if !put_at(to, at) { let _ = put_at(old, at); return .Err("cannot write to $dir") }
+        let _ = try std.sys.Fs.remove_tree(old)
+    }
+    let all = read_sources(config)
+    all.retain({ s => s.name != own })
+    all.push(Source { name: own.clone(), from: url.clone(), commit: commit.clone() })
+    if !write_sources(config, all) { return .Err("cannot write ${sources_file(config)}") }
+    .Ok(own)
+}
+
+fn put_at(from: str, to: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false } }
+
+/// Takes a plugin away. A folder of your own is only unlinked.
+fn drop_plugin(config: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let at = "${plugins_dir(config)}/$name"
+    if !is_name(name) || !(std.sys.Fs.exists(at) ?? false) { return .Err("there is no plugin called $name") }
+    if !(try { std.sys.Fs.remove_tree(at)?; true } catch { std.sys.IoError { .. } => false }) { return .Err("cannot remove $at") }
+    let all = read_sources(config)
+    all.retain({ s => s.name != name })
+    if write_sources(config, all) { .Ok(name.clone()) } else { .Err("cannot write ${sources_file(config)}") }
+}
+
+// --- Asking ---
+
+pub fn Editor.open_market(mut e: Editor) needs { std.sys.Fs } {
+    if e.config.is_empty() { e.say("No home folder, so there is no place for plugins", Tone.Bad); return }
+    if e.git_on() { e.git_close() }
+    e.mode = Mode.Normal
+    e.tree.on = false
+    e.shell.on = false
+    e.market.on = true
+    e.market.sel = 0
+    e.market.top = 0
+    e.market.sure = ""
+    e.read_market()
+    e.ask_market(false)
+}
+
+fn Editor.read_market(mut e: Editor) needs { std.sys.Fs } {
+    e.market.got = read_got(e.config)
+    e.market.offers = if e.cache.is_empty() { [] } else { read_offers(e.cache, e.set.markets) }
+    // One that is installed has its row there.
+    let got = e.market.got.clone()
+    e.market.offers.retain({ o => !got.any({ g => g.name == (o.doc.get_str("name") ?? "") || (!g.from.is_empty() && same_address(g.from, o.url)) }) })
+    e.market.sel = std.num.min(e.market.sel, std.num.max(e.market_count(), 1) - 1)
+}
+
+fn Editor.market_count(e: Editor) -> u64 { e.market.got.len() + e.market.offers.len() }
+
+fn Market.go(mut m: Market, move args: Vec<str>, move why: Errand) { m.trips.push(Trip { args, why }) }
+
+/// Asks for whatever is older than ten minutes, or for everything.
+fn Editor.ask_market(mut e: Editor, all: bool) needs { std.sys.Fs } {
+    if e.market.trips.any({ t => t.why is .List { .. } || t.why is .Newest { .. } }) { return }
+    e.market.trouble = ""
+    if !e.cache.is_empty() {
+        for owner in e.set.markets {
+            let at = ((stamp_of(market_dir(e.cache, owner)) ?? 0) / 1_000_000_000).to_u64()
+            if all || e.now >= at + FRESH_S { e.market.go(list_args(owner), Errand.List { owner: owner.clone() }) }
+        }
+    }
+    if all || e.now >= e.market.asked + FRESH_S {
+        e.market.asked = e.now
+        for g in e.market.got { if !g.from.is_empty() { e.market.go(["git", "ls-remote", "--", g.from.clone(), "HEAD"], Errand.Newest { name: g.name.clone() }) } }
+    }
+}
+
+/// Copies the newest version of `url`, for the installed plugin `name` or as a new one.
+fn Editor.fetch_plugin(mut e: Editor, url: str, name: str) needs { std.sys.Fs } {
+    if e.market.busy.any({ b => same_address(b, url) }) { return }
+    let dir = plugins_dir(e.config)
+    let to = "$dir/.new-${name_of(web_address(url) ?? url)}"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let _ = try std.sys.Fs.remove_tree(to)
+    e.market.busy.push(url.clone())
+    e.market.go(["git", "clone", "--quiet", "--depth", "1", "--", url.clone(), to.clone()], Errand.Clone { name: name.clone(), url: url.clone(), to })
+}
+
+/// Takes in what a program came to.
+pub fn Editor.trip_done(mut e: Editor, t: Trip, good: bool, out: str, err: str) needs { std.sys.Fs } {
+    match t.why {
+        .List { owner } => {
+            let repos: Option<Vec<str>> = if good { read_repos(out, owner) } else { .None }
+            let .Some(list) = move repos else { e.market.trouble = why_no_list(owner, err); return }
+            if !clear_market(e.cache, owner) { e.market.trouble = "Cannot write to ${e.cache}"; return }
+            if list.is_empty() { e.read_market() } else { e.market.go(manifest_args(e.cache, owner, list), Errand.Manifests { owner: owner.clone() }) }
+        },
+        .Manifests { owner } => {
+            // One without a manifest makes it bad, and the others still count. Without any, the next look asks again.
+            if !good && (std.sys.Fs.list(market_dir(e.cache, owner)) ?? []).is_empty() { let _ = try std.sys.Fs.remove_tree(market_dir(e.cache, owner)); e.market.trouble = "Cannot reach GitHub" }
+            let at = e.market_name()
+            e.read_market()
+            e.market_find(at)
+        },
+        .Newest { name } => {
+            let id = out.split("\t")[0].trim()
+            if !good || id.is_empty() { return }
+            e.market.newest.retain({ n => n.0 != name })
+            e.market.newest.push((name.clone(), move id))
+        },
+        .Clone { name, url, to } => {
+            if good { e.market.go(["git", "-C", to.clone(), "rev-parse", "HEAD"], Errand.Commit { name: name.clone(), url: url.clone(), to: to.clone() }); return }
+            let _ = try std.sys.Fs.remove_tree(to)
+            e.market.busy.retain({ b => b != url })
+            e.say("Could not get ${web_address(url) ?? url}: ${first_line(err)}", Tone.Bad)
+        },
+        .Commit { name, url, to } => {
+            let commit = out.trim()
+            let old = ""
+            for s in read_sources(e.config) { if s.name == name { old = s.commit.clone() } }
+            e.market.busy.retain({ b => b != url })
+            if !name.is_empty() && !e.market.got.any({ g => g.name == name }) { let _ = try std.sys.Fs.remove_tree(to); return }
+            let done: Result<str, str> = if good { take_copy(e.config, to, url, commit, name) } else { .Err(first_line(err)) }
+            match done {
+                .Err(m) => e.say(m, Tone.Bad),
+                .Ok(own) => {
+                    e.market.newest.retain({ n => n.0 != own })
+                    e.market.newest.push((own.clone(), commit.clone()))
+                    e.market.news.push(if name.is_empty() { "Added $own" } else if old == commit { "$own is up to date" } else { "Updated $own" })
+                    e.read_market()
+                    e.market_find(own)
+                },
+            }
+        },
+        .Show { url } => if !good { e.say("Cannot open a browser here. The address is $url", Tone.Bad) },
+    }
+}
+
+/// Reads the plugins again after a change, once nothing else is going on.
+pub fn Editor.settle_market(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if e.market.news.is_empty() || !e.at_rest() { return false }
+    let news = std.text.join(e.market.news, ". ")
+    e.market.news.clear()
+    e.say("", Tone.Plain)
+    e.load_plugins()
+    // What is wrong with a plugin matters more.
+    if e.msg.is_empty() { e.say(news, Tone.Good) }
+    true
+}
+
+// --- Keys ---
+
+/// The name of the plugin in the marked row, and the row it is in later.
+fn Editor.market_name(e: Editor) -> str {
+    let i = e.market.sel
+    let n = e.market.got.len()
+    if i < n { e.market.got[i].name.clone() } else if i - n < e.market.offers.len() { e.market.offers[i - n].doc.get_str("name") ?? "" } else { "" }
+}
+
+fn Editor.market_find(mut e: Editor, name: str) {
+    if e.market.got.find_index({ g => g.name == name }) is .Some(i) { e.market.sel = i }
+    else if e.market.offers.find_index({ o => (o.doc.get_str("name") ?? "") == name }) is .Some(i) { e.market.sel = e.market.got.len() + i }
+}
+
+/// Whether GitHub has something newer than what is installed.
+fn Editor.has_update(e: Editor, g: Got) -> bool { !g.from.is_empty() && e.market.newest.any({ n => n.0 == g.name && n.1 != g.commit }) }
+
+pub fn Editor.market_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let n = e.market_count()
+    let i = e.market.sel
+    let sure = e.market.sure.clone()
+    // Any other key takes the question back.
+    e.market.sure = ""
+    match k {
+        "j" | "Down" | "C-n" => { if i + 1 < n { e.market.sel = i + 1 }; return },
+        "k" | "Up" | "C-p" => { e.market.sel = i - std.num.min(i, 1); return },
+        "g" | "Home" => { e.market.sel = 0; return },
+        "G" | "End" => { e.market.sel = std.num.max(n, 1) - 1; return },
+        "r" => { e.read_market(); e.ask_market(true); return },
+        "U" => {
+            let any = false
+            for g in e.market.got.clone() { if e.has_update(g) { e.fetch_plugin(g.from, g.name); any = true } }
+            if !any { e.say(if e.market.trips.is_empty() && e.market.out == 0 { "Everything is up to date" } else { "Still looking for updates" }, Tone.Plain) }
+            return
+        },
+        ":" => { e.market.on = false; e.run(Cmd.Commands); return },
+        _ => if is_escape(k) || k == "q" { e.market.on = false; return },
+    }
+    if i >= n { return }
+    if i >= e.market.got.len() {
+        let o = e.market.offers[i - e.market.got.len()].clone()
+        match k {
+            "i" | "Enter" => if (o.doc.get_int("api") ?? 0) > API { e.say("This plugin needs a newer Venule", Tone.Bad) } else { e.fetch_plugin(o.url, "") },
+            "o" => e.show_page(o.url),
+            "u" | "x" => e.say("This one is not installed. i installs it", Tone.Plain),
+            _ => (),
+        }
+        return
+    }
+    let g = e.market.got[i].clone()
+    match k {
+        "u" => {
+            if g.link { e.say("${g.name} is a folder of yours, so its files count as they are", Tone.Plain) }
+            else if g.from.is_empty() { e.say("Nobody knows where ${g.name} came from. Remove it and install it again", Tone.Plain) }
+            else if e.market.newest.any({ x => x.0 == g.name && x.1 == g.commit }) { e.say("${g.name} is up to date", Tone.Good) }
+            else { e.fetch_plugin(g.from, g.name) }
+        },
+        "x" => {
+            if e.market.busy.any({ b => same_address(b, g.from) }) { e.say("${g.name} is being updated", Tone.Plain); return }
+            if sure != g.name {
+                e.market.sure = g.name.clone()
+                e.say(if g.link { "x again removes ${g.name}. Your folder stays" } else if g.from.is_empty() { "x again deletes ${g.name}, which did not come from a repository" } else { "x again removes ${g.name}" }, Tone.Plain)
+                return
+            }
+            match drop_plugin(e.config, g.name) { .Ok(name) => { e.market.news.push("Removed $name"); e.read_market() }, .Err(m) => e.say(m, Tone.Bad) }
+        },
+        "o" => if g.from.is_empty() { e.say("${g.name} has no repository that Venule knows", Tone.Plain) } else { e.show_page(g.from) },
+        "i" | "Enter" => e.say("${g.name} is installed. u updates it", Tone.Plain),
+        _ => (),
+    }
+}
+
+fn Editor.show_page(mut e: Editor, from: str) {
+    let .Some(url) = web_address(from) else { e.say("$from is no address for a browser", Tone.Plain); return }
+    e.market.go([if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" }, url.clone()], Errand.Show { url: url.clone() })
+    e.say("Opening $url", Tone.Plain)
+}
+
+// --- How it looks ---
+
+fn Editor.market_hints(e: Editor) -> Hints {
+    let i = e.market.sel
+    if i >= e.market.got.len() {
+        if i >= e.market_count() { return Hints { items: [("r", "look again"), ("Esc", "close")] } }
+        return Hints { items: [("i", "install"), ("o", "open on GitHub"), ("j k", "move"), ("r", "look again"), ("Esc", "close")] }
+    }
+    Hints { items: [("u", "update"), ("U", "update all"), ("x", "remove"), ("o", "open on GitHub"), ("j k", "move"), ("r", "look again"), ("Esc", "close")] }
+}
+
+fn Editor.market_title(e: Editor) -> (str, str) {
+    let n: u64 = 0
+    for g in e.market.got { if e.has_update(g) { n += 1 } }
+    let looking = e.market.out > 0 || !e.market.trips.is_empty()
+    ("Plugins", if n > 0 { "$n ${if n == 1 { "update" } else { "updates" }}" } else if looking { "looking…" } else { "" })
+}
+
+/// What there is to say about the marked plugin, in lines for `w` columns.
+fn Editor.market_facts(e: Editor, w: u64) -> Vec<(str, str, Ink)> {
+    let out: Vec<(str, str, Ink)> = []
+    let i = e.market.sel
+    if i >= e.market_count() { return out }
+    let n = e.market.got.len()
+    let doc = if i < n { e.market.got[i].doc.clone() } else { e.market.offers[i - n].doc.clone() }
+    for l in wrap(first_line(doc.get_str("about") ?? ""), w) { if !l.is_empty() { out.push(("", l.clone(), Ink.Text)) } }
+    if !out.is_empty() { out.push(("", "", Ink.Dim)) }
+    let version = doc.get_str("version") ?? ""
+    let url = ""
+    if i < n {
+        let g: view Got = e.market.got[i]
+        url = g.from.clone()
+        if !g.wrong.is_empty() { out.push(("Problem", g.wrong.clone(), Ink.Red)) }
+        out.push(("Installed", "$version${if g.commit.is_empty() { "" } else { " at ${short(g.commit)}" }}${if g.link { " from a folder of yours" } else { "" }}".trim(), Ink.Text))
+        if e.has_update(g) { for x in e.market.newest { if x.0 == g.name { out.push(("Newest", "${short(x.1)}. u gets it", Ink.Yellow)) } } }
+    } else {
+        url = e.market.offers[i - n].url.clone()
+        if !version.is_empty() { out.push(("Version", version, Ink.Text)) }
+        if (doc.get_int("api") ?? 0) > API { out.push(("Problem", "it needs a newer Venule", Ink.Red)) }
+    }
+    if !url.is_empty() { out.push(("Repository", (web_address(url) ?? url).replace("https://", ""), Ink.Blue)) }
+    let programs = programs_of(doc)
+    out.push(("May run", if programs.is_empty() { "no programs" } else { std.text.join(programs, ", ") }, Ink.Text))
+    for s in doc.get_array("server") ?? [] { out.push(("Server", "${s.get_str("program") ?? "?"}, if you have it", Ink.Text)); break }
+    let adds: Vec<str> = []
+    for (key, one, many) in [("language", "language", "languages"), ("command", "command", "commands"), ("snippets", "snippet file", "snippet files")] {
+        let k = (doc.get_array(key) ?? []).len()
+        if k > 0 { adds.push("$k ${if k == 1 { one } else { many }}") }
+    }
+    if !adds.is_empty() { out.push(("Adds", std.text.join(adds, ", "), Ink.Text)) }
+    let rows: Vec<(str, str, Ink)> = []
+    for (name, text, ink) in out {
+        if name.is_empty() { rows.push((name.clone(), text.clone(), ink)); continue }
+        let first = true
+        for l in wrap(text, w - std.num.min(w, 12)) { rows.push((if first { name.clone() } else { "" }, "${if first { "" } else { std.text.repeat(" ", 12) }}$l", ink)); first = false }
+    }
+    rows
+}
+
+fn draw_market(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) {
+    let wide = area.w >= 90
+    let lw = if wide { area.w * 46 / 100 } else { area.w }
+    let have = e.market.got.len()
+    let looking = e.market.out > 0 || !e.market.trips.is_empty()
+    // A row for each plugin, one above each group, and one that says why a group is empty.
+    let rows: Vec<(Option<u64>, str, Ink)> = [(.None, "Installed", Ink.Green)]
+    for i in 0..have { rows.push((.Some(i), "", Ink.Text)) }
+    if have == 0 { rows.push((.None, "  None yet", Ink.Dim)) }
+    rows.push((.None, "Marketplace", Ink.Mauve))
+    for i in 0..e.market.offers.len() { rows.push((.Some(have + i), "", Ink.Text)) }
+    if !e.market.trouble.is_empty() { rows.push((.None, "  ${e.market.trouble}", Ink.Red)) }
+    else if e.market.offers.is_empty() { rows.push((.None, if looking { "  Looking…" } else if e.set.markets.is_empty() { "  There is no marketplace in your settings" } else { "  You have everything there is" }, Ink.Dim)) }
+    let at = rows.find_index({ r => r.0 == .Some(e.market.sel) }) ?? 0
+    let top = e.market.top
+    if at < top + 1 { top = at - std.num.min(at, 1) }
+    if at >= top + area.h { top = at + 1 - area.h }
+    if top + area.h > rows.len() { top = rows.len() - std.num.min(rows.len(), area.h) }
+    e.market.top = top
+    for k in 0..area.h {
+        if top + k >= rows.len() { break }
+        let (which, name, ink) = rows[top + k]
+        let y = area.y + k
+        let .Some(i) = which else {
+            let _ = put(mut g, Line { y, end: area.x + lw - 1, bg: t.mantle }, area.x + 1, shorten(name, lw - std.num.min(lw, 3)), t.of(ink), if name.starts_with(" ") { Face.Plain } else { Face.Bold })
+            continue
+        }
+        let doc = if i < have { e.market.got[i].doc.clone() } else { e.market.offers[i - have].doc.clone() }
+        let own = if i < have { e.market.got[i].name.clone() } else { doc.get_str("name") ?? "" }
+        let url = if i < have { e.market.got[i].from.clone() } else { e.market.offers[i - have].url.clone() }
+        let me = i == e.market.sel
+        let bg = if me { mix(t.mantle, hue, 22) } else { t.mantle }
+        if me { fill(mut g, area.x, y, lw, 1, bg) }
+        let off = e.set.plugins.any({ c => c.name == own && !(c.body.get_bool("enabled") ?? true) })
+        let (note, tone) = if !url.is_empty() && e.market.busy.any({ b => same_address(b, url) }) { (if i < have { "updating…" } else { "installing…" }, Ink.Sky) }
+            else if i >= have { ("", Ink.Dim) }
+            else if !e.market.got[i].wrong.is_empty() { ("broken", Ink.Red) }
+            else if e.has_update(e.market.got[i]) { ("update", Ink.Yellow) }
+            else if off { ("off in your settings", Ink.Dim) }
+            else if e.market.got[i].link { ("your folder", Ink.Dim) } else { ("", Ink.Dim) }
+        let end = area.x + lw - 1
+        let nx = end - std.num.min(end, note.str_width() + 1)
+        let _ = put(mut g, Line { y, end, bg }, nx, note, t.of(tone))
+        let l = Line { y, end: std.num.max(nx, 1) - 1, bg }
+        let x = put(mut g, l, area.x + 3, shorten(own, l.end - std.num.min(l.end, area.x + 3)), t.of(Ink.Text), Face.Bold) + 2
+        x = put(mut g, l, x, doc.get_str("version") ?? "", t.of(Ink.Dim)) + 2
+        if !wide && x + 8 < l.end { let _ = put(mut g, l, x, shorten(first_line(doc.get_str("about") ?? ""), l.end - x), t.of(Ink.Sub)) }
+    }
+    if !wide { return }
+    let x = area.x + lw + 1
+    let facts = e.market_facts(area.w - lw - 3)
+    for k in 0..std.num.min(area.h, facts.len()) {
+        let l = Line { y: area.y + k, end: area.x + area.w - 1, bg: t.mantle }
+        let (name, text, ink) = facts[k]
+        if name.is_empty() { let _ = put(mut g, l, x, text, t.of(ink)); continue }
+        let _ = put(mut g, l, x, name, t.of(Ink.Dim))
+        let _ = put(mut g, l, x + 12, text, t.of(ink))
+    }
+}

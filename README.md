@@ -57,6 +57,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
 | `Space e`, `Space ,` | file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
+| `Space P` | plugins: install, update and remove them, see below |
 | `Space i` | debug and system info: the processor time and memory Venule uses, see below |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
@@ -163,6 +164,7 @@ clipboard = true            # y and p use the system clipboard
 auto_close = true           # ( [ { and quotes bring the closing one along
 sessions = true             # ven without a file name opens what was open here
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
+marketplaces = ["venule-editor"]    # whose plugins on GitHub the plugin panel offers
 ```
 
 ### Shortcuts
@@ -189,11 +191,11 @@ test_here = "F5"
 
 ## Plugins
 
-```sh
-ven plugin add venule-editor/venule-plugin-php         # PHP and Blade
-ven plugin add venule-editor/venule-plugin-snippets    # snippets for PHP, JavaScript, Python and more
-ven plugin add venule-editor/venule-plugin-test        # runs Vitest, Jest, pytest, Go and Rust tests
-```
+![The plugin panel with an update for an installed plugin, and the plugins of the marketplace](assets/screenshots/plugins.png)
+
+`Space P` or `:plugins` lists the plugins you have and the ones there are. `i` installs the marked one, `u` updates it, `U` updates all, `x` twice removes it, and `o` opens its repository in the browser. Venule tells you about newer versions while the panel is open, and changes a plugin only when you say so.
+
+The list is every repository called `venule-plugin-…` in [venule-editor](https://github.com/venule-editor), read from GitHub when you open the panel and at most every ten minutes; `r` looks again at once. `marketplaces = ["venule-editor", "someone"]` in the settings adds the plugins of other users or organizations. This needs `git` and `curl`. In the shell, `ven plugin` does the same.
 
 A plugin can add languages with their colours, a language server, a formatter and commands of its own, which show up in the `Space` menu and the command search like Venule's. [docs/plugins.md](docs/plugins.md) says how to set them up and how to write one.
 
@@ -248,6 +250,7 @@ Macros.
 | `highlight.blood` | colours for JSON, TOML, YAML and Markdown |
 | `syntax.blood` | colours from the syntax files of plugins |
 | `plugin.blood`, `script.blood` | what plugins add, and running their Lua code |
+| `market.blood` | the plugin panel, and the marketplaces on GitHub |
 | `plugin_cli.blood` | `ven plugin`, and the tests of a plugin |
 | `review.blood` | a change that a plugin proposes, to accept or drop |
 | `across.blood` | changes in several files at once, and problems that programs report |

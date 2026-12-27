@@ -72,6 +72,7 @@ pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
     if e.review is .Some(_) { return ("REVIEW", Ink.Peach) }
     if e.shell.on { return ("SHELL", Ink.Sky) }
     if e.git_on() && e.mode == Mode.Normal { return ("GIT", Ink.Pink) }
+    if e.market.on { return ("PLUGINS", Ink.Mauve) }
     match e.mode {
         .Normal => ("NORMAL", Ink.Blue),
         .Insert => ("INSERT", Ink.Green),
@@ -146,6 +147,7 @@ fn Editor.plain_hints(e: Editor) -> Hints {
         return Hints { items }
     }
     if e.git_on() { return e.git_hints() }
+    if e.market.on { return e.market_hints() }
     if e.names is .Some(n) { return Hints { items: [("Tab", if e.snip is .Some(_) && !n.moved { "next gap" } else { "take it" }), ("↑ ↓", "choose"), ("Esc", "back to normal")] } }
     if e.mode == Mode.Insert && e.snip is .Some(_) { return Hints { items: [("Tab", "next gap"), ("Shift Tab", "previous"), ("Esc", "back to normal")] } }
     if e.mode == Mode.Insert {
@@ -230,7 +232,7 @@ fn hint_columns(items: Vec<(str, str)>, w: u64) -> (u64, u64, u64) {
 // --- Layout ---
 
 /// Whether a pause should bring up a panel of keys, so that the caller only waits when it matters.
-pub fn Editor.wants_panel(e: Editor) -> bool { e.set.hints && !e.panel && e.over is .None && !e.git_on() && (e.ask != Ask.Nothing || e.tree.menu) }
+pub fn Editor.wants_panel(e: Editor) -> bool { e.set.hints && !e.panel && e.over is .None && !e.git_on() && !e.market.on && (e.ask != Ask.Nothing || e.tree.menu) }
 
 /// How many rows the panel over the hint line takes on a screen of `w` by `h`.
 pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
@@ -244,6 +246,7 @@ pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     if e.tree.on { return std.num.min(14, most) }
     if e.review is .Some(r) { return std.num.min(std.num.min(r.rows.len() + 1, std.num.max(17, h * 55 / 100)), most) }
     if e.git_on() && !e.shell.on { return e.git_rows(h, most) }
+    if e.market.on && !e.shell.on { return std.num.min(17, most) }
     if e.asking is .Some(q) { return std.num.min(question_rows(q, w).len() + 2, most) }
     if e.has_details() { return std.num.min(std.num.min(e.detail_rows(w).len() + 2, 17), most) }
     // As high as the output, up to a bit more than half the screen.
@@ -717,7 +720,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
         found: if pale { e.label_hits(e.panes.on) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: if e.next_label() is .Some(l) { if l.pane == e.panes.on { l.at } else { b.cur } } else { b.cur }, pale,
         marked: if visual { .Some(e.selected()) } else { if e.snip_span() is .Some(s) { .Some(s) } else { e.flash } },
-        say: e.mode == Mode.Normal && e.over is .None && e.review is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
+        say: e.mode == Mode.Normal && e.over is .None && e.review is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on() && !e.market.on, curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
@@ -729,20 +732,21 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         if !who.is_empty() && x + 12 < end && b.cur.r >= b.top { let _ = put(mut g, Line { y: area.y + b.cur.r - b.top, end: end - 1, bg: lit_ground(t) }, x, shorten(who, end - 1 - x), t.of(Ink.Dim), Face.Italic) }
     }
     let cx = area.x + bw + gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
-    terminal.set_cursor(mut g, std.num.min(cx, area.x + area.w - 1), area.y + b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && e.review is .None && (!e.git_on() || e.git.view is .Blame) && !fresh)
+    terminal.set_cursor(mut g, std.num.min(cx, area.x + area.w - 1), area.y + b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && e.review is .None && (!e.git_on() || e.git.view is .Blame) && !e.market.on && !fresh)
 
     if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, area, y, hue, t) }
 
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "${if e.shell.is_text() { "" } else { "! " }}${shorten(e.shell.line, w / 2)}" } else { "Files" }
     if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Branches => "Switch branch", .Past => "Undo history", .Pick => o.title.clone(), _ => "Open files" } }
+    let market = e.market.on && e.review is .None && e.over is .None && e.parting == Parting.No && !e.tree.on && !e.shell.on
     let reviewing = e.review is .Some(_) && e.over is .None && e.parting == Parting.No
     let git = e.git_on() && !reviewing && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
-    if git { let (name, note) = e.git_title(); titled = name; git_note = note }
+    if git || market { let (name, note) = if git { e.git_title() } else { e.market_title() }; titled = name; git_note = note }
     if reviewing { if e.review is .Some(r) { titled = r.title.clone(); hue = t.of(Ink.Peach) } }
     let info_on = e.info_shows()
-    let plain = e.over is .None && !info_on && !git && !reviewing && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
+    let plain = e.over is .None && !info_on && !git && !market && !reviewing && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let rows: Vec<(str, Ink)> = if !plain { [] } else if e.parting != Parting.No { e.parting_rows(w) } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
     if plain {
         if e.parting != Parting.No { titled = e.parting_title() }
@@ -757,7 +761,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         let edge = Line { y, end: w, bg: t.mantle }
         let _ = put(mut g, edge, 0, std.text.repeat("▔", w), hue)
         let _ = put(mut g, edge, 2, " $titled ", hue, Face.Bold)
-        if git && !git_note.is_empty() { let _ = put(mut g, edge, w - std.num.min(w, git_note.str_width() + 4), " $git_note ", hue, Face.Bold) }
+        if (git || market) && !git_note.is_empty() { let _ = put(mut g, edge, w - std.num.min(w, git_note.str_width() + 4), " $git_note ", hue, Face.Bold) }
         if info_on { let note = " ${e.keys_for("system_info")} closes it "; let _ = put(mut g, edge, w - std.num.min(w, note.str_width() + 2), note, t.of(Ink.Sub)) }
         if reviewing { if e.review is .Some(r) {
             let note = " +${r.add} −${r.del} "
@@ -807,6 +811,8 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
             draw_shell(mut g, mut e.shell, Box.at(0, y + 1, w, ph - 1), t)
         } else if git {
             if ph > 1 { draw_git(mut g, mut e, Box.at(0, y + 1, w, ph - 1), hue, t) }
+        } else if market {
+            if ph > 1 { draw_market(mut g, mut e, Box.at(0, y + 1, w, ph - 1), hue, t) }
         } else if plain && ph > 1 {
             e.about_top = std.num.min(e.about_top, rows.len() - std.num.min(rows.len(), ph - 1))
             for j in 0..ph - 1 {
@@ -895,6 +901,7 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         e.names = .None
         e.sign = .None
         if e.git_on() { e.git_close() }
+        e.market.on = false
         e.leaving = 0
         e.drop_keys()
         if e.mode != Mode.Insert { e.mode = Mode.Normal }
@@ -923,6 +930,7 @@ pub fn Editor.wheel(mut e: Editor, down: bool, x: u64, y: u64, w: u64, h: u64) n
     if e.tree.on { e.key(if down { "j" } else { "k" }); return }
     if e.shell.on || e.review is .Some(_) { for _ in 0..3 { e.key(if down { "j" } else { "k" }) }; return }
     if e.git_on() { let look = e.git.view is .Commit; if !look || e.git.pick { e.git_key(if down { "j" } else { "k" }) }; return }
+    if e.market.on { e.key(if down { "j" } else { "k" }); return }
     let (id, _) = e.pane_at(x, y, w, h - std.num.min(h, 2) - e.panel_rows(w, h))
     if id != e.panes.on {
         // The keys stay where they are.

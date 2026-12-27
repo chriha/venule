@@ -1,0 +1,161 @@
+namespace venule
+
+const ANSWER: str = r#"{"total_count": 5, "items": [
+{"name": "venule-plugin-b", "full_name": "venule-editor/venule-plugin-b", "archived": false},
+{"name": "venule-plugin-a", "full_name": "Venule-Editor/venule-plugin-a"},
+{"name": "venule-plugin-old", "full_name": "venule-editor/venule-plugin-old", "archived": true},
+{"name": "venule", "full_name": "venule-editor/venule"},
+{"name": "venule-plugin-x", "full_name": "someone/venule-plugin-x"},
+{"name": "venule-plugin-/../x", "full_name": "venule-editor/venule-plugin-/../x"}]}"#
+
+fn plugin_files(dir: str, name: str, version: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("$dir/.git")
+    let _ = try std.sys.write_text("$dir/plugin.toml", "name = \"$name\"\nversion = \"$version\"\napi = 1\nabout = \"About $name\"\nprograms = [\"php\"]\n")
+}
+
+fn market_editor() -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("/c/plugins")
+    let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+    e.config = "/c/config.toml"
+    e.cache = "/cache"
+    e.now = 10_000_000_000
+    e
+}
+
+/// Takes the next program that waits, checks what it is, and answers for it.
+fn went(mut e: Editor, start: str, good: bool, out: str, err: str = "") needs { std.sys.Fs, std.test.Asserts } {
+    assert !e.market.trips.is_empty()
+    let .Ok(t) = try e.market.trips.remove(0) else { return }
+    let line = std.text.join(t.args, " ")
+    if !line.starts_with(start) { std.test.assert_eq_str("the program", line, start) }
+    e.trip_done(t, good, out, err)
+}
+
+/// As if curl had put the manifests there.
+fn offer(name: str) needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("/cache/plugins/venule-editor/venule-plugin-$name.toml", "name = \"venule-$name\"\nversion = \"1\"\napi = 1\nabout = \"About $name\"\n")
+}
+
+test "what GitHub answers" {
+    let repos = read_repos(ANSWER, "venule-editor") ?? []
+    std.test.assert_eq_str("only plugins of the owner", std.text.join(repos, " "), "venule-plugin-a venule-plugin-b")
+    assert read_repos("{\"message\": \"no\"}", "x") is .None
+    assert read_repos("<html>", "x") is .None
+}
+
+test "addresses" {
+    for (from, want) in [("https://github.com/a/b", "https://github.com/a/b"), ("https://github.com/a/b.git/", "https://github.com/a/b"), ("git@github.com:a/b.git", "https://github.com/a/b"), ("ssh://git@github.com/a/b", "https://github.com/a/b"), ("/home/x", "")] {
+        std.test.assert_eq_str(from, web_address(from) ?? "", want)
+    }
+    assert same_address("git@github.com:A/b.git", "https://github.com/a/B")
+}
+
+test "a plugin is found, installed, updated and removed" {
+    provide { std.sys.MemFs } {
+        let e = market_editor()
+        for k in [" ", "P"] { e.key(k) }
+        assert e.market.on && e.market_count() == 0
+        went(mut e, "curl -sSf --proto =https", true, ANSWER)
+        offer("a")
+        offer("b")
+        went(mut e, "curl", true, "")
+        assert e.market.offers.len() == 2
+        e.key("j")
+        std.test.assert_eq_str("marked", e.market_name(), "venule-b")
+        e.key("i")
+        e.key("i")
+        assert e.market.trips.len() == 1
+        let to = "/c/plugins/.new-venule-plugin-b"
+        went(mut e, "git clone --quiet --depth 1 -- https://github.com/venule-editor/venule-plugin-b $to", true, "")
+        plugin_files(to, "venule-b", "1")
+        // Half a copy is no plugin.
+        e.load_plugins()
+        assert e.plugins.is_empty()
+        went(mut e, "git -C $to rev-parse HEAD", true, "1111111aaa\n")
+        assert e.settle_market()
+        std.test.assert_eq_str("said", e.msg, "Added venule-b")
+        assert e.plugins.len() == 1 && e.market.got.len() == 1 && e.market.offers.len() == 1 && e.market.busy.is_empty()
+        std.test.assert_eq_str("still marked", e.market_name(), "venule-b")
+        assert !(std.sys.Fs.exists(to) ?? true) && !(std.sys.Fs.exists("/c/plugins/venule-b/.git") ?? true)
+        assert read_sources("/c/config.toml")[0].commit == "1111111aaa"
+        e.key("u")
+        assert e.msg == "venule-b is up to date" && e.market.trips.is_empty()
+
+        // Later there is a newer one.
+        e.key("Esc")
+        assert !e.market.on
+        e.now += FRESH_S * 1_000_000
+        e.key(" ")
+        e.key("P")
+        went(mut e, "curl", false, "", "curl: (22) The requested URL returned error: 403")
+        assert e.market.trouble.contains("pause") && e.market.offers.len() == 1
+        went(mut e, "git ls-remote -- https://github.com/venule-editor/venule-plugin-b HEAD", true, "2222222bbb\tHEAD\n")
+        assert e.has_update(e.market.got[0])
+        e.key("U")
+        went(mut e, "git clone", true, "")
+        plugin_files(to, "venule-b", "2")
+        // Someone types meanwhile, so the new version waits.
+        e.key("Esc")
+        e.key("i")
+        went(mut e, "git -C", true, "2222222bbb")
+        assert !e.settle_market() && e.plugins[0].version == "1"
+        e.key("Esc")
+        assert e.settle_market() && e.plugins[0].version == "2" && e.msg == "Updated venule-b"
+
+        for k in [" ", "P", "x", "j", "k", "x"] { e.key(k) }
+        assert e.market.got.len() == 1
+        e.key("x")
+        assert e.market.got.is_empty() && e.market.offers.len() == 2
+        assert e.settle_market() && e.plugins.is_empty() && e.msg == "Removed venule-b"
+        assert read_sources("/c/config.toml").is_empty()
+    }
+}
+
+test "an update that fails leaves the plugin as it was" {
+    provide { std.sys.MemFs } {
+        let e = market_editor()
+        plugin_files("/c/plugins/venule-b", "venule-b", "1")
+        assert write_sources("/c/config.toml", [Source { name: "venule-b", from: "https://github.com/x/b", commit: "1" }])
+        let to = "/c/plugins/.new-b"
+        plugin_files(to, "other", "2")
+        assert take_copy("/c/config.toml", to, "https://github.com/x/b", "2", "venule-b") is .Err(_)
+        assert !(std.sys.Fs.exists(to) ?? true)
+        assert read_got("/c/config.toml")[0].commit == "1"
+        e.open_market()
+        for _ in 0..2 { let _ = try e.market.trips.remove(0) }
+        e.key("u")
+        went(mut e, "git clone", false, "", "fatal: no such place\nmore")
+        std.test.assert_eq_str("why", e.msg, "Could not get https://github.com/x/b: fatal: no such place")
+        assert e.market.busy.is_empty() && read_got("/c/config.toml").len() == 1
+        e.key("o")
+        assert e.market.trips[0].args[1] == "https://github.com/x/b"
+    }
+}
+
+test "the panel in every size" {
+    provide { std.sys.MemFs } {
+        let e = market_editor()
+        plugin_files("/c/plugins/venule-b", "venule-b", "1")
+        e.open_market()
+        let _ = clear_market("/cache", "venule-editor")
+        offer("a")
+        e.read_market()
+        for (w, h) in [(120u64, 30u64), (60, 20), (24, 8), (10, 4)] {
+            let g = terminal.new_grid(w, h)
+            draw(mut e, mut g)
+            if w < 60 { continue }
+            let rows: Vec<str> = []
+            for y in 0..h { rows.push(row_of(g, y)) }
+            let all = std.text.join(rows, "\n")
+            for s in ["Installed", "Marketplace", "venule-b", "venule-a", "About venule-b", "your folder"] { if s != "your folder" { assert all.contains(s) } }
+        }
+    }
+}
+
+test "marketplaces in the settings" {
+    let (s, wrong) = read_settings("marketplaces = [\"venule-editor\", \"chriha\"]")
+    assert wrong.is_empty() && s.markets.len() == 2
+    for bad in ["\"x\"", "[1]", "[\"a/b\"]", "[\"a&b\"]"] { let (s, wrong) = read_settings("marketplaces = $bad"); assert !wrong.is_empty() && s.markets.len() == 1 }
+    let (none, _) = read_settings("marketplaces = []")
+    assert none.markets.is_empty()
+}

@@ -360,7 +360,7 @@ pub fn pane_key(k: str) -> Option<str> {
 
 /// Does what `k` does after `Ctrl w` in vim, `n` times or with that size.
 pub fn Editor.pane(mut e: Editor, k: str, n: u64) needs { std.sys.Fs } {
-    if e.git_on() { return }
+    if e.git_on() || e.market.on { return }
     let id = e.panes.on
     let list = e.pane_list()
     let i = list.find_index({ x => x == id }) ?? 0

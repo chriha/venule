@@ -102,7 +102,7 @@ pub fn Editor.asks_about(e: Editor, dir: str) -> bool { e.to_ask.any({ q => q.di
 /// Brings up the next question if the editor is at rest.
 fn Editor.next_question(mut e: Editor) needs { std.sys.Fs } {
     e.asking = .None
-    if e.mode != Mode.Normal || !e.keys.is_empty() || e.over is .Some(_) || e.tree.on || e.shell.on || e.review is .Some(_) || e.git_on() || e.has_details() { return }
+    if e.mode != Mode.Normal || !e.keys.is_empty() || e.over is .Some(_) || e.tree.on || e.shell.on || e.review is .Some(_) || e.git_on() || e.market.on || e.has_details() { return }
     if e.server_question() is .Some(q) { e.asking = .Some(q); return }
     let left = e.to_ask.clone()
     e.to_ask = []
