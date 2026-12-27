@@ -49,6 +49,28 @@ pub fn Langs.named(x: Langs, name: str) -> Lang {
     lang_named(name)
 }
 
+/// Whether text in `lang` in the file `path` is one of `names`: languages, or endings of files such
+/// as `.py`. A name that is no language here counts as an ending too. None means all.
+pub fn Langs.covers(x: Langs, names: Vec<str>, lang: Lang, path: str) -> bool {
+    names.is_empty() || names.any({ n =>
+        let l = if n.starts_with(".") { Lang.Text } else { x.named(n) }
+        if l != Lang.Text { l == lang } else { path.ends_with(ending(n)) }
+    })
+}
+
+fn ending(name: str) -> str { if name.starts_with(".") { name.clone() } else { ".$name" } }
+
+/// Whether two such lists can both fit one file.
+pub fn Langs.overlap(x: Langs, a: Vec<str>, b: Vec<str>) -> bool {
+    a.is_empty() || b.is_empty() || a.any({ n => x.meets(n, b) }) || b.any({ n => x.meets(n, a) })
+}
+
+fn Langs.meets(x: Langs, n: str, names: Vec<str>) -> bool {
+    let path = "x${ending(n)}"
+    let l = if n.starts_with(".") { Lang.Text } else { x.named(n) }
+    x.covers(names, if l == Lang.Text { x.of(path) } else { l }, if l == Lang.Text { path } else { "" })
+}
+
 pub fn Langs.name(x: Langs, l: Lang) -> str { if l is .Plug(n) { if n.to_u64() < x.list.len() { x.list[n.to_u64()].name.clone() } else { "text" } } else { l.name() } }
 pub fn Langs.ink(x: Langs, l: Lang) -> Ink { if l is .Plug(n) { if n.to_u64() < x.list.len() { x.list[n.to_u64()].ink } else { Ink.Dim } } else { l.ink() } }
 pub fn Langs.def(x: Langs, l: Lang) -> Option<view LangDef> { if l is .Plug(n) { x.list.get_view(n.to_u64()) } else { .None } }
