@@ -2,9 +2,11 @@
 /// or broken undo stops the test.
 namespace venule
 
-const POOL: [str; 97] = ["j", " ", "f", "!", "C-c", "h", "j", "k", "l", "w", "b", "e", "0", "^", "$$", "G", "g", "{", "}", "%", "n", "N", "*", ";", ",", "d", "d", "c", "y", "y", "x", "p", "P", "u", "u", "J", "~", "r", "v", "V", "o", "O", "i", "a", "I", "A", "s", "S", "D", "C", "Y", ".", ">", "<", "f", "F", "t", "T", "z", "/", "?", ":", " ", "1", "2", "3", "\"", "'", "(", "[", "m", "ä", "日", "q", "B", "U", "Esc", "Esc", "Esc", "Esc", "Enter", "Enter", "BS", "Tab", "Up", "Down", "Left", "Right", "C-d", "C-u", "C-r", "C-w", "C-n", "Del", "Home", "End", "\t"]
+const POOL: [str; 99] = ["]", "K", "j", " ", "f", "!", "C-c", "h", "j", "k", "l", "w", "b", "e", "0", "^", "$$", "G", "g", "{", "}", "%", "n", "N", "*", ";", ",", "d", "d", "c", "y", "y", "x", "p", "P", "u", "u", "J", "~", "r", "v", "V", "o", "O", "i", "a", "I", "A", "s", "S", "D", "C", "Y", ".", ">", "<", "f", "F", "t", "T", "z", "/", "?", ":", " ", "1", "2", "3", "\"", "'", "(", "[", "m", "ä", "日", "q", "B", "U", "Esc", "Esc", "Esc", "Esc", "Enter", "Enter", "BS", "Tab", "Up", "Down", "Left", "Right", "C-d", "C-u", "C-r", "C-w", "C-n", "Del", "Home", "End", "\t"]
 
-const TEXTS: [(str, str); 5] = [
+const TEXTS: [(str, str); 7] = [
+    ("b.json", "{\n  \"a\": 1,\n  \"a\": 日,\n}\n"),
+    ("b.toml", "a = 1\nü = \"日本\na = 2\n"),
     ("a.md", "# Tïtle\n\ntext `code` **b**\n\n```json\n{\"a\": 1}\n```\n- [x](y)\n"),
     ("a.json", "{\n  \"a\": [1, 2, {\"b\": \"日本\"}],\n  \"c\": true\n}\n"),
     ("a.yaml", "a:\n  - b: |\n      x\n    c: \"ü\" # n\n\nd: 1\n"),
@@ -18,7 +20,7 @@ test "random keys never break the text, undo or the screen" {
         provide { std.sys.MemFs } {
             for (name, text) in TEXTS { std.sys.Fs.write_atomic(name, std.bytes.of_str(text).view_of())? }
             let e = Editor.new(Buffer.from_text("", ""))
-            let (name, text) = TEXTS[round % 5]
+            let (name, text) = TEXTS[round % 7]
             assert e.open(name)
             e.set.center = round % 4 == 1
             e.set.numbers = if round % 7 == 0 { Numbers.Off } else { Numbers.Relative }

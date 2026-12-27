@@ -10,7 +10,7 @@ pub enum Mode { Normal, Insert, Visual, Lines }
 
 /// What the keys pressed so far are waiting for. The hint line reads this too.
 @derive(Copy, Eq, Show)
-pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace }
+pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous }
 
 /// The keys that leave insert mode have to follow each other within this time.
 const LEAVE_NS: u64 = 500_000_000
@@ -63,6 +63,10 @@ pub struct Editor {
     pub over: Option<Over> = .None,
     pub tree: Tree = Tree {},
     pub shell: Shell = Shell {},
+    /// The problem whose whole message is open in the panel, until the next key.
+    pub detail: Option<Problem> = .None,
+    /// Whether the terminal can draw a wavy underline.
+    pub curly: bool = true,
     /// Rows its panel had when it was last drawn.
     pub shell_h: u64 = 17,
     pub root: str = "",
@@ -113,6 +117,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.over is .Some(_) { e.over_key(k); return }
     if e.tree.on { e.tree_key(k); return }
     if e.shell.on { e.shell_key(k); return }
+    if e.detail is .Some(_) && e.detail_key(k) { return }
     if e.mode == Mode.Insert {
         if e.rec_on && !replay { e.rec.push(k.clone()) }
         if replay || !e.leaves(k) { e.insert_key(k) }
@@ -164,6 +169,13 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if !replay && e.rec_on && e.mode == Mode.Normal {
         if repeats { e.keep_change() } else { e.rec_on = false }
     }
+}
+
+/// Any key closes the details. True if that is all it does.
+fn Editor.detail_key(mut e: Editor, k: str) -> bool {
+    let .Some(p) = e.detail.take() else { return false }
+    if k == "y" { e.reg = p.msg.clone(); e.reg_line = false; e.say("Message copied", Tone.Plain); return true }
+    is_escape(k) || k == "K" || k == "q"
 }
 
 fn Editor.drop_keys(mut e: Editor) { e.keys.clear(); e.ask = Ask.Nothing; e.op = ""; e.panel = false }
@@ -222,7 +234,7 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
                 let .Some(x) = next else { return .Some(.Wait { ask: Ask.Replace }) }
                 return .Some(.Plain { k, n: count, x })
             },
-            "i" | "a" | "I" | "A" | "o" | "O" | "x" | "Del" | "s" | "S" | "D" | "C" | "Y" | "p" | "P" | "u" | "C-r" | "J" | "~" | "v" | "V" | "." =>
+            "i" | "a" | "I" | "A" | "o" | "O" | "x" | "Del" | "s" | "S" | "D" | "C" | "Y" | "p" | "P" | "u" | "C-r" | "J" | "K" | "~" | "v" | "V" | "." =>
                 return .Some(.Plain { k, n: count, x: "" }),
             _ => (),
         }
@@ -245,6 +257,10 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
 fn Editor.parse_motion(e: Editor, k: str, i: u64) -> Option<Act> {
     let next = e.keys.get_cloned(i)
     match k {
+        "]" | "[" => {
+            let .Some(x) = next else { return .Some(.Wait { ask: if k == "]" { Ask.Next } else { Ask.Previous } }) }
+            if x == "d" { .Some(.Move { k: "$k$x", n: 0, x: "" }) } else { .None }
+        },
         "g" => {
             let .Some(x) = next else { return .Some(.Wait { ask: Ask.Go }) }
             if x == "g" { .Some(.Move { k: "gg", n: 0, x: "" }) } else { .None }
@@ -382,6 +398,7 @@ fn Editor.motion(mut e: Editor, k: str, n: u64, x: str, op: bool) -> Option<Goal
             let p = e.bufs[e.at].find_match(e.search.q, cur, false)?
             .Some(Goal { r: p.r, c: p.c })
         },
+        "]d" | "[d" => e.next_problem(k == "[d", n),
         _ => e.bufs[e.at].motion(k, n, op),
     }
 }
@@ -528,6 +545,10 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
             let put = "${l[0..cur.c]}$x${l[next_char(l, cur.c)..len]}"
             e.bufs[i].begin()
             e.bufs[i].set_line(cur.r, move put)
+        },
+        "K" => {
+            e.detail = e.bufs[i].problem_here()
+            if e.detail is .None { e.say("No problem on this line", Tone.Plain) }
         },
         "v" => { e.anchor = cur; e.mode = Mode.Visual },
         "V" => { e.anchor = cur; e.mode = Mode.Lines },
@@ -685,6 +706,7 @@ pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
     if e.over is .Some(_) { e.over_type(clean.split("\n")[0]); return }
     if e.tree.on || e.shell.on { return }
+    e.detail = .None
     e.leaving = 0
     let cur = e.bufs[e.at].cur
     if e.mode != Mode.Insert {

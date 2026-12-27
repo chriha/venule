@@ -4,6 +4,8 @@ namespace venule
 const VERSION: str = "0.1.0"
 /// How long a half-typed command waits before the panel of possible keys rises.
 const PAUSE_NS: u64 = 250_000_000
+/// How long the keys have to rest before a big file is checked.
+const CHECK_NS: u64 = 150_000_000
 
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
 ven file:42       open at line 42, or file:42:7 at column 7
@@ -68,6 +70,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let ink: u32 = 0
     let dirty = true
     let pause: u64 = 0
+    let check: u64 = 0
+    // This one shows the code for a wavy line as something else.
+    e.curly = (std.sys.Env.var("TERM_PROGRAM") ?? "") != "Apple_Terminal"
     let job: Option<Job> = .None
     while !e.quit {
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
@@ -83,10 +88,12 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if out.len() > 0 && !h.write(out.view_of()) { break }
             dirty = false
             pause = if e.wants_panel() { std.perf.now_ns() + PAUSE_NS } else { 0 }
+            check = if e.bufs[e.at].waits { std.perf.now_ns() + CHECK_NS } else { 0 }
         }
         terminal.compact_input(mut keys, mut rx)
         let due = keys.deadline
         let until = if due == 0 || (pause != 0 && pause < due) { pause } else { due }
+        if check != 0 && (until == 0 || check < until) { until = check }
         // Output does not wake the terminal, so look for it often while a command runs.
         if job is .Some(j) {
             let soon = std.perf.now_ns() + (if j.busy { 500_000 } else { 15_000_000 })
@@ -98,6 +105,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if n < 0 { break }
         if n > 0 { rx.push_bytes(buf[0..n.to_u64()]) }
         else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
+        if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); dirty = true }
         if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
         let report = n > 0 && h.last_read_was_report()
         loop {
