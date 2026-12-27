@@ -1,0 +1,228 @@
+/// Split panes: the keys, the places they keep, and what is drawn.
+namespace venule
+
+fn with_panes() -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic("a.txt", std.bytes.of_str(std.text.repeat("aaaa\n", 50)).view_of())
+    let _ = try std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("one\ntwo\nthree\n").view_of())
+    let e = Editor.new(Buffer.from_text("", ""))
+    assert e.open("a.txt")
+    e
+}
+
+fn typing(mut e: Editor, keys: str) needs { std.sys.Fs } { for k in typed(keys) { e.key(k) } }
+
+/// The files from the top left, with the line of each cursor. The one with the keys has a star.
+fn pane_names(e: Editor) -> str {
+    let out: Vec<str> = []
+    for id in e.pane_list() {
+        let b: view Buffer = e.bufs[e.pane_file(id)]
+        let r = if id == e.panes.on { b.cur.r } else { b.rests[b.rests.find_index({ r => r.pane == id }) ?? 99].cur.r }
+        out.push("${if id == e.panes.on { "*" } else { "" }}${name_of(b.path)}:${r + 1}")
+    }
+    std.text.join(out, " ")
+}
+
+fn pane_sizes(e: Editor, w: u64, h: u64) -> str {
+    let out: Vec<str> = []
+    for (_, p) in e.pane_boxes(w, h) { out.push("${p.x},${p.y} ${p.w}x${p.h}") }
+    std.text.join(out, "  ")
+}
+
+fn row_of(g: terminal.Grid, y: u64) -> str {
+    let out: Vec<str> = []
+    for x in 0..g.cols { out.push(terminal.cell_text(g, x, y)) }
+    std.text.join(out, "")
+}
+
+fn same(what: str, got: str, want: str) needs { std.test.Asserts } { std.test.assert_eq_str(what, got, want) }
+
+test "splitting, moving between panes and closing them" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, "5G:vs b.txt<Enter>j")
+        same("beside", pane_names(e), "*b.txt:2 a.txt:5")
+        typing(mut e, "<C-w>l")
+        same("right", pane_names(e), "b.txt:2 *a.txt:5")
+        typing(mut e, "<C-w>s9G")
+        same("stacked", pane_names(e), "b.txt:2 *a.txt:9 a.txt:5")
+        same("boxes", pane_sizes(e, 81, 20), "0,0 40x20  41,0 40x10  41,10 40x10")
+        typing(mut e, "<C-w>j")
+        same("down", pane_names(e), "b.txt:2 a.txt:9 *a.txt:5")
+        typing(mut e, "<C-w>h<C-w>p")
+        same("and back", pane_names(e), "b.txt:2 a.txt:9 *a.txt:5")
+        typing(mut e, "<C-w>w")
+        same("around", pane_names(e), "*b.txt:2 a.txt:9 a.txt:5")
+        typing(mut e, " wl")
+        same("the menu", pane_names(e), "b.txt:2 *a.txt:9 a.txt:5")
+        typing(mut e, "3<C-w>w")
+        same("by number", pane_names(e), "b.txt:2 a.txt:9 *a.txt:5")
+        typing(mut e, ":q<Enter>")
+        same("closed", pane_names(e), "b.txt:2 *a.txt:9")
+        assert e.bufs.len() == 2
+        typing(mut e, "<C-w>h<C-w>c")
+        assert e.bufs.len() == 2 && !e.is_split()
+        same("its file stays open", pane_names(e), "*a.txt:9")
+        typing(mut e, "<C-w>c<C-w>l")
+        same("alone", e.msg, "This is the only pane")
+        typing(mut e, "<C-w>v<C-w>s<C-w>o")
+        assert !e.is_split() && e.bufs.all({ b => b.rests.is_empty() })
+        typing(mut e, "<C-w>vix:q<Esc>")
+        assert e.is_split() && e.bufs[e.at].dirty()
+    }
+}
+
+test "closing panes, files and the editor" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, ":sp b.txt<Enter>x:q<Enter>")
+        // Only the pane is gone. The file is open, and quitting asks about it.
+        assert !e.is_split() && e.bufs.len() == 2 && e.bufs[1].dirty() && e.parting == Parting.No
+        typing(mut e, ":q<Enter>")
+        same("asks", e.parting_rows(80)[0].0, "b.txt")
+        typing(mut e, "<Esc> fn<C-w>s<C-w>s:vs a.txt<Enter><C-w>j")
+        same("four", pane_names(e), "a.txt:1 b.txt:1 *b.txt:1 b.txt:1")
+        typing(mut e, ":wq<Enter>")
+        same("saved, one less", pane_names(e), "*a.txt:1 b.txt:1 b.txt:1")
+        assert std.sys.Fs.read_text("b.txt")? == "ne\ntwo\nthree\n"
+        typing(mut e, "<C-w>w fx")
+        same("the file with all its panes", pane_names(e), "*a.txt:1")
+        assert e.bufs.len() == 1
+        typing(mut e, "<C-w>v fx")
+        assert !e.quit && !e.is_split() && e.is_fresh_text()
+        typing(mut e, "<C-w>s:q<Enter>")
+        assert !e.quit
+        typing(mut e, ":q<Enter>")
+        assert e.quit
+    }
+}
+
+test "panes on one file keep their own place when its lines move" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, "20G<C-w>sgg")
+        typing(mut e, "3dd")
+        same("deleted above", pane_names(e), "*a.txt:1 a.txt:17")
+        typing(mut e, "u")
+        same("undone", pane_names(e), "*a.txt:1 a.txt:20")
+        typing(mut e, "Ox<Enter>y<Esc>")
+        same("typed above", pane_names(e), "*a.txt:2 a.txt:22")
+        typing(mut e, "GO<Esc>")
+        same("below", pane_names(e), "*a.txt:52 a.txt:22")
+        typing(mut e, "ggdG")
+        same("all gone", pane_names(e), "*a.txt:1 a.txt:1")
+        typing(mut e, "<C-w>jx")
+        assert e.bufs[e.at].lines.len() == 1
+    }
+}
+
+test "sizes of panes" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, "<C-w>v<C-w>v")
+        same("three", pane_sizes(e, 80, 22), "0,0 26x22  27,0 26x22  54,0 26x22")
+        typing(mut e, "10<C-w>>")
+        same("wider", pane_sizes(e, 80, 22), "0,0 36x22  37,0 16x22  54,0 26x22")
+        typing(mut e, "10<C-w>>")
+        same("from both", pane_sizes(e, 80, 22), "0,0 46x22  47,0 12x22  60,0 20x22")
+        typing(mut e, "<C-w>|")
+        same("widest", pane_sizes(e, 80, 22), "0,0 54x22  55,0 12x22  68,0 12x22")
+        typing(mut e, "<C-w>30|")
+        same("exactly", pane_sizes(e, 80, 22), "0,0 30x22  31,0 36x22  68,0 12x22")
+        typing(mut e, "<C-w>=")
+        same("even", pane_sizes(e, 80, 22), "0,0 26x22  27,0 26x22  54,0 26x22")
+        typing(mut e, "<C-w>J")
+        same("at the bottom", pane_sizes(e, 81, 22), "0,0 40x11  41,0 40x11  0,11 81x11")
+        typing(mut e, "5<C-w>_")
+        same("rows of text", pane_sizes(e, 81, 22), "0,0 40x16  41,0 40x16  0,16 81x6")
+        typing(mut e, "<C-w>+<C-w>+<C-w>-")
+        same("one more", pane_sizes(e, 81, 22), "0,0 40x15  41,0 40x15  0,15 81x7")
+        // A panel takes rows from all of them; without room for all there is only one.
+        same("less room", pane_sizes(e, 81, 8), "0,0 40x5  41,0 40x5  0,5 81x3")
+        same("no room", pane_sizes(e, 81, 3), "0,0 81x3")
+        for _ in 0..20 { typing(mut e, "<C-w>s") }
+        same("full", e.msg, "No room for another pane")
+        same("still fits", "${e.panes.root.fits(80, 22)}", "true")
+    }
+}
+
+test "panes swap and move" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, ":vs b.txt<Enter>2G<C-w>x")
+        same("swapped", pane_names(e), "*a.txt:1 b.txt:2")
+        typing(mut e, "<C-w>L")
+        same("far right", pane_names(e), "b.txt:2 *a.txt:1")
+        typing(mut e, "<C-w>K")
+        same("top", pane_sizes(e, 80, 22), "0,0 80x11  0,11 80x11")
+        same("top", pane_names(e), "*a.txt:1 b.txt:2")
+        typing(mut e, ":vnew<Enter>")
+        same("new", pane_names(e), "*:1 a.txt:1 b.txt:2")
+        typing(mut e, ":vs nothing/<Esc>:sp b.txt:3<Enter>")
+        same("at a line", pane_names(e), "*b.txt:3 :1 a.txt:1 b.txt:2")
+    }
+}
+
+test "panes are drawn with their names, and the mouse finds them" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, ":vs b.txt<Enter>")
+        let g = terminal.new_grid(61, 14)
+        draw(mut e, mut g)
+        same("first row", row_of(g, 0).trim_end(), "   1  one                     │   1  aaaa")
+        same("names", row_of(g, 11).trim_end(), " b.txt                    1:1 │ a.txt                    1:1")
+        e.click(40, 4, 61, 14)
+        same("clicked", pane_names(e), "b.txt:1 *a.txt:5")
+        e.click(8, 1, 61, 14)
+        same("clicked back", pane_names(e), "*b.txt:2 a.txt:5")
+        e.wheel(true, 40, 4, 61, 14)
+        same("wheel", pane_names(e), "*b.txt:2 a.txt:8")
+        e.click(40, 11, 61, 14)
+        same("the name", pane_names(e), "b.txt:2 *a.txt:8")
+        typing(mut e, "<C-w>")
+        assert e.ask == Ask.Pane && e.hint_info().panel && e.hint_info().items.len() > 20
+        typing(mut e, "<Esc><C-w>z")
+        same("not a key", e.msg, "C-wz is not a command")
+    }
+}
+
+/// Every pane but the one with the keys rests in exactly one file, once.
+fn whole(e: Editor) -> bool {
+    let list = e.pane_list()
+    let n: u64 = 0
+    for b in e.bufs { for r in b.rests { n += 1; if !list.contains(r.pane) || r.pane == e.panes.on { return false } } }
+    if n + 1 != list.len() || !list.contains(e.panes.on) { return false }
+    for i in 0..list.len() { for j in 0..i { if list[i] == list[j] { return false } } }
+    e.panes.root.is_pane() || e.panes.root.tidy().panes_text() == e.panes.root.panes_text()
+}
+
+fn Split.panes_text(n: Split) -> str {
+    if n.is_pane() { return "${n.pane}" }
+    let out: Vec<str> = []
+    for k in n.kids { out.push(k.panes_text()) }
+    "${if n.beside { "(" } else { "[" }}${std.text.join(out, " ")})"
+}
+
+const PANE_KEYS: [str; 58] = ["C-w", "C-w", "C-w", "C-w", "C-w", "C-w", "C-w", "s", "v", "s", "v", "n", "c", "o", "h", "j", "k", "l", "w", "p", "x", "H", "J", "K", "L", "+", "-", "<", ">", "_", "|", "=", "4", "d", "d", "u", "C-r", "i", "a", "Enter", "Esc", "Esc", "Esc", "V", "G", "g", "g", "y", "p", "P", " ", "f", "f", "x", ":", "q", "Enter", "Tab"]
+
+test "random splitting, editing and closing keeps every pane in place" {
+    let seed: u64 = 11
+    for round in 0..40u64 {
+        provide { std.sys.MemFs } {
+            let e = with_panes()
+            typing(mut e, ":vs b.txt<Enter>")
+            let g = if round % 3 == 0 { terminal.new_grid(120, 40) } else if round % 3 == 1 { terminal.new_grid(60, 16) } else { terminal.new_grid(30, 7) }
+            for _ in 0..200 {
+                seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                let x = seed >> 8
+                if x % 41 == 0 { e.click(x % 97 % g.cols, x % 89 % g.rows, g.cols, g.rows) }
+                else if x % 43 == 0 { e.wheel(x % 2 == 0, x % 97 % g.cols, x % 89 % g.rows, g.cols, g.rows) }
+                else { e.key(PANE_KEYS[x % PANE_KEYS.len]) }
+                if e.quit { break }
+                assert whole(e)
+                e.panel = x % 5 == 0
+                draw(mut e, mut g)
+                assert whole(e)
+            }
+        }
+    }
+}

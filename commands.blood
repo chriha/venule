@@ -4,7 +4,8 @@ namespace venule
 
 pub enum Cmd {
     Save, SaveForce, SaveAll, SaveQuit, SaveAs { path: str },
-    Close, CloseForce, Quit, QuitForce,
+    /// The file on screen, the pane with the keys (or the editor if it is the only one), or the editor.
+    Close, CloseForce, Leave, LeaveForce, Quit, QuitForce,
     /// The definitions or the uses of what is under the cursor, and the way back.
     Places { find: Find }, Back,
     Rename, Fixes, Outline,
@@ -12,6 +13,10 @@ pub enum Cmd {
     Files, Grep, Commands, Buffers, Problems, Tree, Edit { path: str },
     /// The next or the previous open file.
     Turn { next: bool },
+    /// What `k` does after `Ctrl w`, with a count.
+    Pane { k: str, n: u64 },
+    /// A new pane with a file in it.
+    Split { beside: bool, path: str, fresh: bool },
     Settings, NoHighlight, Format, Comment,
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
@@ -30,19 +35,42 @@ pub enum Cmd {
 pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
 /// Keys in the Space menu that open more keys.
-pub const GROUPS: [(str, str); 4] = [("f", "files"), ("g", "git"), ("l", "language"), ("a", "actions")]
+pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"), ("l", "language"), ("a", "actions")]
 
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 71] = [
+pub const COMMANDS: [Command; 96] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
     Command { title: "Next open file", cmd: Cmd.Turn { next: true }, ex: "bn", keys: "Space f n", menu: "fn", hint: "next file" },
     Command { title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
     Command { title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
-    Command { title: "Close file", cmd: Cmd.Close, ex: "q", keys: "Space f x", menu: "fx", hint: "close" },
+    Command { title: "Close file", cmd: Cmd.Close, ex: "bd", keys: "Space f x", menu: "fx", hint: "close" },
+    Command { title: "Split into left and right", cmd: Cmd.Pane { k: "v", n: 0 }, ex: "vs", keys: "Ctrl w v", menu: "wv", hint: "split left, right" },
+    Command { title: "Split into top and bottom", cmd: Cmd.Pane { k: "s", n: 0 }, ex: "sp", keys: "Ctrl w s", menu: "ws", hint: "split top, bottom" },
+    Command { title: "New file in a new pane", cmd: Cmd.Pane { k: "n", n: 0 }, ex: "new", keys: "Ctrl w n", menu: "wn", hint: "new file" },
+    Command { title: "Go to the pane on the left", cmd: Cmd.Pane { k: "h", n: 0 }, keys: "Ctrl w h", menu: "wh", hint: "go left" },
+    Command { title: "Go to the pane below", cmd: Cmd.Pane { k: "j", n: 0 }, keys: "Ctrl w j", menu: "wj", hint: "go down" },
+    Command { title: "Go to the pane above", cmd: Cmd.Pane { k: "k", n: 0 }, keys: "Ctrl w k", menu: "wk", hint: "go up" },
+    Command { title: "Go to the pane on the right", cmd: Cmd.Pane { k: "l", n: 0 }, keys: "Ctrl w l", menu: "wl", hint: "go right" },
+    Command { title: "Go to the next pane", cmd: Cmd.Pane { k: "w", n: 0 }, keys: "Ctrl w w", menu: "ww", hint: "next" },
+    Command { title: "Go back to the last pane", cmd: Cmd.Pane { k: "p", n: 0 }, keys: "Ctrl w p", menu: "wp", hint: "last one" },
+    Command { title: "Close pane, keep its file open", cmd: Cmd.Pane { k: "c", n: 0 }, ex: "clo", keys: "Ctrl w c", menu: "wc", hint: "close pane" },
+    Command { title: "Close all other panes", cmd: Cmd.Pane { k: "o", n: 0 }, ex: "on", keys: "Ctrl w o", menu: "wo", hint: "close others" },
+    Command { title: "Make all panes the same size", cmd: Cmd.Pane { k: "=", n: 0 }, keys: "Ctrl w =", menu: "w=", hint: "same size" },
+    Command { title: "Make pane higher", cmd: Cmd.Pane { k: "+", n: 0 }, keys: "Ctrl w +", menu: "w+", hint: "higher" },
+    Command { title: "Make pane lower", cmd: Cmd.Pane { k: "-", n: 0 }, keys: "Ctrl w -", menu: "w-", hint: "lower" },
+    Command { title: "Make pane wider", cmd: Cmd.Pane { k: ">", n: 0 }, keys: "Ctrl w >", menu: "w>", hint: "wider" },
+    Command { title: "Make pane narrower", cmd: Cmd.Pane { k: "<", n: 0 }, keys: "Ctrl w <", menu: "w<", hint: "narrower" },
+    Command { title: "Make pane as high as possible", cmd: Cmd.Pane { k: "_", n: 0 }, keys: "Ctrl w _", menu: "w_", hint: "full height" },
+    Command { title: "Make pane as wide as possible", cmd: Cmd.Pane { k: "|", n: 0 }, keys: "Ctrl w |", menu: "w|", hint: "full width" },
+    Command { title: "Swap with the next pane", cmd: Cmd.Pane { k: "x", n: 0 }, keys: "Ctrl w x", menu: "wx", hint: "swap with next" },
+    Command { title: "Move pane to the far left", cmd: Cmd.Pane { k: "H", n: 0 }, keys: "Ctrl w H", menu: "wH", hint: "move left" },
+    Command { title: "Move pane to the bottom", cmd: Cmd.Pane { k: "J", n: 0 }, keys: "Ctrl w J", menu: "wJ", hint: "move down" },
+    Command { title: "Move pane to the top", cmd: Cmd.Pane { k: "K", n: 0 }, keys: "Ctrl w K", menu: "wK", hint: "move up" },
+    Command { title: "Move pane to the far right", cmd: Cmd.Pane { k: "L", n: 0 }, keys: "Ctrl w L", menu: "wL", hint: "move right" },
     Command { title: "Format JSON", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format JSON", only: Lang.Json },
     Command { title: "Format TOML", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format TOML", only: Lang.Toml },
     Command { title: "Format file", cmd: Cmd.Format, ex: "fmt", keys: "Space a f", menu: "af", hint: "format" },
@@ -75,9 +103,11 @@ pub const COMMANDS: [Command; 71] = [
     Command { title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
     Command { title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
     Command { title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
-    Command { title: "Save and close file", cmd: Cmd.SaveQuit, ex: "wq" },
+    Command { title: "Close pane, or quit in the last one", cmd: Cmd.Leave, ex: "q" },
+    Command { title: "Save, then close pane or quit", cmd: Cmd.SaveQuit, ex: "wq" },
+    Command { title: "Close pane, or quit without saving", cmd: Cmd.LeaveForce, ex: "q!" },
     Command { title: "Save over changes on disk", cmd: Cmd.SaveForce, ex: "w!" },
-    Command { title: "Close file without saving", cmd: Cmd.CloseForce, ex: "q!" },
+    Command { title: "Close file without saving", cmd: Cmd.CloseForce, ex: "bd!" },
     Command { title: "Quit", cmd: Cmd.Quit, ex: "qa" },
     Command { title: "Quit without saving", cmd: Cmd.QuitForce, ex: "qa!" },
     Command { title: "Find in this file", cmd: Cmd.Keys { keys: "/" }, keys: "/" },
@@ -132,19 +162,14 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             }
             e.say(if n == 0 { "Nothing to save" } else { "$n ${if n == 1 { "file" } else { "files" }} saved" }, Tone.Good)
         },
-        .SaveQuit => if e.save(i, false) { e.close(false) },
+        .SaveQuit => if e.save(i, false) { e.run(Cmd.Leave) },
         .Close => e.close(false),
         .CloseForce => e.close(true),
+        .Leave => if e.is_split() { e.close_pane() } else { e.run(Cmd.Quit) },
+        .LeaveForce => if e.is_split() { e.close_pane() } else { e.quit = true },
         .Quit => {
             if e.git.committing || !e.git.far_what.is_empty() { e.say("Still ${if e.git.committing { "committing" } else { e.git.far_what.lower() }}. :qa! quits anyway", Tone.Bad); return }
-            for j in 0..e.bufs.len() {
-                if e.bufs[j].dirty() {
-                    e.at = j
-                    e.say("Unsaved changes. Save with :wa or quit with :qa!", Tone.Bad)
-                    return
-                }
-            }
-            e.quit = true
+            if e.bufs.any({ b => b.dirty() }) { e.part(Parting.Quit) } else { e.quit = true }
         },
         .QuitForce => e.quit = true,
         .Files => e.open_over(Kind.Files),
@@ -182,6 +207,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             if n == 1 { e.say("Only one file is open", Tone.Plain); return }
             e.at = if next { (e.at + 1) % n } else { (e.at + n - 1) % n }
         },
+        .Pane { k, n } => e.pane(k, n),
+        .Split { beside, path, fresh } => e.split_with(beside, path, fresh),
         .Settings => e.open_settings(),
         .Shell { line } => e.start_shell(line),
         .AskShell => { e.open_over(Kind.Commands); e.over_type("!") },
@@ -219,7 +246,7 @@ pub fn Editor.open(mut e: Editor, path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether the only text is one that nobody opened or wrote in.
-fn Editor.is_fresh_text(e: Editor) -> bool { e.bufs.len() == 1 && e.bufs[0].path.is_empty() && e.bufs[0].title.is_empty() && !e.bufs[0].dirty() }
+fn Editor.is_fresh_text(e: Editor) -> bool { !e.is_split() && e.bufs.len() == 1 && e.bufs[0].path.is_empty() && e.bufs[0].title.is_empty() && !e.bufs[0].dirty() }
 
 /// The place of `path` in `bufs`, after reading it if it is not open yet.
 pub fn Editor.load(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs } {
@@ -308,20 +335,73 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     true
 }
 
-/// Closes the file on screen; the editor ends with the last one.
+/// Closes the file on screen, and the panes that show it unless there are no others.
 fn Editor.close(mut e: Editor, force: bool) {
-    if e.bufs[e.at].dirty() && !force {
-        e.say("Unsaved changes. Save with :w or close with :q!", Tone.Bad)
-        return
+    let i = e.at
+    if e.bufs[i].dirty() && !force { e.part(Parting.File); return }
+    if e.other_files().is_empty() { e.only_pane() }
+    else {
+        while !e.bufs[i].rests.is_empty() { let id = e.bufs[i].rests[0].pane; e.drop_pane(id) }
+        if e.is_split() { e.close_pane() }
     }
-    if e.bufs.len() == 1 {
-        if (e.git.committing || !e.git.far_what.is_empty()) && !force { e.say("Still ${if e.git.committing { "committing" } else { e.git.far_what.lower() }}. :q! quits anyway", Tone.Bad); return }
-        e.quit = true
-        return
-    }
-    let _ = try e.bufs.remove(e.at)
-    e.at = if e.at > 0 { e.at - 1 } else { 0 }
+    if e.bufs.len() == 1 { e.bufs[0] = Buffer.from_text("", ""); return }
+    if e.at == i { e.at = if i > 0 { i - 1 } else { 1 } }
+    let _ = try e.bufs.remove(i)
+    if e.at > i { e.at -= 1 }
 }
+
+// --- Unsaved changes ---
+
+/// What waits for the answer whether to save first: closing the file on screen, or the editor.
+@derive(Copy, Eq, Show)
+pub enum Parting { No, File, Quit }
+
+fn Editor.part(mut e: Editor, what: Parting) {
+    if e.git_on() { e.git_close() }
+    e.tree.on = false
+    e.shell.on = false
+    e.detail = .None
+    e.about.clear()
+    e.mode = Mode.Normal
+    e.parting = what
+}
+
+/// The files the question is about.
+fn Editor.unsaved(e: Editor) -> Vec<u64> {
+    if e.parting == Parting.File { return [e.at] }
+    let out: Vec<u64> = []
+    for j in 0..e.bufs.len() { if e.bufs[j].dirty() { out.push(j) } }
+    out
+}
+
+fn Editor.parting_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let what = e.parting
+    let save = k == "Enter" || k == "y"
+    if !save && k != "n" { if is_escape(k) || k == "q" { e.parting = Parting.No }; return }
+    let list = e.unsaved()
+    e.parting = Parting.No
+    // One that cannot be saved is shown with the reason, and everything stays open.
+    if save { for j in list { if !e.save(j, false) { e.at = j; return } } }
+    if what == Parting.File { e.close(true) } else { e.quit = true }
+}
+
+fn Editor.parting_rows(e: Editor, w: u64) -> Vec<(str, Ink)> {
+    let out: Vec<(str, Ink)> = []
+    let list = e.unsaved()
+    for j in list {
+        if out.len() == 9 && list.len() > 10 { out.push(("and ${list.len() - 9} more", Ink.Sub)); break }
+        out.push((shorten_front(e.bufs[j].name(), w - 4), Ink.Text))
+    }
+    out
+}
+
+fn Editor.parting_title(e: Editor) -> str {
+    let n = e.unsaved().len()
+    "Save ${if n == 1 { "this file" } else { "these $n files" }} before ${if e.parting == Parting.File { "closing it" } else { "quitting" }}?"
+}
+
+/// What to call it on the screen.
+fn Buffer.name(b: Buffer) -> str { if !b.path.is_empty() { b.path.clone() } else if b.title.is_empty() { "no name yet" } else { b.title.clone() } }
 
 // --- The Space menu ---
 

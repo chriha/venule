@@ -166,12 +166,40 @@ test "files open, save and close" {
         assert e.bufs[e.at].path == "b.txt" && e.bufs.len() == 2
         for k in typed("dw:wq<Enter>") { e.key(k) }
         assert std.sys.Fs.read_text("b.txt")? == "\n"
-        assert e.bufs.len() == 1 && !e.quit
-        for k in typed(":q<Enter>") { e.key(k) }
-        assert !e.quit && e.bufs[0].dirty()
-        for k in typed(" fs:q<Enter>") { e.key(k) }
+        // Every file with changes is asked about, whether it is on screen or not.
+        assert e.bufs.len() == 2 && !e.quit && e.parting == Parting.Quit
+        std.test.assert_eq_str("question", "${e.parting_title()} ${e.parting_rows(80)[0].0}", "Save this file before quitting? a.txt")
+        for k in typed("x<Esc>") { e.key(k) }
+        assert !e.quit && e.parting == Parting.No && e.bufs[0].dirty()
+        for k in typed(":q<Enter><Enter>") { e.key(k) }
         assert e.quit
         assert std.sys.Fs.read_text("a.txt")? == "ne\n"
+    }
+}
+
+test "asks before unsaved text is lost" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
+        std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("two\n").view_of())?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt") && e.open("b.txt")
+        for k in typed("x fx") { e.key(k) }
+        std.test.assert_eq_str("closing", e.parting_title(), "Save this file before closing it?")
+        let g = terminal.new_grid(60, 14)
+        draw(mut e, mut g)
+        for k in typed("<Enter>") { e.key(k) }
+        assert std.sys.Fs.read_text("b.txt")? == "wo\n" && e.bufs.len() == 1 && !e.quit
+        // The last file leaves an empty editor, and nothing is saved that should not be.
+        for k in typed("x fxn") { e.key(k) }
+        assert std.sys.Fs.read_text("a.txt")? == "one\n" && e.is_fresh_text() && !e.quit
+        // A text without a name cannot be saved, so it stays.
+        for k in typed("ihi<Esc>:q<Enter>y") { e.key(k) }
+        assert !e.quit && e.msg.starts_with("This file has no name yet") && e.bufs[0].line().to_owned() == "hi"
+        for k in typed(":qa<Enter>n") { e.key(k) }
+        assert e.quit
+        let e = Editor.new(Buffer.from_text("a.txt", "x"))
+        for k in typed("x:q!<Enter>") { e.key(k) }
+        assert e.quit
     }
 }
 
@@ -226,8 +254,8 @@ test "groups in the Space menu" {
         for k in typed(" f") { e.key(k) }
         assert e.ask == Ask.Menu && e.hint_info().groups == 0 && e.hint_info().title == "Space f"
         e.key("BS")
-        // No actions for plain text, so only the files group is there.
-        assert e.hint_info().groups == 1
+        // No actions for plain text, so only the files and the panes are there.
+        assert e.hint_info().groups == 2
         for k in typed("fx") { e.key(k) }
         assert e.bufs.len() == 1
         for k in typed(" e f") { e.key(k) }

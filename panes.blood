@@ -1,0 +1,446 @@
+/// Split panes, with the keys vim has for them after `Ctrl w`.
+///
+/// One pane has the keys. Its file is `Editor.at`, and its cursor is the one in the `Buffer`, so
+/// nothing else in the editor needs to know about panes. Every other pane rests: the buffer it
+/// shows keeps its place as a `Rest`. That also says which file a pane shows.
+namespace venule
+
+/// The place of a resting pane in its file.
+@derive(Copy)
+pub struct Rest { pub pane: u64, pub cur: Pos, pub want: u64, pub top: u64, pub left: u64 }
+
+/// How the screen is divided: a pane, or `kids` next to each other or on top of each other.
+pub struct Split {
+    pub pane: u64 = 0,
+    pub beside: bool = false,
+    /// How much of the room this gets, compared with the others at its side.
+    pub size: u64 = 1,
+    pub kids: Vec<Split> = [],
+}
+
+pub struct Panes {
+    pub root: Split = Split {},
+    /// The pane with the keys, and the one that had them before.
+    pub on: u64 = 0,
+    pub last: u64 = 0,
+    pub next: u64 = 1,
+    /// The room for all of them while no panel is open.
+    pub w: u64 = 80,
+    pub h: u64 = 22,
+}
+
+/// The least a pane needs, with the line that names it.
+const LEAST_W: u64 = 12
+const LEAST_H: u64 = 2
+
+// --- Dividing the screen ---
+
+fn Split.is_pane(n: Split) -> bool { n.kids.is_empty() }
+
+/// The panes in it, from the top left.
+fn Split.panes(n: Split, mut out: Vec<u64>) {
+    if n.is_pane() { out.push(n.pane) }
+    for k in n.kids { k.panes(mut out) }
+}
+
+/// The cells it needs at least: columns with `wide`, or else rows.
+fn Split.least(n: Split, wide: bool) -> u64 {
+    if n.is_pane() { return if wide { LEAST_W } else { LEAST_H } }
+    let sum: u64 = if wide { n.kids.len() - 1 } else { 0 }
+    let most: u64 = 0
+    for k in n.kids { let x = k.least(wide); sum += x; most = std.num.max(most, x) }
+    if n.beside == wide { sum } else { most }
+}
+
+/// The columns or rows each of `kids` gets when there are `total`, never less than it needs.
+fn Split.shares(n: Split, total: u64) -> Vec<u64> {
+    let room = total - (if n.beside { n.kids.len() - 1 } else { 0 })
+    let all: u64 = 0
+    for k in n.kids { all += k.size }
+    let out: Vec<u64> = []
+    let sum: u64 = 0
+    let short: u64 = 0
+    for k in n.kids {
+        let from = room * sum / all
+        sum += k.size
+        let got = room * sum / all - from
+        let least = k.least(n.beside)
+        if got < least { short += least - got; got = least }
+        out.push(got)
+    }
+    // What some were short of comes from the ones with the most to spare.
+    while short > 0 {
+        let rich = FAR
+        let spare: u64 = 0
+        for i in 0..out.len() { let x = out[i] - n.kids[i].least(n.beside); if x > spare { spare = x; rich = i } }
+        if rich == FAR { break }
+        out[rich] -= 1
+        short -= 1
+    }
+    out
+}
+
+/// Where every pane in it goes when it gets `area`. There is a column between two side by side.
+fn Split.lay(n: Split, area: Box, mut out: Vec<(u64, Box)>) {
+    if n.is_pane() { out.push((n.pane, area)); return }
+    let shares = n.shares(if n.beside { area.w } else { area.h })
+    let at: u64 = 0
+    for i in 0..n.kids.len() {
+        let s = shares[i]
+        n.kids[i].lay(if n.beside { Box.at(area.x + at, area.y, s, area.h) } else { Box.at(area.x, area.y + at, area.w, s) }, mut out)
+        at += s + (if n.beside { 1 } else { 0 })
+    }
+}
+
+fn Split.fits(n: Split, w: u64, h: u64) -> bool { n.least(true) <= w && n.least(false) <= h }
+
+/// Divides pane `id`: `new` goes before it. False if `id` is not in here.
+fn Split.divide(mut n: Split, id: u64, new: u64, beside: bool) -> bool {
+    if n.is_pane() {
+        if n.pane != id { return false }
+        n = Split { beside, size: n.size, kids: [Split { pane: new }, Split { pane: id }] }
+        return true
+    }
+    for i in 0..n.kids.len() { if n.kids[i].divide(id, new, beside) { return true } }
+    false
+}
+
+/// Takes pane `id` out. What is left needs `tidy`.
+fn Split.drop(mut n: Split, id: u64) {
+    n.kids.retain({ k => !(k.is_pane() && k.pane == id) })
+    for i in 0..n.kids.len() { n.kids[i].drop(id) }
+}
+
+/// No division of one, and none inside another that goes the same way.
+fn Split.tidy(n: Split) -> Split {
+    if n.is_pane() { return n.clone() }
+    let kids: Vec<Split> = []
+    for k in n.kids {
+        let x = k.tidy()
+        if x.is_pane() || x.beside != n.beside { kids.push(move x) } else { for y in x.kids { kids.push(y.clone()) } }
+    }
+    if kids.len() == 1 { return kids[0].clone() }
+    Split { beside: n.beside, size: n.size, kids }
+}
+
+/// How many panes it has side by side, or on top of each other.
+fn Split.count(n: Split, beside: bool) -> u64 {
+    if n.is_pane() { return 1 }
+    let sum: u64 = 0
+    let most: u64 = 0
+    for k in n.kids { let x = k.count(beside); sum += x; most = std.num.max(most, x) }
+    if n.beside == beside { sum } else { most }
+}
+
+/// Gives every pane the same room.
+fn Split.even(mut n: Split) {
+    for i in 0..n.kids.len() {
+        let c = n.kids[i].count(n.beside)
+        n.kids[i].size = c
+        n.kids[i].even()
+    }
+}
+
+fn Split.swap(mut n: Split, a: u64, b: u64) {
+    if n.is_pane() { n.pane = if n.pane == a { b } else if n.pane == b { a } else { n.pane }; return }
+    for i in 0..n.kids.len() { n.kids[i].swap(a, b) }
+}
+
+/// Gives pane `id` more or less room at the cost of the ones after it, then the ones before it.
+/// `k` is one of vim's `+ - < > _ |`. False if it has none beside it that way.
+fn Split.resize(mut n: Split, id: u64, k: str, by: u64, w: u64, h: u64) -> bool {
+    if n.is_pane() { return false }
+    let beside = k == "<" || k == ">" || k == "|"
+    let shares = n.shares(if n.beside { w } else { h })
+    let i: u64 = 0
+    while i < n.kids.len() {
+        let inside: Vec<u64> = []
+        n.kids[i].panes(mut inside)
+        if inside.contains(id) { break }
+        i += 1
+    }
+    if i == n.kids.len() { return false }
+    if n.kids[i].resize(id, k, by, if n.beside { shares[i] } else { w }, if n.beside { h } else { shares[i] }) { return true }
+    if n.beside != beside { return false }
+    let now = shares[i]
+    let least = n.kids[i].least(beside)
+    let want = match k {
+        "+" | ">" => now + std.num.max(by, 1),
+        "-" | "<" => now - std.num.min(now, std.num.max(by, 1)),
+        _ => if by == 0 { FAR } else { by + (if beside { 0 } else { 1 }) },
+    }
+    want = std.num.max(want, least)
+    let last = n.kids.len() - 1
+    if want < now {
+        shares[if i < last { i + 1 } else { i - 1 }] += now - want
+        shares[i] = want
+    } else {
+        let need = want - now
+        for step in 1..n.kids.len() {
+            // The next ones in order, then back from the one before.
+            let j = if i + step <= last { i + step } else { last - step }
+            let take = std.num.min(need, shares[j] - n.kids[j].least(beside))
+            shares[j] -= take
+            shares[i] += take
+            need -= take
+        }
+    }
+    for j in 0..n.kids.len() { n.kids[j].size = shares[j] }
+    true
+}
+
+// --- Which pane is where ---
+
+pub fn Editor.is_split(e: Editor) -> bool { !e.panes.root.is_pane() }
+
+fn Editor.pane_list(e: Editor) -> Vec<u64> { let out: Vec<u64> = []; e.panes.root.panes(mut out); out }
+
+/// The panes on a screen with `w` by `h` cells for them. Without enough room for all of them
+/// there is only the one with the keys.
+fn Editor.pane_boxes(e: Editor, w: u64, h: u64) -> Vec<(u64, Box)> {
+    if !e.is_split() || !e.panes.root.fits(w, h) { return [(e.panes.on, Box.at(0, 0, w, h))] }
+    let out: Vec<(u64, Box)> = []
+    e.panes.root.lay(Box.at(0, 0, w, h), mut out)
+    out
+}
+
+/// The file that pane `id` shows, by its place in `bufs`.
+fn Editor.pane_file(e: Editor, id: u64) -> u64 {
+    if id == e.panes.on { return e.at }
+    e.bufs.find_index({ b => b.rests.any({ r => r.pane == id }) }) ?? e.at
+}
+
+/// The other files on screen.
+fn Editor.other_files(e: Editor) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !e.is_split() { return out }
+    for i in 0..e.bufs.len() { if i != e.at && !e.bufs[i].rests.is_empty() { out.push(i) } }
+    out
+}
+
+fn Buffer.rest(b: Buffer, pane: u64) -> Rest { Rest { pane, cur: b.cur, want: b.want, top: b.top, left: b.left } }
+
+fn Buffer.take_place(mut b: Buffer, r: Rest) { b.cur = r.cur; b.want = r.want; b.top = r.top; b.left = r.left }
+
+/// Goes to where pane `id` rests, and answers where the buffer was.
+fn Buffer.wake(mut b: Buffer, id: u64) -> Rest {
+    let was = b.rest(id)
+    if b.rests.find_index({ r => r.pane == id }) is .Some(i) { let r = b.rests[i]; b.take_place(r); let _ = try b.rests.remove(i) }
+    b.clamp(false)
+    was
+}
+
+/// Lets pane `was.pane` rest where the buffer is now, and goes back to `was`.
+fn Buffer.lull(mut b: Buffer, was: Rest) {
+    let r = b.rest(was.pane)
+    b.rests.push(r)
+    b.take_place(was)
+}
+
+/// The text changed: `del` lines from `at` became `put`. Resting panes stay on their lines.
+fn Buffer.shift_rests(mut b: Buffer, at: u64, del: u64, put: u64) {
+    for i in 0..b.rests.len() {
+        let r = b.rests[i]
+        r.cur.r = shifted_row(r.cur.r, at, del, put)
+        r.top = shifted_row(r.top, at, del, put)
+        b.rests[i] = r
+    }
+}
+
+fn shifted_row(r: u64, at: u64, del: u64, put: u64) -> u64 {
+    if r >= at + del { r + put - del } else if r < at + put { r } else { at + put - std.num.min(put, 1) }
+}
+
+// --- Commands ---
+
+/// Ends what goes on in the pane with the keys before another one gets them.
+fn Editor.settle_pane(mut e: Editor) {
+    e.names = .None
+    e.sign = .None
+    e.leaving = 0
+    if e.mode == Mode.Insert { e.insert_key("Esc"); e.keep_change() }
+    e.mode = Mode.Normal
+    e.flash = .None
+    e.detail = .None
+    e.about.clear()
+}
+
+pub fn Editor.go_pane(mut e: Editor, id: u64) {
+    if id == e.panes.on || !e.pane_list().contains(id) { return }
+    e.settle_pane()
+    let to = e.pane_file(id)
+    let r = e.bufs[e.at].rest(e.panes.on)
+    e.bufs[e.at].rests.push(r)
+    e.git_turn(to)
+    let _ = e.bufs[to].wake(id)
+    e.panes.last = e.panes.on
+    e.panes.on = id
+}
+
+/// Divides the pane with the keys. The new one shows the same place and gets the keys.
+fn Editor.split_pane(mut e: Editor, beside: bool) -> bool {
+    let id = e.panes.next
+    let root = e.panes.root.clone()
+    let _ = root.divide(e.panes.on, id, beside)
+    root = root.tidy()
+    if !root.fits(e.panes.w, e.panes.h) { e.say("No room for another pane", Tone.Bad); return false }
+    root.even()
+    e.settle_pane()
+    let r = e.bufs[e.at].rest(e.panes.on)
+    e.bufs[e.at].rests.push(r)
+    e.panes = Panes { root: move root, on: id, last: e.panes.on, next: id + 1, w: e.panes.w, h: e.panes.h }
+    true
+}
+
+/// `:sp`, `:vs` and `:new`: a new pane with `path` in it, or with a new file.
+pub fn Editor.split_with(mut e: Editor, beside: bool, path: str, fresh: bool) needs { std.sys.Fs } {
+    if !e.split_pane(beside) { return }
+    if !path.is_empty() && !e.open_place(path) { let (msg, tone) = (e.msg.clone(), e.tone.clone()); e.close_pane(); e.say(msg, tone) }
+    if fresh { e.bufs.push(Buffer.from_text("", "")); e.at = e.bufs.len() - 1 }
+}
+
+/// Closes the pane with the keys and leaves its file open.
+pub fn Editor.close_pane(mut e: Editor) {
+    if !e.is_split() { e.say("This is the only pane", Tone.Plain); return }
+    let id = e.panes.on
+    let list = e.pane_list()
+    let i = list.find_index({ x => x == id }) ?? 0
+    e.go_pane(if e.panes.last != id && list.contains(e.panes.last) { e.panes.last } else if i > 0 { list[i - 1] } else { list[1] })
+    e.drop_pane(id)
+    e.panes.last = e.panes.on
+}
+
+/// Takes away pane `id`, which rests.
+fn Editor.drop_pane(mut e: Editor, id: u64) {
+    for j in 0..e.bufs.len() { e.bufs[j].rests.retain({ r => r.pane != id }) }
+    e.panes.root.drop(id)
+    e.panes.root = e.panes.root.tidy()
+    e.panes.root.even()
+}
+
+/// Closes every pane but the one with the keys.
+fn Editor.only_pane(mut e: Editor) {
+    for j in 0..e.bufs.len() { e.bufs[j].rests.clear() }
+    e.panes.root = Split { pane: e.panes.on }
+    e.panes.last = e.panes.on
+}
+
+/// The pane next to the one with the keys in direction `k`, at the height or column of the cursor.
+fn Editor.pane_beside(e: Editor, k: str) -> Option<u64> {
+    let boxes = e.pane_boxes(e.panes.w, e.panes.h)
+    let list = e.pane_list()
+    let i = list.find_index({ x => x == e.panes.on }) ?? 0
+    // Too small to show more than one, so any order is as good.
+    if boxes.len() < list.len() { return if k == "h" || k == "k" { if i > 0 { .Some(list[i - 1]) } else { .None } } else { list.get_cloned(i + 1) } }
+    let me = boxes[i].1
+    let b: view Buffer = e.bufs[e.at]
+    let y = me.y + std.num.min(b.cur.r - std.num.min(b.cur.r, b.top), me.h - 1)
+    let col = gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c)
+    let x = me.x + std.num.min(col - std.num.min(col, b.left), me.w - 1)
+    for (id, p) in boxes {
+        let there = match k {
+            "h" => p.x + p.w + 1 == me.x && y >= p.y && y < p.y + p.h,
+            "l" => p.x == me.x + me.w + 1 && y >= p.y && y < p.y + p.h,
+            "k" => p.y + p.h == me.y && x >= p.x && x <= p.x + p.w,
+            _ => p.y == me.y + me.h && x >= p.x && x <= p.x + p.w,
+        }
+        if there { return .Some(id) }
+    }
+    .None
+}
+
+/// The key after `Ctrl w` as this file knows it, or nothing. Vim takes most with Ctrl held, too.
+pub fn pane_key(k: str) -> Option<str> {
+    let x = match k { "Left" | "BS" => "h", "Down" => "j", "Up" => "k", "Right" => "l", _ => if k.starts_with("C-") { k[2..k.len()].clone() } else { k.clone() } }
+    if x.len() == 1 && "svnqcowWptbhjklHJKLx=+-<>_|".contains(x) { .Some(x) } else { .None }
+}
+
+/// Does what `k` does after `Ctrl w` in vim, `n` times or with that size.
+pub fn Editor.pane(mut e: Editor, k: str, n: u64) needs { std.sys.Fs } {
+    if e.git_on() { return }
+    let id = e.panes.on
+    let list = e.pane_list()
+    let i = list.find_index({ x => x == id }) ?? 0
+    match k {
+        "s" | "v" => { let _ = e.split_pane(k == "v"); return },
+        "n" => { e.split_with(false, "", true); return },
+        "q" => { e.run(Cmd.Leave); return },
+        "c" => { e.close_pane(); return },
+        "=" => { e.panes.root.even(); return },
+        _ => (),
+    }
+    if list.len() == 1 { e.say("This is the only pane", Tone.Plain); return }
+    match k {
+        "o" => e.only_pane(),
+        "h" | "j" | "k" | "l" => for _ in 0..std.num.clamp(n, 1, list.len()) { if e.pane_beside(k) is .Some(to) { e.go_pane(to) } else { break } },
+        "w" => e.go_pane(if n > 0 { list[std.num.min(n, list.len()) - 1] } else { list[(i + 1) % list.len()] }),
+        "W" => e.go_pane(if n > 0 { list[std.num.min(n, list.len()) - 1] } else { list[(i + list.len() - 1) % list.len()] }),
+        "p" => e.go_pane(e.panes.last),
+        "t" => e.go_pane(list[0]),
+        "b" => e.go_pane(list[list.len() - 1]),
+        "x" => {
+            // As in vim, the keys stay in this place on the screen.
+            let to = list[if i + 1 < list.len() { i + 1 } else { i - 1 }]
+            e.panes.root.swap(id, to)
+            e.go_pane(to)
+        },
+        "H" | "J" | "K" | "L" => {
+            let rest = e.panes.root.clone()
+            rest.drop(id)
+            let kids: Vec<Split> = if k == "H" || k == "K" { [Split { pane: id }, move rest] } else { [move rest, Split { pane: id }] }
+            let root = (Split { beside: k == "H" || k == "L", kids }).tidy()
+            if !root.fits(e.panes.w, e.panes.h) { e.say("No room for the panes that way", Tone.Bad); return }
+            root.even()
+            e.panes.root = move root
+        },
+        _ => { let (w, h) = (e.panes.w, e.panes.h); if e.panes.root.fits(w, h) { let _ = e.panes.root.resize(id, k, n, w, h) } },
+    }
+}
+
+// --- How they look ---
+
+/// The line under a pane that names its file.
+fn draw_pane_name(mut g: terminal.Grid, e: Editor, i: u64, p: Box, on: bool, hue: u32, t: Theme) {
+    let b: view Buffer = e.bufs[i]
+    let l = Line { y: p.y + p.h - 1, end: p.x + p.w, bg: if on { mix(t.mantle, hue, 22) } else { t.mantle } }
+    fill(mut g, p.x, l.y, p.w, 1, l.bg)
+    let place = "${b.cur.r + 1}:${display_col(b.line(), b.cur.c) + 1}"
+    let at = l.end - std.num.min(p.w, place.len() + 1)
+    let room = at - std.num.min(at, p.x + 4)
+    let x = put(mut g, l, p.x + 1, shorten_front(b.name(), room), if on { hue } else { t.of(Ink.Sub) }, if on { Face.Bold } else { Face.Plain })
+    if b.dirty() { let _ = put(mut g, l, x, " ●", t.of(Ink.Peach)) }
+    let _ = put(mut g, l, at, place, t.of(if on { Ink.Text } else { Ink.Dim }))
+}
+
+/// A pane without the keys, and the column on the left of it.
+fn draw_resting(mut g: terminal.Grid, mut e: Editor, id: u64, p: Box, hue: u32, t: Theme) {
+    let i = e.pane_file(id)
+    let home = e.at
+    e.git_turn(i)
+    let was = e.bufs[i].wake(id)
+    let area = Box.at(p.x, p.y, p.w, p.h - 1)
+    e.bufs[i].follow(area.w, area.h, false, e.set)
+    e.bufs[i].know_states(e.langs, e.bufs[i].top + area.h)
+    if i != home { e.bufs[i].check(false, false); e.git_compare() }
+    let b: view Buffer = e.bufs[i]
+    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, find: if e.search.on { e.search.q.clone() } else { "" }, here: Pos { r: FAR, c: 0 }, curly: e.curly }, t)
+    draw_marks(mut g, e, area, t)
+    draw_pane_name(mut g, e, i, p, false, hue, t)
+    e.bufs[i].lull(was)
+    e.git_turn(home)
+}
+
+/// The columns between panes.
+fn draw_pane_edges(mut g: terminal.Grid, boxes: Vec<(u64, Box)>, t: Theme) {
+    for (_, p) in boxes {
+        if p.x == 0 { continue }
+        for y in p.y..p.y + p.h { let _ = put(mut g, Line { y, end: p.x, bg: t.mantle }, p.x - 1, "│", t.surf1) }
+    }
+}
+
+/// The pane at cell (`x`, `y`) and its box, with `w` by `h` cells for all of them.
+fn Editor.pane_at(e: Editor, x: u64, y: u64, w: u64, h: u64) -> (u64, Box) {
+    let boxes = e.pane_boxes(w, h)
+    for (id, p) in boxes { if x <= p.x + p.w && x >= p.x && y >= p.y && y < p.y + p.h { return (id, p) } }
+    boxes[0]
+}

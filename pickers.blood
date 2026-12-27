@@ -211,6 +211,21 @@ fn all_digits(q: str) -> bool {
     true
 }
 
+/// Vim's longer names for some commands.
+fn short_name(q: str) -> str { match q { "split" => "sp", "vsplit" | "vsp" => "vs", "close" => "clo", "only" => "on", _ => "" } }
+
+/// `sp name` and its kin, which open a file in a new pane.
+fn split_command(q: str) -> Option<(str, Cmd)> {
+    if q == "vnew" || q == "vne" { return .Some(("New file in a new pane on the left", Cmd.Split { beside: true, path: "", fresh: true })) }
+    let i = q.find(" ") ?? q.len()
+    if i == q.len() { return .None }
+    let word = q[0..i].clone()
+    let path = q[i..q.len()].trim()
+    let beside = word == "vs" || word == "vsp" || word == "vsplit" || word == "vnew"
+    if !beside && word != "sp" && word != "split" && word != "new" { return .None }
+    .Some(("Open $path in a new pane ${if beside { "on the left" } else { "above" }}", Cmd.Split { beside, path, fresh: false }))
+}
+
 fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     let q = typed.trim()
     let out: Vec<Item> = []
@@ -234,6 +249,7 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     }
     if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
     if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
+    if split_command(q) is .Some((title, cmd)) { out.push(Item { title, cmd }); return out }
     if q.starts_with("!") {
         let line = q[1..q.len()].trim()
         if line.is_empty() || line == "!" {
@@ -252,7 +268,7 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
         let fits = e.has_command(i)
         titles.push(if fits { c.title.clone() } else { "" })
         if q.is_empty() || (exact != FAR && !fits) { continue }
-        if c.ex == q || (q == "x" && c.ex == "wq") || (c.cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
+        if c.ex == q || (!c.ex.is_empty() && c.ex == short_name(q)) || (q == "x" && c.ex == "wq") || (c.cmd is Cmd.Settings && (q == "set" || q.starts_with("set ") || q == "config")) { exact = i }
     }
     if exact != FAR { out.push(command_item(e.command(exact), [])) }
     let m = fuzzy.Matcher.new(.Smart)
