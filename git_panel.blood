@@ -412,6 +412,8 @@ fn Editor.git_commit_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             _ => if is_escape(k) || k == "q" { e.git_close(); e.say("Not committed. The text waits in ${e.keys_for("git_commit")}", Tone.Plain); return },
         }
     }
+    // Labels are for the text on the screen.
+    if k == "s" && e.keys.len() > 0 && e.keys[e.keys.len() - 1] == "g" { e.drop_keys(); return }
     let view = e.git.view
     e.git.view = View.None
     let at = e.note_in()

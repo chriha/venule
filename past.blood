@@ -1,0 +1,233 @@
+/// The undo history as a list: every state the text was in, also those that undoing and then
+/// typing something else left behind.
+namespace venule
+
+/// Steps that lead away from state `at`, like `Buffer.redo` with the first one last. They were
+/// undone, and then something else was typed there.
+pub struct Limb { pub at: u64, pub steps: Vec<Step> }
+
+/// One state of the text, and the step that led to it.
+pub struct State {
+    pub ver: u64,
+    /// Seconds since 1970, or 0 for the state the file was opened in.
+    pub when: u64 = 0,
+    pub add: u64 = 0,
+    pub del: u64 = 0,
+    /// The first line that changed.
+    pub text: str = "",
+    /// Neither `u` nor `Ctrl r` get there from the state the text is in.
+    pub off: bool = false,
+}
+
+/// Before the text changes: what was undone stays reachable.
+fn Buffer.keep_undone(mut b: Buffer) {
+    if b.redo.is_empty() { return }
+    let steps = std.mem.take(mut b.redo)
+    b.limbs.push(Limb { at: b.ver, steps })
+}
+
+/// Brings the text to state `ver`. False if it is not known.
+pub fn Buffer.go_state(mut b: Buffer, ver: u64) -> bool {
+    loop {
+        if b.ver == ver { return true }
+        if b.undo.any({ s => s.ver == ver && !s.edits.is_empty() }) { while b.ver != ver { if !b.travel(false) { return false } }; return true }
+        if b.redo.any({ s => s.ver == ver && !s.edits.is_empty() }) { while b.ver != ver { if !b.travel(true) { return false } }; return true }
+        let .Some(i) = b.limbs.find_index({ x => x.steps.any({ s => s.ver == ver && !s.edits.is_empty() }) }) else { return false }
+        // To where it leaves first. That state is older, so this ends.
+        let at = b.limbs[i].at
+        if b.ver != at { if at >= ver || !b.go_state(at) { return false }; continue }
+        let limb = b.limbs[i].clone()
+        let _ = try b.limbs.remove(i)
+        b.keep_undone()
+        b.redo = limb.steps.clone()
+    }
+}
+
+/// When the steps were made that have no time yet.
+fn Editor.date_steps(mut e: Editor) {
+    let now = e.now
+    for j in 0..e.bufs.len() {
+        let i = e.bufs[j].undo.len()
+        while i > 0 && e.bufs[j].undo[i - 1].when == 0 { i -= 1; e.bufs[j].undo[i].when = std.num.max(now, 1) }
+    }
+}
+
+/// What the edits of the step come to, from the top: typing `{`, Enter and `x` is one change.
+/// Counted in the lines after the step.
+fn Step.net(s: Step) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for x in s.edits {
+        let end = x.at + x.old.len()
+        // The ones it touches are `from..to`.
+        let to = out.len()
+        while to > 0 && out[to - 1].at > end { to -= 1 }
+        let from = to
+        while from > 0 && out[from - 1].at + out[from - 1].new.len() >= x.at { from -= 1 }
+        for i in to..out.len() { let at = out[i].at + x.new.len() - x.old.len(); out[i].at = at }
+        if from == to {
+            let _ = try out.insert(to, x.clone())
+            continue
+        }
+        // What was there before all of them, and what is there after this one.
+        let start = std.num.min(x.at, out[from].at)
+        let old: Vec<str> = []
+        let new: Vec<str> = []
+        let r = start
+        for i in from..to {
+            // Lines between two changes are the same before and after, and this edit has them.
+            while r < out[i].at { old.push(x.old[r - x.at].clone()); r += 1 }
+            for l in out[i].old { old.push(l.clone()) }
+            r += out[i].new.len()
+        }
+        while r < end { old.push(x.old[r - x.at].clone()); r += 1 }
+        let first: view Edit = out[from]
+        for k in first.at..x.at { new.push(first.new[k - first.at].clone()) }
+        for l in x.new { new.push(l.clone()) }
+        let last: view Edit = out[to - 1]
+        for k in end..std.num.max(last.at + last.new.len(), end) { new.push(last.new[k - last.at].clone()) }
+        let one = Edit { at: start, old: move old, new: move new }
+        for _ in from..to { let _ = try out.remove(from) }
+        let _ = try out.insert(from, move one)
+    }
+    out
+}
+
+/// How many lines are the same at the start and at the end of both sides.
+fn Edit.ends(x: Edit) -> (u64, u64) {
+    let (n, m) = (x.old.len(), x.new.len())
+    let most = std.num.min(n, m)
+    let a: u64 = 0
+    while a < most && x.old[a] == x.new[a] { a += 1 }
+    let z: u64 = 0
+    while z < most - a && x.old[n - 1 - z] == x.new[m - 1 - z] { z += 1 }
+    (a, z)
+}
+
+/// State `ver`, which the step led to.
+fn Step.state(s: Step, ver: u64, off: bool) -> State {
+    let out = State { ver, when: s.when, off }
+    for x in s.net() {
+        let (n, m) = (x.old.len(), x.new.len())
+        let (a, z) = x.ends()
+        out.del += n - a - z
+        out.add += m - a - z
+        if out.text.is_empty() { for i in a..m - z { if !is_blank(x.new[i]) { out.text = shorten(x.new[i].trim(), 200); break } } }
+        if out.text.is_empty() { for i in a..n - z { if !is_blank(x.old[i]) { out.text = shorten(x.old[i].trim(), 200); break } } }
+    }
+    out
+}
+
+/// Whether `q` is in a line that the step took away or brought.
+fn Step.holds(s: Step, q: str) -> bool {
+    for x in s.net() {
+        let (a, z) = x.ends()
+        for i in a..x.old.len() - z { if find_in(x.old[i], q, 0) != FAR { return true } }
+        for i in a..x.new.len() - z { if find_in(x.new[i], q, 0) != FAR { return true } }
+    }
+    false
+}
+
+/// The states whose step has `q` in it, the newest first. The state the file was opened in has
+/// no step, so it is only there without a `q`.
+fn Buffer.states(b: Buffer, q: str) -> Vec<State> {
+    let out: Vec<State> = []
+    let n = b.undo.len()
+    let after = b.ver
+    let i = n
+    while i > 0 {
+        i -= 1
+        let s: view Step = b.undo[i]
+        if s.edits.is_empty() { continue }
+        if q.is_empty() || s.holds(q) { out.push(s.state(after, false)) }
+        after = s.ver
+    }
+    if q.is_empty() { out.push(State { ver: after }) }
+    for s in b.redo { if !s.edits.is_empty() && (q.is_empty() || s.holds(q)) { out.push(s.state(s.ver, false)) } }
+    for x in b.limbs { for s in x.steps { if !s.edits.is_empty() && (q.is_empty() || s.holds(q)) { out.push(s.state(s.ver, true)) } } }
+    out.sort_by({ x, y => if x.ver > y.ver { .Less } else if x.ver < y.ver { .Greater } else { .Equal } })
+    out
+}
+
+/// The step that led to state `ver`.
+fn Buffer.step_to(b: Buffer, ver: u64) -> Option<Step> {
+    let after = b.ver
+    let i = b.undo.len()
+    while i > 0 {
+        i -= 1
+        if b.undo[i].edits.is_empty() { continue }
+        if after == ver { return .Some(b.undo[i].clone()) }
+        after = b.undo[i].ver
+    }
+    for s in b.redo { if s.ver == ver && !s.edits.is_empty() { return .Some(s.clone()) } }
+    for x in b.limbs { for s in x.steps { if s.ver == ver && !s.edits.is_empty() { return .Some(s.clone()) } } }
+    .None
+}
+
+pub fn Editor.open_past(mut e: Editor) needs { std.sys.Fs } {
+    e.date_steps()
+    let b: view Buffer = e.bufs[e.at]
+    if b.limbs.is_empty() && !b.undo.any({ s => !s.edits.is_empty() }) && !b.redo.any({ s => !s.edits.is_empty() }) { e.say("Nothing has changed in this file yet", Tone.Plain); return }
+    e.open_over(Kind.Past)
+}
+
+pub fn Editor.go_past(mut e: Editor, ver: u64) {
+    let i = e.at
+    if e.bufs[i].ver == ver { return }
+    if !e.bufs[i].go_state(ver) { e.say("This state is gone", Tone.Bad); return }
+    e.clamp()
+    e.set_want()
+    let when = if e.bufs[i].step_to(ver) is .Some(s) { s.when } else { 0 }
+    e.say(if when == 0 { "The text as it was opened" } else { "The text from ${ago(e.now, when)}" }, Tone.Good)
+}
+
+/// The rows that show what the chosen step changed.
+fn Editor.past_rows(e: Editor, ver: u64, most: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let b: view Buffer = e.bufs[e.at]
+    let .Some(s) = b.step_to(ver) else { return out }
+    for x in s.net() {
+        let (old, new) = (Buffer { path: "", lines: x.old.clone() }, Buffer { path: "", lines: x.new.clone() })
+        for h in hunks_of(old, new) {
+            if !out.is_empty() { out.push(Row { side: .Head, b: x.at + h.b }) }
+            for k in 0..h.an + h.bn {
+                if out.len() >= most { return out }
+                let first = k < h.an
+                let p = if first { k } else { k - h.an }
+                let ((oa, oz), (na, nz)) = if p < std.num.min(h.an, h.bn) { hot_parts(old.lines[h.a + p], new.lines[h.b + p]) } else { ((0u64, 0u64), (0u64, 0u64)) }
+                out.push(if first { Row { side: .Old, a: x.at + h.a + p, text: old.lines[h.a + p].clone(), hot: oa, hot_end: oz, lang: b.lang } }
+                    else { Row { side: .New, b: x.at + h.b + p, text: new.lines[h.b + p].clone(), hot: na, hot_end: nz, lang: b.lang } })
+            }
+        }
+    }
+    out
+}
+
+/// One state: a dot on the line that `u` and `Ctrl r` move along, or beside it.
+fn draw_state(mut g: terminal.Grid, e: Editor, s: State, l: Line, x0: u64, t: Theme) {
+    let b: view Buffer = e.bufs[e.at]
+    let here = s.ver == b.ver
+    let x = put(mut g, l, x0 + 1, if s.off { "│ ○" } else if here { "●" } else { "○" }, t.of(if here { Ink.Peach } else { Ink.Dim }), Face.Bold)
+    x = std.num.max(x, x0 + 4) + 1
+    let end = l.end - 1
+    let tag = if here { "now" } else if s.ver == b.saved && !b.path.is_empty() { "saved" } else { "" }
+    if !tag.is_empty() { end -= tag.len(); let _ = put(mut g, l, end, tag, t.of(if here { Ink.Peach } else { Ink.Green })); end -= 1 }
+    let l = Line { y: l.y, end, bg: l.bg }
+    if s.when == 0 { let _ = put(mut g, l, x, "as it was opened", t.of(Ink.Sub)); return }
+    let _ = put(mut g, l, x, ago(e.now, s.when), t.of(Ink.Sub))
+    x += 16
+    let n = x
+    if s.add > 0 { n = put(mut g, l, n, "+${s.add} ", t.of(Ink.Green)) }
+    if s.del > 0 { let _ = put(mut g, l, n, "−${s.del}", t.of(Ink.Red)) }
+    x += 9
+    if x < end { let _ = put(mut g, l, x, shorten(if s.add + s.del == 0 { "the same text in the end" } else if s.text.is_empty() { "only space" } else { s.text }, end - x), t.of(if s.off { Ink.Sub } else { Ink.Text })) }
+}
+
+fn draw_past(mut g: terminal.Grid, e: Editor, ver: u64, area: Box, t: Theme) {
+    fill(mut g, area.x, area.y, area.w, area.h, t.base)
+    let rows = e.past_rows(ver, area.h)
+    let high: u64 = 1
+    for r in rows { high = std.num.max(high, std.num.max(r.a, r.b) + 1) }
+    let digits = std.num.max(digits_of(high), 3)
+    if rows.is_empty() { let _ = put(mut g, Line { y: area.y, end: area.x + area.w, bg: t.base }, area.x + 2, "Nothing changed yet", t.of(Ink.Dim)) }
+    for i in 0..rows.len() { draw_row(mut g, e.langs, area, area.y + i, rows[i], digits, false, false, t) }
+}

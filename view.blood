@@ -128,6 +128,7 @@ fn Editor.plain_hints(e: Editor) -> Hints {
             .Problems => Hints { items: [("Enter", "go there"), ("↑ ↓", "move"), ("Esc", "close")] },
             .Search => Hints { items: [("Enter", "keep"), ("Esc", "go back")] },
             .Ask => Hints { items: [("Enter", "go on"), ("Esc", "cancel")] },
+            .Past => Hints { items: [("Enter", "go back to this"), ("↑ ↓", "move"), ("Esc", "close")] },
             .Branches => Hints { items: [("Enter", "switch"), ("↑ ↓", "move"), ("Esc", "close")] },
             .Pick => Hints { items: [("Enter", "choose"), ("↑ ↓", "move"), ("Esc", "cancel")] },
             .Commands => Hints { items: [("Enter", "run"), ("↑ ↓", "move"), ("Esc", "close")] },
@@ -153,7 +154,7 @@ fn Editor.plain_hints(e: Editor) -> Hints {
         return Hints { items }
     }
     let shown: Vec<str> = []
-    for k in e.keys { shown.push(if k == " " { "Space" } else { k.clone() }) }
+    for k in e.keys { shown.push(if k == " " { "Space" } else if is_target(k) { target_again(k)[1..target_again(k).len()].clone() } else { k.clone() }) }
     let title = std.text.join(shown, " ")
     // `ys` waits for a motion too.
     let ys = e.op == "y" && e.keys.contains("s")
@@ -168,7 +169,12 @@ fn Editor.plain_hints(e: Editor) -> Hints {
             ("f", "to a character"), ("%", "matching bracket"), ("n", "next match"), if (e.op == "y" || e.op == "c" || e.op == "d") && !ys { ("s", "surround") } else { ("'", "line of a mark") }] },
         .Object => return Hints { title, head: "${if name.is_empty() { "Select" } else { name }} ${if e.around { "around" } else { "inside" }}…", panel: true, items: [
             ("w", "word"), ("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), ("(", "parentheses"), ("[", "square brackets"), ("{", "curly brackets"), ("p", "paragraph")] },
-        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses"), ("c", "comment")] } else { [("g", "first line")] } },
+        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("s", "text on the screen"), ("g", "first line"), ("d", "definition"), ("r", "uses"), ("c", "comment")] } else { [("s", "text on the screen"), ("g", "first line")] } },
+        .Label => {
+            let q = if e.labels is .Some(x) { x.q.clone() } else { "" }
+            if q.is_empty() { return Hints { title, head: "Type the start of what you want to get to", items: [("Esc", "cancel")] } }
+            return Hints { title: "$title $q", head: "Type on, or the label", items: [("Enter", "the next one"), ("Backspace", "delete"), ("Esc", "cancel")] }
+        },
         .Next => return Hints { title, head: "Next…", items: [("d", "problem"), ("h", "change")] },
         .Previous => return Hints { title, head: "Previous…", items: [("d", "problem"), ("h", "change")] },
         .Pane => {
@@ -311,6 +317,8 @@ struct Look {
     /// Lines with two sides in them, and who comes first there.
     clashes: Vec<Clash> = [],
     flip: bool = false,
+    /// All of it in one pale colour, behind labels.
+    pale: bool = false,
 }
 
 fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: Theme) {
@@ -359,11 +367,11 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
             let code: u32 = first.to_u32()
             if first >= 128 { let d = std.text.decode_char(s, c); len = d.len; code = d.c.to_u64().to_u32() }
             let w = cells(code, x)
-            let fg = t.of(segs[seg].ink)
+            let fg = t.of(if k.pale { Ink.Dim } else { segs[seg].ink })
             let bg = ground
             while hit < k.found.len() && (k.found[hit].0 < r || (k.found[hit].0 == r && c >= k.found[hit].1.z)) { hit += 1 }
             if hit < k.found.len() && k.found[hit].0 == r && c >= k.found[hit].1.a {
-                if k.here == (Pos { r, c: k.found[hit].1.a }) { bg = t.of(Ink.Peach); fg = t.crust } else { bg = mix(t.base, t.of(Ink.Yellow), 35) }
+                if k.here == (Pos { r, c: k.found[hit].1.a }) { bg = t.of(Ink.Peach); fg = t.crust } else { bg = mix(t.base, t.of(Ink.Yellow), 35); if k.pale { fg = t.of(Ink.Text) } }
             }
             if c >= ma && c < mz { bg = k.mark }
             if x >= k.left && x + w <= k.left + tw {
@@ -467,7 +475,9 @@ fn draw_list(mut g: terminal.Grid, e: Editor, o: Over, area: Box, hue: u32, t: T
         if k >= o.items.len() { break }
         let bg = if k == o.sel { mix(t.mantle, hue, 22) } else { t.mantle }
         if k == o.sel { fill(mut g, area.x, low - i, area.w, 1, bg) }
-        draw_item(mut g, e, o, o.items[k], Line { y: low - i, end: area.x + area.w, bg }, area.x, t)
+        let l = Line { y: low - i, end: area.x + area.w, bg }
+        if o.kind == Kind.Past { if k < e.states.len() { draw_state(mut g, e, e.states[k], l, area.x, t) }; continue }
+        draw_item(mut g, e, o, o.items[k], l, area.x, t)
     }
 }
 
@@ -481,6 +491,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, busy: bool, y: u64, hue: u32, t: T
         .Branches => "type part of a name, or a new one to create it",
         .Grep => "type text to find in every file",
         .Problems => "type part of a message or a file name",
+        .Past => "type text that came or went",
         .Places => "type part of a line or a file name",
         .Pick => if o.snips { "type part of a word" } else if o.plugin.is_empty() { "type part of a fix" } else { "type part of a name" },
         _ => "type a command, or :w  :42  :%s/old/new/g  :! ls",
@@ -701,15 +712,16 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     e.git_marks()
     let b: view Buffer = e.bufs[i]
     let visual = e.selecting() && !e.git_on()
+    let pale = e.labelling(e.panes.on)
     let k = Look {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
-        found: if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: b.cur,
+        found: if pale { e.label_hits(e.panes.on) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: if e.next_label() is .Some(l) { if l.pane == e.panes.on { l.at } else { b.cur } } else { b.cur }, pale,
         marked: if visual { .Some(e.selected()) } else { if e.snip_span() is .Some(s) { .Some(s) } else { e.flash } },
         say: e.mode == Mode.Normal && e.over is .None && e.review is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly, clashes: e.git.clashes.clone(), flip: e.git.op == "rebase",
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
-    if fresh { draw_start(mut g, e, y, t) } else { let text = Box.at(area.x + bw, area.y, area.w - bw, area.h); draw_text(mut g, e.langs, b, text, k, t); draw_marks(mut g, e, text, t); draw_authors(mut g, e, Box.at(area.x, area.y, bw, area.h), t) }
+    if fresh { draw_start(mut g, e, y, t) } else { let text = Box.at(area.x + bw, area.y, area.w - bw, area.h); draw_text(mut g, e.langs, b, text, k, t); draw_marks(mut g, e, text, t); draw_labels(mut g, e, b, e.panes.on, text, t); draw_authors(mut g, e, Box.at(area.x, area.y, bw, area.h), t) }
     if e.set.author && k.say && !fresh && b.problem_here() is .None {
         let end = area.x + area.w
         let x = area.x + gutter(b, e.set.numbers) + display_col(b.line(), FAR) - std.num.min(b.left, display_col(b.line(), FAR)) + 3
@@ -723,7 +735,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
 
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "${if e.shell.is_text() { "" } else { "! " }}${shorten(e.shell.line, w / 2)}" } else { "Files" }
-    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Branches => "Switch branch", .Pick => o.title.clone(), _ => "Open files" } }
+    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), .Branches => "Switch branch", .Past => "Undo history", .Pick => o.title.clone(), _ => "Open files" } }
     let reviewing = e.review is .Some(_) && e.over is .None && e.parting == Parting.No
     let git = e.git_on() && !reviewing && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
@@ -762,6 +774,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         let lw = if o.kind != Kind.Commands && o.kind != Kind.Pick && w >= 90 { w * 46 / 100 } else { w }
         if ph > 1 { draw_list(mut g, e, o, Box.at(0, y + 1, lw, ph - 1), hue, t) }
         if lw < w && ph > 1 && o.kind == Kind.Branches { draw_peek(mut g, e, Box.at(lw, y + 1, w - lw, ph - 1), t) }
+        else if lw < w && ph > 1 && o.kind == Kind.Past { if o.sel < e.states.len() { draw_past(mut g, e, e.states[o.sel].ver, Box.at(lw, y + 1, w - lw, ph - 1), t) } }
         else if lw < w && ph > 1 && o.sel < o.items.len() {
             let line = o.items[o.sel].line
             if o.preview is .Some(_) { o.preview = o.preview.take().map({ move p => p.ready(e.langs, line ?? 0, ph) }) }
@@ -877,9 +890,7 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         e.sign = .None
         if e.git_on() { e.git_close() }
         e.leaving = 0
-        e.keys.clear()
-        e.ask = Ask.Nothing
-        e.op = ""
+        e.drop_keys()
         if e.mode != Mode.Insert { e.mode = Mode.Normal }
         e.go_pane(id)
         // The line with the name only takes the keys to its pane.

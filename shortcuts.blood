@@ -13,7 +13,7 @@ pub struct Bind { pub keys: Vec<str>, pub at: u64 }
 
 // --- How shortcuts are written ---
 
-const KEY_NAMES: [(str, str); 12] = [("Space", " "), ("Enter", "Enter"), ("Tab", "Tab"), ("Backspace", "BS"), ("Delete", "Del"), ("Esc", "Esc"),
+const KEY_NAMES: [(str, str); 13] = [("Space", " "), ("Enter", "Enter"), ("Tab", "Tab"), ("Shift Tab", "S-Tab"), ("Backspace", "BS"), ("Delete", "Del"), ("Esc", "Esc"),
     ("Left", "Left"), ("Right", "Right"), ("Up", "Up"), ("Down", "Down"), ("Home", "Home"), ("End", "End")]
 
 /// The keys that `Space f f`, `Ctrl p`, `gd` or `F5` stand for, or what is wrong with it.
@@ -25,8 +25,8 @@ pub fn read_shortcut(s: str) -> Result<Vec<str>, str> {
         let w = word.clone()
         if held.is_empty() {
             let low = w.lower()
-            if low == "ctrl" || low == "alt" { held = if low == "ctrl" { "C-" } else { "A-" }; continue }
-            for (start, mod) in [("ctrl-", "C-"), ("ctrl+", "C-"), ("alt-", "A-"), ("alt+", "A-"), ("c-", "C-"), ("a-", "A-")] {
+            if low == "ctrl" || low == "alt" || low == "shift" { held = if low == "ctrl" { "C-" } else if low == "alt" { "A-" } else { "S-" }; continue }
+            for (start, mod) in [("ctrl-", "C-"), ("ctrl+", "C-"), ("alt-", "A-"), ("alt+", "A-"), ("shift-", "S-"), ("shift+", "S-"), ("c-", "C-"), ("a-", "A-")] {
                 if held.is_empty() && low.len() > start.len() && low.starts_with(start) { held = mod.clone(); w = w[start.len()..w.len()].clone() }
             }
         }
@@ -34,6 +34,12 @@ pub fn read_shortcut(s: str) -> Result<Vec<str>, str> {
         let key = ""
         for (name, k) in KEY_NAMES { if name.lower() == low { key = k.clone() } }
         if low.len() > 1 && low.starts_with("f") && all_digits(low[1..low.len()].clone()) { let n = std.text.parse_u64(low[1..low.len()]) ?? 0; if n >= 1 && n <= 12 { key = "F$n" } }
+        if held == "S-" {
+            if key != "Tab" { return .Err("Shift is only for Tab. Write a capital letter instead") }
+            out.push("S-Tab")
+            held = ""
+            continue
+        }
         if !held.is_empty() {
             if key.is_empty() && is_text(w) { key = w.clone() }
             if !is_text(key) { return .Err("${if held == "C-" { "Ctrl" } else { "Alt" }} needs a letter or a sign after it") }
@@ -47,7 +53,7 @@ pub fn read_shortcut(s: str) -> Result<Vec<str>, str> {
         for c in w.chars() { out.push(std.text.from_scalar(c.to_u64().to_u32())); n += 1 }
         if n > 2 { return .Err("there is no key called $w") }
     }
-    if !held.is_empty() { return .Err("${if held == "C-" { "Ctrl" } else { "Alt" }} needs a letter or a sign after it") }
+    if !held.is_empty() { return .Err("${if held == "C-" { "Ctrl" } else if held == "A-" { "Alt" } else { "Shift" }} needs a key after it") }
     if out.is_empty() { return .Err("it is empty") }
     if out.any({ k => is_escape(k) }) { return .Err("Esc and Ctrl c always cancel") }
     if out[0].len() == 1 && out[0] >= "1" && out[0] <= "9" { return .Err("a number in front is a count") }
@@ -207,7 +213,7 @@ fn Editor.is_moved(e: Editor, i: u64) -> bool {
 // --- Reading keys ---
 
 /// Whether `keys` are a motion, and so work after an operator and with a selection.
-fn is_move(keys: str) -> bool { match keys { "gg" | "]d" | "[d" | "]h" | "[h" => true, _ => is_motion(keys) } }
+fn is_move(keys: str) -> bool { match keys { "gg" | "gs" | "]d" | "[d" | "]h" | "[h" => true, _ => is_motion(keys) } }
 
 /// Whether the shortcut of command `at` counts now. With a selection `u` or `K` mean something
 /// else or nothing, so commands that press such keys are for normal mode only.
@@ -326,6 +332,7 @@ fn Editor.add_menu_items(e: Editor, typed: str, mut out: Vec<MenuItem>) {
         while i < b.keys.len() && at.len() < typed.len() { at.push(b.keys[i]); i += 1 }
         if at != typed || i >= b.keys.len() { continue }
         let key = show_keys([b.keys[i].clone()])
+        out.retain({ m => m.group || m.key != key })
         if i + 1 == b.keys.len() { out.push(MenuItem { key: move key, label: label_of(e.command(b.at)), group: false }); continue }
         if out.any({ m => m.group && m.key == key }) || (typed.is_empty() && GROUPS.any({ g => g.0 == key })) { continue }
         let n: u64 = 0

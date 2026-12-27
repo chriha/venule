@@ -28,10 +28,10 @@ test "every command has a name of its own and keys that can be read" {
 
 test "how shortcuts are written" {
     for (text, want) in [("Space f f", "Space f f"), ("space ff", "Space f f"), ("Ctrl p", "Ctrl p"), ("ctrl+P", "Ctrl p"), ("C-p", "Ctrl p"), ("Ctrl w v", "Ctrl w v"), ("Ctrl w <", "Ctrl w <"),
-        ("]d", "] d"), ("F5", "F5"), ("f12", "F12"), ("Alt x", "Alt x"), ("Ctrl Space", "Ctrl Space"), ("G", "G"), ("f", "f"), ("ö", "ö"), ("Enter", "Enter")] {
+        ("]d", "] d"), ("F5", "F5"), ("f12", "F12"), ("Alt x", "Alt x"), ("Ctrl Space", "Ctrl Space"), ("G", "G"), ("f", "f"), ("ö", "ö"), ("Enter", "Enter"), ("shift tab", "Shift Tab")] {
         std.test.assert_eq_str(text, match read_shortcut(text) { .Ok(k) => show_keys(k), .Err(m) => m }, want)
     }
-    for bad in ["Cmd p", "Ctrl", "Ctrl Left", "Esc", "Ctrl c", "3 x", "g Backspace", "F13", "Space Ctrl"] { assert read_shortcut(bad) is .Err(_) }
+    for bad in ["Cmd p", "Ctrl", "Ctrl Left", "Esc", "Ctrl c", "3 x", "g Backspace", "F13", "Space Ctrl", "Shift x"] { assert read_shortcut(bad) is .Err(_) }
 }
 
 test "a shortcut moves, and the old one is gone" {
@@ -197,6 +197,24 @@ test "saving the settings changes the keys, and the list can go into the setting
         e.run(Cmd.Shortcuts)
         std.test.assert_eq_str("the same list", e.bufs[e.at].to_text(), text)
         assert e.bufs.len() == 2 || e.bufs.len() == 3
+    }
+}
+
+test "jumping to labels works with another key" {
+    provide { std.sys.MemFs } {
+        let e = with_keys("jump = \"s\"\nfind_file = \"Space 1\"\nfirst_line = \"th\"\n", "one\ntwo\nthree\nfour\n")
+        let g = terminal.new_grid(60, 12)
+        draw(mut e, mut g)
+        // What follows is text, also where it is a shortcut.
+        e.press_all("sth<Enter>")
+        assert e.bufs[e.at].cur.r == 2
+        e.press_all("gs")
+        assert e.msg == "gs is not a command"
+        e.press_all("thdH<Esc>")
+        assert e.bufs[e.at].cur.r == 0
+        // After an operator `s` stays with quotes and brackets, but the menu has it.
+        e.press_all(" 1")
+        assert e.over is .Some(_)
     }
 }
 

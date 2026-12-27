@@ -1,0 +1,194 @@
+/// Jumping to any text on the screen: `gs`, what is there, and the letter that shows up beside it.
+namespace venule
+
+/// A place that matches, just after it the key that leads there. Without a key there are more
+/// matches than letters, and typing on helps.
+pub struct Label { pub pane: u64, pub at: Pos, pub end: u64, pub key: str = "" }
+
+pub struct Labels {
+    pub q: str = "",
+    /// The nearest first, and those in other panes last.
+    pub list: Vec<Label> = [],
+}
+
+const LABEL_KEYS: str = "asdfghjklqwertyuiopzxcvbnmASDFGHJKLQWERTYUIOPZXCVBNM"
+/// More than fit on a screen anyway.
+const MOST_LABELS: u64 = 2000
+
+/// What a jump turns into once its label is typed: `@row,column,+text`. For `.` only the end of
+/// it is kept, which means the next (`+`) or the previous (`-`) place with that text.
+fn is_target(k: str) -> bool { k.len() > 1 && (k.byte(0) == '@' || k.byte(0) == '+' || k.byte(0) == '-') }
+
+fn target_again(k: str) -> str {
+    if k.byte(0) != '@' { return k.clone() }
+    let i = k.find(",") ?? 0
+    let j = k.find_from(",", i + 1) ?? 0
+    k[j + 1..k.len()].clone()
+}
+
+/// The places on the screen with `q` in them. While an operator or a selection waits only those
+/// in its own pane count.
+fn Editor.find_labels(e: Editor, q: str) -> Vec<Label> {
+    let out: Vec<Label> = []
+    let cur = e.bufs[e.at].cur
+    let alone = !e.op.is_empty() || e.mode != Mode.Normal
+    let boxes = e.pane_boxes(e.panes.w, e.panes.h)
+    // Letters that go on with a match cannot be labels.
+    let next = ""
+    for mine in [true, false] {
+        if !mine && alone { break }
+        for (id, p) in boxes {
+            if (id == e.panes.on) != mine { continue }
+            let b: view Buffer = e.bufs[e.pane_file(id)]
+            let (top, left) = if mine { (b.top, b.left) } else {
+                let i = b.rests.find_index({ r => r.pane == id }) ?? FAR
+                if i == FAR { continue }
+                (b.rests[i].top, b.rests[i].left)
+            }
+            let h = p.h - (if boxes.len() > 1 { std.num.min(p.h, 1) } else { 0 })
+            let gw = gutter(b, e.set.numbers)
+            if p.w <= gw { continue }
+            for r in top..std.num.min(top + h, b.lines.len()) {
+                let l: view str = b.lines[r]
+                let (a, z) = cols_in(l, left, left + p.w - gw - 1)
+                let c = find_in(l, q, a)
+                while c < z && out.len() < MOST_LABELS {
+                    let end = c + q.len()
+                    if end < l.len() { next.push(l[end..next_char(l, end)]) }
+                    if !mine || cur != (Pos { r, c }) { out.push(Label { pane: id, at: Pos { r, c }, end }) }
+                    c = find_in(l, q, next_char(l, c))
+                }
+            }
+        }
+    }
+    let on = e.panes.on
+    out.sort_by({ x, y => let (m, n) = (x.distance(on, cur), y.distance(on, cur)); if m < n { .Less } else if m > n { .Greater } else { .Equal } })
+    let taken = next.lower()
+    let i: u64 = 0
+    for ch in LABEL_KEYS.chars() {
+        if i == out.len() { break }
+        let k = std.text.from_scalar(ch.to_u64().to_u32())
+        if taken.contains(k.lower()) { continue }
+        out[i].key = k
+        i += 1
+    }
+    out
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+fn Label.distance(l: Label, on: u64, cur: Pos) -> u64 { if l.pane != on { FAR + l.at.r } else { apart(l.at.r, cur.r) * 1000 + std.num.min(apart(l.at.c, cur.c), 999) } }
+
+/// Where Enter goes: the next match after the cursor, or else the nearest one.
+fn Editor.next_label(e: Editor) -> Option<Label> {
+    let .Some(x) = e.labels else { return .None }
+    let cur = e.bufs[e.at].cur
+    let best: Option<Label> = .None
+    for l in x.list {
+        if l.pane != e.panes.on || !before(cur, l.at) { continue }
+        if best is .Some(b) { if !before(l.at, b.at) { continue } }
+        best = .Some(l.clone())
+    }
+    if best is .Some(_) { best } else { x.list.get_cloned(0) }
+}
+
+/// A key after `gs`: more of the text, or the label.
+fn Editor.label_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let q = if e.labels is .Some(x) { x.q.clone() } else { "" }
+    if k == "BS" {
+        if q.is_empty() { e.drop_keys(); e.rec_on = false; return }
+        let n = last_char(q)
+        q = q[0..n].clone()
+        e.labels = .Some(Labels { q: q.clone(), list: if q.is_empty() { [] } else { e.find_labels(q) } })
+        return
+    }
+    if k == "Enter" { if e.next_label() is .Some(l) { e.take_label(l, q) }; return }
+    if !is_text(k) { return }
+    if e.labels is .Some(x) {
+        if x.list.find_index({ l => l.key == k }) is .Some(i) { let l = x.list[i].clone(); e.take_label(l, q); return }
+    }
+    q.push(k)
+    let list = e.find_labels(q)
+    // One letter too many must not turn the ones after it into commands.
+    if list.is_empty() { e.say("“$q” is nowhere else on the screen", Tone.Plain); return }
+    e.labels = .Some(Labels { q, list: move list })
+}
+
+fn Editor.take_label(mut e: Editor, l: Label, q: str) needs { std.sys.Fs } {
+    e.labels = .None
+    if l.pane == e.panes.on {
+        let way = if before(l.at, e.bufs[e.at].cur) { "-" } else { "+" }
+        e.press("@${l.at.r},${l.at.c},$way$q", false)
+        return
+    }
+    e.drop_keys()
+    e.rec_on = false
+    e.go_pane(l.pane)
+    e.leave_mark()
+    e.go(l.at)
+    e.clamp()
+    e.set_want()
+}
+
+/// Where the target `k` is.
+fn Editor.to_target(mut e: Editor, k: str) -> Option<Goal> {
+    let b: view Buffer = e.bufs[e.at]
+    if k.byte(0) == '@' {
+        let parts = k[1..k.len()].clone().split(",")
+        // The text may have changed while the label was looked for.
+        let r = std.num.min(std.text.parse_u64(parts[0]) ?? 0, b.last())
+        let c = std.num.min(std.text.parse_u64(parts[1]) ?? 0, b.lines[r].len())
+        return .Some(Goal { r, c: b.lines[r].floor_char_boundary(c) })
+    }
+    let q = k[1..k.len()].clone()
+    let .Some(p) = b.find_text(q, k.byte(0) == '-') else { e.say("No “$q” ${if k.byte(0) == '-' { "before" } else { "after" }} this", Tone.Plain); return .None }
+    .Some(Goal { r: p.r, c: p.c })
+}
+
+/// The nearest `q` after the cursor, or before it.
+fn Buffer.find_text(b: Buffer, q: str, back: bool) -> Option<Pos> {
+    let r = b.cur.r
+    if !back {
+        let from = next_char(b.lines[r], b.cur.c)
+        for i in r..b.lines.len() {
+            let c = find_in(b.lines[i], q, if i == r { from } else { 0 })
+            if c < b.lines[i].len() { return .Some(Pos { r: i, c }) }
+        }
+        return .None
+    }
+    for step in 0..r + 1 {
+        let l: view str = b.lines[r - step]
+        let end = if step == 0 { b.cur.c } else { l.len() }
+        let last = FAR
+        let c = find_in(l, q, 0)
+        while c < end { last = c; c = find_in(l, q, next_char(l, c)) }
+        if last != FAR { return .Some(Pos { r: r - step, c: last }) }
+    }
+    .None
+}
+
+// --- How they look ---
+
+/// Whether the text steps back behind labels, in all panes or only in the one with the keys.
+fn Editor.labelling(e: Editor, id: u64) -> bool { e.ask == Ask.Label && (id == e.panes.on || (e.op.is_empty() && e.mode == Mode.Normal)) }
+
+/// The matches in pane `id` from the top, as the drawing of text wants them.
+fn Editor.label_hits(e: Editor, id: u64) -> Vec<(u64, Hit)> {
+    let out: Vec<(u64, Hit)> = []
+    if e.labels is .Some(x) { for l in x.list { if l.pane == id { out.push((l.at.r, Hit { a: l.at.c, z: l.end })) } } }
+    out.sort_by({ x, y => if x.0 < y.0 || (x.0 == y.0 && x.1.a < y.1.a) { .Less } else if x.0 == y.0 && x.1.a == y.1.a { .Equal } else { .Greater } })
+    out
+}
+
+/// Puts the labels of pane `id`, which shows `b`, on the cell after each match.
+fn draw_labels(mut g: terminal.Grid, e: Editor, b: Buffer, id: u64, area: Box, t: Theme) {
+    let .Some(x) = e.labels else { return }
+    let gw = gutter(b, e.set.numbers)
+    for l in x.list {
+        if l.pane != id || l.key.is_empty() || l.at.r < b.top || l.at.r >= b.top + area.h || l.at.r >= b.lines.len() { continue }
+        let col = display_col(b.lines[l.at.r], l.end)
+        if col < b.left { continue }
+        let at = std.num.min(area.x + gw + col - b.left, area.x + area.w - 1)
+        let _ = put(mut g, Line { y: area.y + l.at.r - b.top, end: area.x + area.w, bg: t.of(Ink.Pink) }, at, l.key, t.crust, Face.Bold)
+    }
+}

@@ -1,0 +1,66 @@
+/// Brackets and quotes that close themselves.
+namespace venule
+
+/// The text after `keys`, with the cursor as `|`, in a file called `path`.
+fn pairs_in(path: str, text: str, keys: str) -> str needs { std.sys.Fs } {
+    let e = Editor.new(Buffer.from_text(path, text))
+    for k in typed(keys) { e.key(k) }
+    let cur = e.bufs[0].cur
+    let l = e.bufs[0].lines[cur.r].clone()
+    e.bufs[0].lines[cur.r] = "${l[0..cur.c]}|${l[cur.c..l.len()]}"
+    std.text.join(e.bufs[0].lines, "\n")
+}
+
+fn pairs(text: str, keys: str, want: str) needs { std.test.Asserts } { provide { std.sys.MemFs } { std.test.assert_eq_str(keys, pairs_in("x.json", text, keys), want) } }
+
+test "brackets" {
+    pairs("", "i(", "(|)")
+    pairs("", "if(a)", "f(a)|")
+    pairs("", "i([{", "([{|}])")
+    pairs("", "i([{}])", "([{}])|")
+    pairs("", "i(<BS>", "|")
+    pairs("", "i([<BS>", "(|)")
+    pairs("", "i(a<BS><BS>", "|")
+    pairs("", "i(jj", "|()")
+    // Before text, or a closing one that waits, there is nothing to add.
+    pairs("ab", "i(", "(|ab")
+    pairs("ab)", "$$i(", "ab(|)")
+    pairs("f()", "$$i(", "f((|))")
+    // One that was there before is not typed over, and stays.
+    pairs("()", "a)", "()|)")
+    pairs("()", "a<BS>", "|)")
+    pairs("", "i(<Esc>a)", "()|)")
+}
+
+test "a line of its own between brackets" {
+    pairs("", "i{<Enter>", "{\n  |\n}")
+    pairs("  a", "A: [<Enter>1", "  a: [\n    1|\n  ]")
+    pairs("", "i{<Enter><Esc>", "{\n|\n}")
+    pairs("", "i(a<Enter>", "(a\n|)")
+}
+
+test "quotes" {
+    pairs("", "i\"a\": \"b", "\"a\": \"b|\"")
+    pairs("", "i\"\"", "\"\"|")
+    pairs("", "i\"\"\"", "\"\"\"|")
+    pairs("", "i\"a\\\"", "\"a\\\"|\"")
+    pairs("\"a", "A\"", "\"a\"|")
+    pairs("", "idon't", "don't|")
+    pairs("", "i\"(", "\"(|)\"")
+    provide { std.sys.MemFs } {
+        std.test.assert_eq_str("prose", pairs_in("a.txt", "", "i'a (b"), "'a (b|)")
+        std.test.assert_eq_str("code block", pairs_in("a.md", "", "i```"), "```|")
+    }
+}
+
+test "pairs, undo, repeat and turning them off" {
+    pairs("", "i(a<Esc>u", "|")
+    pairs("a\nb", "A(x<Esc>j.", "a(x)\nb(|x)")
+    pairs("a\nb", "<C-v>jA(x<Esc>", "a(|x)\nb(x)")
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("x.json", ""))
+        e.set.pairs = false
+        for k in typed("i({<Enter>") { e.key(k) }
+        std.test.assert_eq_str("off", std.text.join(e.bufs[0].lines, "\n"), "({\n  ")
+    }
+}

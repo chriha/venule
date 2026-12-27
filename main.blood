@@ -8,6 +8,7 @@ const PAUSE_NS: u64 = 250_000_000
 const CHECK_NS: u64 = 150_000_000
 
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
+ven               open what was open here the last time, or find a file
 ven file:42       open at line 42, or file:42:7 at column 7
 ven plugin        add, update and test plugins
 ven --version
@@ -28,6 +29,8 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     }
     if e.load_settings() { e.load_plugins() } else { let bad = e.msg.clone(); e.load_plugins(); e.say(bad, Tone.Bad) }
     let trouble = e.msg.clone()
+    e.state = state_dir(std.sys.Env.var("XDG_STATE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    e.load_pins()
     let line: u64 = 0
     let folder = ""
     for a in std.os.args() {
@@ -38,12 +41,12 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
         if !e.open_place(a) { std.sys.Stdio.eprintln(e.msg); return 1 }
     }
     if e.bufs.len() > 1 { e.at = 0 }
-    if !trouble.is_empty() { e.say(trouble, Tone.Bad) }
+    if !trouble.is_empty() { e.say(trouble.clone(), Tone.Bad) }
     if folder == "." { folder = "" } else if !folder.is_empty() { e.root = folder.clone() }
     if line > 0 { e.run(Cmd.Line { n: line }) }
     if e.bufs[0].path.is_empty() {
         // Nothing to edit yet, so start with finding something.
-        if e.root.is_empty() { e.run(Cmd.Files) } else { e.tree.at = "${e.root}/"; e.open_tree() }
+        if e.root.is_empty() { e.keeps = e.set.sessions; if !e.keeps || !e.reopen() { e.run(Cmd.Files) }; if !trouble.is_empty() { e.say(trouble, Tone.Bad) } } else { e.tree.at = "${e.root}/"; e.open_tree() }
     }
     let h = terminal.Host.open_options(terminal.HostOptions { mouse: true, kitty: true, probes: true, inline: 0 })
     if !h.is_tty() {
@@ -52,7 +55,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
         return 1
     }
     let (h, e) = run_screen(move h, move e)
-    let _ = e
+    e.save_session()
     let _ = h.write(std.bytes.of_str("\u{1b}]112\u{7}").view_of())
     h.set_cursor_shape(terminal.CursorShape.Default)
     let code = terminal.Host.close(move h)
@@ -185,7 +188,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
                     let k = key_name(code, mods)
-                    if !k.is_empty() && e.uses(k) { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.key(k) }
+                    if !k.is_empty() && e.uses(k) { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64(); e.key(k) }
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
