@@ -165,7 +165,9 @@ fn draw_info(mut g: terminal.Grid, e: Editor, area: Box, hue: u32, t: Theme) {
     let l = Line { y, end, bg: t.mantle }
     let _ = put(mut g, l, cpu - 3, "CPU", t.of(Ink.Dim))
     let _ = put(mut g, l, mem - 6, "Memory", t.of(Ink.Dim))
-    let _ = put(mut g, l, mem + 3, "100 % is one processor core", t.of(Ink.Dim))
+    let room = end - std.num.min(end, mem + 3)
+    let unit = "100 % is one processor core"
+    if unit.str_width() <= room { let _ = put(mut g, l, mem + 3, unit, t.of(Ink.Dim)) }
     y += 1
     for i in 0..x.rows.len() {
         if y >= low { return }
@@ -180,14 +182,15 @@ fn draw_info(mut g: terminal.Grid, e: Editor, area: Box, hue: u32, t: Theme) {
         let size = megabytes(p.mem)
         let _ = put(mut g, l, mem - size.str_width(), size, t.of(Ink.Text))
         let note = if i == 0 { "at most ${megabytes(p.most)}, ${seconds(p.cpu)} of processor time so far" } else if p.many == 1 { p.what.clone() } else if p.what.is_empty() { "${p.many} processes" } else { "${p.what}, ${p.many} processes" }
-        let _ = put(mut g, l, mem + 3, note, t.of(Ink.Sub))
+        let _ = put(mut g, l, mem + 3, shorten(note, room), t.of(Ink.Sub))
     }
-    y += 1
+    // Without room for everything, the empty row goes first.
+    if area.h + 1 >= e.info_rows() { y += 1 }
     for (name, text) in e.info_facts(g.cols, g.rows) {
         if y >= low { return }
         let l = Line { y, end, bg: t.mantle }
         let _ = put(mut g, l, 2, name, t.of(Ink.Dim))
-        let _ = put(mut g, l, 14, text, t.of(Ink.Text))
+        let _ = put(mut g, l, 14, shorten(text, end - std.num.min(end, 14)), t.of(Ink.Text))
         y += 1
     }
 }

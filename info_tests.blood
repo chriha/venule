@@ -89,3 +89,22 @@ test "the system knows this process and counts its time in nanoseconds" {
         assert x.rows[0].pid == me
     }
 }
+
+test "a narrow panel says when it leaves something out" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        e.toggle_info()
+        e.info.take([Family { name: "ven", what: "", all: [one(1, 5, 2_097_152)] }], 1)
+        e.info.take([Family { name: "ven", what: "", all: [one(1, 5, 2_097_152)] }], 2_000_000_000)
+        for (w, unit, cut) in [(100u64, true, false), (60, false, true)] {
+            let g = terminal.new_grid(w, 30)
+            draw(mut e, mut g)
+            let rows: Vec<str> = []
+            for y in 0..30 { rows.push(row_of(g, y)) }
+            let all = std.text.join(rows, "\n")
+            assert all.contains("processor core") == unit
+            assert all.contains("100 %") == unit
+            assert all.contains("…") == cut
+        }
+    }
+}
