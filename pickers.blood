@@ -13,6 +13,8 @@ pub struct Item {
     pub keys: str = "",
     pub line: Option<u64> = .None,
     pub col: u64 = 0,
+    /// For a search in all files: how long the match is.
+    pub wide: u64 = 0,
     pub pos: Vec<u64> = [],
     /// For a problem.
     pub level: Option<Level> = .None,
@@ -48,7 +50,6 @@ pub fn Kind.is_line(k: Kind) -> bool { k == Kind.Search || k == Kind.Ask }
 
 const MAX_ITEMS: u64 = 300
 const MAX_FILES: u64 = 200_000
-const MAX_TEXT: u64 = 2_000_000
 
 pub fn dir_of(p: str) -> str {
     let i = p.rfind("/") ?? FAR
@@ -63,7 +64,7 @@ pub fn name_of(p: str) -> str {
 pub fn Editor.open_over(mut e: Editor, kind: Kind) needs { std.sys.Fs } {
     e.mode = Mode.Normal
     if kind == Kind.Files || kind == Kind.Grep { e.index() }
-    if kind == Kind.Grep { e.texts.clear() }
+    if kind == Kind.Grep { e.start_grep() }
     e.know_block()
     e.shell.on = false
     e.over = .Some(Over { kind })
@@ -81,21 +82,6 @@ fn Editor.index(mut e: Editor) needs { std.sys.Fs } {
         files.push(if e.root.is_empty() { x.rel.clone() } else { "${e.root}/${x.rel}" })
     }
     e.files = move files
-}
-
-/// The next file's text for a search; big and binary ones count as empty.
-fn Editor.load_text(mut e: Editor) needs { std.sys.Fs } {
-    let p = e.files[e.texts.len()].clone()
-    let open = e.bufs.find_index({ b => b.path == p && b.dirty() })
-    e.texts.push(if open is .Some(i) { e.bufs[i].to_text() } else { read_small(p) })
-}
-
-priv fn read_small(path: str) -> str needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
-    if st.len > MAX_TEXT || !(st.kind is std.sys.FileKind.File) { return "" }
-    let text = std.sys.Fs.read_text(path) ?? ""
-    let head = text[0..text.floor_char_boundary(std.num.min(text.len(), 8000))]
-    if head.contains("\0") { "" } else { text }
 }
 
 /// Finds the results for the query as it is now.
@@ -122,7 +108,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
             o.total = paths.len()
             o.items = rank_paths(o.q, paths)
         },
-        Kind.Grep => if !o.q.is_empty() { o.items = e.grep(o.q); o.total = o.items.len() },
+        Kind.Grep => e.grep_for(o.q),
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
         Kind.Branches => { o.total = e.git.branches.len(); o.items = e.find_branches(o.q) },
         Kind.Past => {
@@ -165,33 +151,6 @@ priv fn rank_paths(q: str, paths: Vec<str>) -> Vec<Item> {
     let out: Vec<Item> = []
     for i in rank(mut m, q, paths) {
         out.push(Item { path: paths[i].clone(), pos: matched(mut m, q, paths[i]), cmd: Cmd.Edit { path: paths[i].clone() } })
-    }
-    out
-}
-
-/// Reads each file only when the search gets to it, and keeps it for the next key.
-fn Editor.grep(mut e: Editor, q: str) -> Vec<Item> needs { std.sys.Fs } {
-    let out: Vec<Item> = []
-    for i in 0..e.files.len() {
-        if i == e.texts.len() { e.load_text() }
-        let t: view str = e.texts[i]
-        let at: u64 = 0
-        let line: u64 = 0
-        let seen: u64 = 0
-        loop {
-            let hit = find_in(t, q, at)
-            if hit == FAR { break }
-            while seen < hit { if t.byte(seen) == 10 { line += 1 }; seen += 1 }
-            let a = t[0..hit].rfind("\n") ?? FAR
-            let start = if a == FAR { 0 } else { a + 1 }
-            let end = t.find_from("\n", hit) ?? t.len()
-            let text = t[start..std.num.min(end, t.floor_char_boundary(std.num.min(start + 400, t.len())))].clone()
-            let col = hit - start
-            out.push(Item { title: move text, path: e.files[i].clone(), line: .Some(line), col, cmd: Cmd.Jump { path: e.files[i].clone(), r: line, c: col } })
-            if out.len() >= MAX_ITEMS { return out }
-            if end >= t.len() { break }
-            at = end + 1
-        }
     }
     out
 }
@@ -339,7 +298,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if o.items[i].cmd is .Line { n } { if o.plugin.is_empty() { e.take_fix(n - 1); return }; e.call_back(o.plugin, o.answer, o.dir, number(n)) }
         return
     }
-    if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true, plain: true } }
+    if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true } }
     let cmd = o.items[i].cmd.clone()
     if o.kind == Kind.Buffers {
         // By place, because files without a name have the same one.
@@ -367,6 +326,7 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     if k == "Enter" {
         if kind == Kind.Ask && o.plugin.is_empty() { let name = o.q.clone(); e.rename_to(name); return }
         if kind == Kind.Ask { e.call_back(o.plugin, o.answer, o.dir, word(o.q)); return }
+        if kind == Kind.Grep && n == 0 { e.grep.enter = e.grep.busy }
         if kind != Kind.Search { let sel = o.sel; e.over = .Some(move o); e.choose(sel); return }
         if empty {
             e.search = o.was.clone()

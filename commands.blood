@@ -19,7 +19,7 @@ pub enum Cmd {
     Reopen,
     Rename, Fixes, Outline,
     ServerStart, ServerStop, ServerLog,
-    Files, Grep, Commands, Buffers, Problems, Tree, Edit { path: str },
+    Files, Grep, GrepHere, Commands, Buffers, Problems, Tree, Edit { path: str },
     /// The next or the previous open file.
     Turn { next: bool },
     /// What `k` does after `Ctrl w`, with a count.
@@ -51,7 +51,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 108] = [
+pub const COMMANDS: [Command; 109] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -112,6 +112,7 @@ pub const COMMANDS: [Command; 108] = [
     Command { title: "Stop the language server", cmd: Cmd.ServerStop, keys: "Space l x", menu: "lx", hint: "stop" },
     Command { title: "Show the language server's log", cmd: Cmd.ServerLog, keys: "Space l g", menu: "lg", hint: "log" },
     Command { title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
+    Command { title: "Search in all files for the word here", cmd: Cmd.GrepHere, keys: "Space *", menu: "*", hint: "search for this word" },
     Command { title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
     Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
     Command { title: "Jump to text on the screen", cmd: Cmd.Keys { keys: "gs" }, keys: "g s", menu: "j", hint: "jump to text" },
@@ -197,6 +198,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .QuitForce => e.quit = true,
         .Files => e.open_over(Kind.Files),
         .Grep => e.open_over(Kind.Grep),
+        .GrepHere => e.grep_here(),
         .Commands => e.open_over(Kind.Commands),
         .Buffers => e.open_over(Kind.Buffers),
         .Snippets => e.list_snippets(),

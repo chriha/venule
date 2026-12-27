@@ -15,9 +15,10 @@ git clone --depth 1 https://github.com/anomalyco/blood /tmp/blood
 sh /tmp/blood/tools/install/install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
 
-blood pkg fetch                                # once, for the libraries
-blood build venule.main -o ~/.local/bin/ven    # any folder on your PATH
+make install    # builds ven and puts it into ~/.local/bin
 ```
+
+That folder has to be on your `PATH`, or choose another one: `make install PREFIX="$HOME"` puts `ven` into `~/bin`. After a `git pull`, `make install` brings the new version. `make` alone only builds `out/ven`, to try it first, and `make help` lists the rest.
 
 Blood is young and changes quickly, so stay on 0.0.23 until Venule is updated.
 
@@ -53,16 +54,19 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
 | `K`, `gd`, `gr`, `Space l` | with a language server: documentation, definition, uses, and more in the menu |
-| `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
+| `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
+| `Space e`, `Space ,` | file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
-`/` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In `/` you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
+`/`, `Space /` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In the searches you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
 
 In insert mode an opening bracket or quote brings the closing one along. Typing the closing one goes over it, `Backspace` between the two takes both, and `Enter` between brackets opens a line of its own. Nothing is added right before text, or when the line has a closing one that waits. `auto_close = false` turns this off.
 
 `y` also copies to the system clipboard, and `p` pastes whatever was copied last, in Venule or elsewhere. What you delete or change stays in Venule, so it never replaces what you copied in another program. On Linux this needs `wl-clipboard` or `xclip`. Over SSH, copying goes through your terminal if it allows that, and for text from elsewhere use the terminal's own paste.
+
+The search in all files leaves out what `.gitignore` lists, binary files and files over 2 MB. It shows one row for each line, and the first 300 of them.
 
 ## Getting around
 
@@ -193,7 +197,8 @@ Macros.
 | `clipboard.blood` | the system clipboard |
 | `panes.blood` | split panes: their layout, keys and names |
 | `commands.blood` | the table of commands, files, replace |
-| `pickers.blood` | file, text and command search, the file tree |
+| `grep.blood` | the search in all files |
+| `pickers.blood` | file and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `servers.blood` | what language servers are told and what they say |
 | `snippets.blood` | snippets and the gaps in them |
@@ -220,4 +225,4 @@ Macros.
 | `main.blood` | the terminal, and starting shell commands and git |
 | `assets/` | icon, logo and screenshots |
 
-Run the tests with `blood test`.
+Run the tests with `make test`.

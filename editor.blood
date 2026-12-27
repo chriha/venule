@@ -147,7 +147,7 @@ pub struct Editor {
     pub pins: Vec<Pin> = [],
     pub pins_new: bool = false,
     pub files: Vec<str> = [],
-    pub texts: Vec<str> = [],
+    pub grep: Grep = Grep {},
     pub quit: bool = false,
 }
 

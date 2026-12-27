@@ -1,0 +1,189 @@
+/// Search in all files. It runs in short turns on every core, so that keys never wait for it.
+namespace venule
+
+pub struct Grep {
+    pub pat: Pattern = Pattern {},
+    /// Open files with changes: their place in `Editor.files`, and the text as it is on screen.
+    pub open: Vec<(u64, str)> = [],
+    /// The files to look in, and how far that got.
+    pub todo: Vec<u64> = [],
+    pub at: u64 = 0,
+    /// The files before `at` with a match.
+    pub kept: Vec<u64> = [],
+    pub busy: bool = false,
+    /// Enter was typed before there was a result to open.
+    pub enter: bool = false,
+    /// How many files to hand out at once.
+    pub batch: u64 = 16,
+}
+
+/// Bigger files are left out.
+const MAX_TEXT: u64 = 2_000_000
+/// How long one turn may take: longer while there is nothing to show yet.
+const TURN_NS: u64 = 8_000_000
+const FIRST_NS: u64 = 25_000_000
+
+/// A line with a match: its number, where the match is, and the start of its text.
+struct Place { r: u64, hit: Hit, text: str }
+
+fn read_small(path: str) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
+    if st.len > MAX_TEXT || !(st.kind is std.sys.FileKind.File) { return "" }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let head = text[0..text.floor_char_boundary(std.num.min(text.len(), 8000))]
+    if head.contains("\0") { "" } else { text }
+}
+
+/// Gets ready for a search in `files`. Their texts are not kept: reading them again is as fast.
+fn Editor.start_grep(mut e: Editor) {
+    let open: Vec<(u64, str)> = []
+    for b in e.bufs {
+        if b.path.is_empty() || !b.dirty() { continue }
+        if e.files.find_index({ f => f == b.path }) is .Some(i) { open.push((i, b.to_text())) }
+    }
+    e.grep = Grep { open: move open }
+}
+
+/// Starts looking for `q`; `grep_more` does the work.
+fn Editor.grep_for(mut e: Editor, q: str) {
+    let pat = Pattern.of(Search { q: q.clone() })
+    let g = std.mem.replace(mut e.grep, Grep {})
+    g.enter = false
+    if pat.is_empty() { g.pat = move pat; g.todo.clear(); g.kept.clear(); g.at = 0; g.busy = false; e.grep = move g; return }
+    if g.pat.narrows(pat) {
+        // Only the files that matched before, and those it did not get to, can match now.
+        let todo = std.mem.replace(mut g.kept, [])
+        for i in g.at..g.todo.len() { todo.push(g.todo[i]) }
+        g.todo = move todo
+    } else {
+        g.todo.clear()
+        g.kept.clear()
+        for i in 0..e.files.len() { g.todo.push(i) }
+    }
+    g.pat = move pat
+    g.at = 0
+    g.batch = 16
+    g.busy = !g.todo.is_empty()
+    e.grep = move g
+}
+
+/// Whether every line that `q` matches is one that `p` matches, as after typing more letters.
+fn Pattern.narrows(p: Pattern, q: Pattern) -> bool {
+    !p.is_empty() && p.re is .None && q.re is .None && !p.word && q.lit.contains(p.lit) && (p.fold || !q.fold)
+}
+
+/// Goes on with the search for one turn. True if there is something new to draw.
+pub fn Editor.grep_more(mut e: Editor) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let on = if e.over is .Some(o) { o.kind == Kind.Grep } else { false }
+    if !on {
+        if !e.grep.pat.is_empty() || !e.grep.open.is_empty() { e.grep = Grep {} }
+        return false
+    }
+    if !e.grep.busy { return false }
+    let .Some(o) = e.over.take() else { return false }
+    let g = std.mem.replace(mut e.grep, Grep {})
+    let began = std.perf.now_ns()
+    let had = o.items.len()
+    let left = if had == 0 { FIRST_NS } else { TURN_NS }
+    while g.at < g.todo.len() && o.items.len() < MAX_ITEMS {
+        let t = std.perf.now_ns()
+        if t - began > left { break }
+        let end = std.num.min(g.at + g.batch, g.todo.len())
+        let looked = look_in(e.files, g, g.at, end)
+        let k = g.at
+        for places in move looked {
+            let i = g.todo[k]
+            k += 1
+            if places.is_empty() { continue }
+            g.kept.push(i)
+            for p in move places {
+                if o.items.len() >= MAX_ITEMS { break }
+                o.items.push(Item { title: p.text.clone(), path: e.files[i].clone(), line: .Some(p.r), col: p.hit.a, wide: p.hit.z - p.hit.a, cmd: Cmd.Jump { path: e.files[i].clone(), r: p.r, c: p.hit.a } })
+            }
+        }
+        g.at = end
+        let took = std.perf.now_ns() - t
+        if took < 2_000_000 { g.batch *= 2 } else if took > 5_000_000 { g.batch = std.num.max(g.batch / 2, 4) }
+    }
+    g.busy = g.at < g.todo.len() && o.items.len() < MAX_ITEMS
+    o.total = o.items.len()
+    let new = o.items.len() > had || !g.busy
+    let enter = g.enter && !o.items.is_empty()
+    e.grep = move g
+    let sel = o.sel
+    e.over = .Some(move o)
+    if enter { e.choose(sel) } else if had == 0 && new { e.load_preview() }
+    new
+}
+
+/// Looks in the files `todo[a..z]`, on all cores.
+fn look_in(files: Vec<str>, g: Grep, a: u64, z: u64) -> Vec<Vec<Place>> needs { std.sys.Fs, std.tasks.Tasks } {
+    let some: [u64] = g.todo.view_of()[a..z]
+    let chunk = std.num.max((z - a) / (std.tasks.Tasks.width() * 4), 1)
+    std.tasks.par_map_dynamic(some, chunk, { i =>
+        if g.open.find_index({ x => x.0 == i }) is .Some(k) { find_lines(g.open[k].1, g.pat) } else { find_lines(read_small(files[i]), g.pat) }
+    })
+}
+
+/// The lines of `t` with a match, each once.
+fn find_lines(t: str, p: Pattern) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let at: u64 = 0
+    let line: u64 = 0
+    if p.re is .Some(_) {
+        // A pattern sees one line at a time, as it does in the open file.
+        while at < t.len() && out.len() < MAX_ITEMS {
+            let end = t.find_from("\n", at) ?? t.len()
+            let l: view str = t[at..line_end(t, at, end)]
+            let h = p.find(l, 0)
+            if h.a != FAR { out.push(Place { r: line, hit: Hit { a: seat(l, h), z: h.z }, text: shown_part(l) }) }
+            at = end + 1
+            line += 1
+        }
+        return out
+    }
+    let seen: u64 = 0
+    while at < t.len() && out.len() < MAX_ITEMS {
+        let h = p.find(t, at)
+        if h.a == FAR { break }
+        line += count_lines(t, seen, h.a)
+        let a = t[seen..h.a].rfind("\n") ?? FAR
+        let start = if a == FAR { seen } else { seen + a + 1 }
+        let end = t.find_from("\n", h.a) ?? t.len()
+        out.push(Place { r: line, hit: Hit { a: h.a - start, z: h.z - start }, text: shown_part(t[start..line_end(t, start, end)]) })
+        at = end + 1
+        seen = at
+        line += 1
+    }
+    out
+}
+
+/// `end` without the `\r` of a Windows line.
+priv fn line_end(t: str, start: u64, end: u64) -> u64 { if end > start && t.byte(end - 1) == 13 { end - 1 } else { end } }
+
+/// As much of a line as fits in a list.
+priv fn shown_part(l: str) -> str { l[0..l.floor_char_boundary(std.num.min(400, l.len()))].clone() }
+
+priv fn count_lines(t: str, a: u64, z: u64) -> u64 {
+    let b: [u8] = t
+    let n: u64 = 0
+    for i in a..z { if b[i] == 10 { n += 1 } }
+    n
+}
+
+/// Looks for the word under the cursor, or for the selected text, in all files.
+pub fn Editor.grep_here(mut e: Editor) needs { std.sys.Fs } {
+    let b: view Buffer = e.bufs[e.at]
+    let q = ""
+    if e.selecting() {
+        let s = e.selected()
+        let l: view str = b.lines[s.a.r]
+        q = if s.line { l.trim() } else { l[s.a.c..if s.z.r == s.a.r { std.num.max(s.z.c, s.a.c) } else { l.len() }].clone() }
+        if !q.is_empty() { q = "\\V$q" }
+    } else if class_at(b.line(), b.cur.c) == 1 {
+        if b.object(false, "w") is .Some(w) { q = "\\<${b.line()[w.a.c..w.z.c]}\\>" }
+    }
+    if q.is_empty() { e.say("There is no word here", Tone.Plain); return }
+    e.open_over(Kind.Grep)
+    e.over_type(q)
+}

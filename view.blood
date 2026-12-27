@@ -434,7 +434,7 @@ fn draw_item(mut g: terminal.Grid, e: Editor, o: Over, it: Item, l: Line, x0: u6
             let _ = put(mut g, l, at, place, dim)
             return
         }
-        if o.kind == Kind.Grep { for i in 0..o.q.len() { pos.push(it.col + i) } }
+        if o.kind == Kind.Grep { for i in 0..it.wide { pos.push(it.col + i) } }
         let _ = put_lit(mut g, Line { y: l.y, end: at - 2, bg: l.bg }, x0 + 1, it.title[skip..it.title.len()], pos, skip, text, t)
         let _ = put(mut g, l, at, place, dim)
         return
@@ -463,7 +463,7 @@ fn draw_item(mut g: terminal.Grid, e: Editor, o: Over, it: Item, l: Line, x0: u6
 fn draw_list(mut g: terminal.Grid, e: Editor, o: Over, area: Box, hue: u32, t: Theme) {
     let low = area.y + area.h - 1
     if o.items.is_empty() {
-        if !o.q.is_empty() { let _ = put(mut g, Line { y: low, end: area.x + area.w, bg: t.mantle }, area.x + 3, if o.q.starts_with("!") && o.kind == Kind.Commands { "Type a shell command. A % on its own is this file" } else if o.kind == Kind.Commands { "No such command" } else { "Nothing found" }, t.of(Ink.Dim)) }
+        if !o.q.is_empty() { let _ = put(mut g, Line { y: low, end: area.x + area.w, bg: t.mantle }, area.x + 3, if o.q.starts_with("!") && o.kind == Kind.Commands { "Type a shell command. A % on its own is this file" } else if o.kind == Kind.Commands { "No such command" } else if o.kind == Kind.Grep && e.grep.busy { "Searching" } else { "Nothing found" }, t.of(Ink.Dim)) }
         return
     }
     for i in 0..area.h {
@@ -477,7 +477,7 @@ fn draw_list(mut g: terminal.Grid, e: Editor, o: Over, area: Box, hue: u32, t: T
     }
 }
 
-fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
+fn draw_prompt(mut g: terminal.Grid, o: Over, busy: bool, y: u64, hue: u32, t: Theme) {
     let l = Line { y, end: g.cols - 12, bg: t.surf0 }
     fill(mut g, 0, y, g.cols, 1, t.surf0)
     let x = put(mut g, l, 1, if o.kind == Kind.Commands { ": " } else { "› " }, hue, Face.Bold)
@@ -496,7 +496,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
     terminal.set_cursor(mut g, x, y, true)
     let n = o.items.len()
     let many = if n >= MAX_ITEMS { "$n+" } else { "$n" }
-    let count = if o.kind == Kind.Commands && o.q.starts_with("!") { "" } else if o.kind == Kind.Grep { if o.q.is_empty() { "" } else { "$many found" } } else if o.q.is_empty() { "${o.total}" } else { "$many of ${o.total}" }
+    let count = if o.kind == Kind.Commands && o.q.starts_with("!") { "" } else if o.kind == Kind.Grep { if o.q.is_empty() { "" } else if busy { "$many so far" } else { "$many found" } } else if o.q.is_empty() { "${o.total}" } else { "$many of ${o.total}" }
     let _ = put(mut g, Line { y, end: g.cols, bg: t.surf0 }, g.cols - count.len() - 1, count, t.of(Ink.Dim))
 }
 
@@ -776,7 +776,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
             if o.preview is .Some(_) { o.preview = o.preview.take().map({ move p => p.ready(e.langs, line ?? 0, ph) }) }
             if o.preview is .Some(p) { draw_preview(mut g, e.langs, p, Box.at(lw, y + 1, w - lw, ph - 1), line, if o.kind == Kind.Grep { o.q } else { "" }, e.set.numbers, t) }
         }
-        draw_prompt(mut g, o, h - 2, hue, t)
+        draw_prompt(mut g, o, e.grep.busy, h - 2, hue, t)
         e.over = .Some(move o)
     } else {
         if info.panel && e.panel && ph > 0 {
@@ -819,8 +819,9 @@ fn draw_preview(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, line: Opt
     let row = line ?? 0
     let most = b.lines.len() - std.num.min(b.lines.len(), area.h)
     let top = std.num.min(row - std.num.min(row, area.h / 2), most)
-    let found = b.found(Pattern.of(Search { q: find.clone(), plain: true }), top, area.h)
-    let c = if row < b.lines.len() { find_in(b.lines[row], find, 0) } else { FAR }
+    let p = Pattern.of(Search { q: find.clone() })
+    let found = b.found(p, top, area.h)
+    let c = if row < b.lines.len() { p.find(b.lines[row], 0).a } else { FAR }
     draw_text(mut g, x0, b, area, Look { top, numbers: if numbers == Numbers.Relative { Numbers.Absolute } else { numbers }, row: if line is .Some(_) { row } else { FAR }, found, here: Pos { r: row, c } }, t)
 }
 

@@ -204,13 +204,16 @@ test "asks before unsaved text is lost" {
 }
 
 test "search in every file, and the tree" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.create_dir("src")?
         std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())?
         std.sys.Fs.write_atomic("src/b.txt", std.bytes.of_str("x\n  a Needle\n").view_of())?
         let e = Editor.new(Buffer.from_text("", ""))
         assert e.open("a.txt")
+        // Enter waits for the first result.
         for k in typed(" /needle<Enter>") { e.key(k) }
+        assert e.over is .Some(_)
+        search_on(mut e)
         assert e.bufs[e.at].path == "src/b.txt" && e.bufs[e.at].cur == Pos { r: 1, c: 4 }
         for k in typed(" e") { e.key(k) }
         assert e.tree.on && e.tree.at == "src/b.txt" && e.tree.above.len() == 2

@@ -1,0 +1,115 @@
+/// The search in all files: what it finds, narrowing it while typing, and the word under the cursor.
+namespace venule
+
+/// Lets the search in all files finish.
+fn search_on(mut e: Editor) needs { std.sys.Fs, std.tasks.Tasks } { while e.grep.busy { let _ = e.grep_more() } }
+
+fn results(mut e: Editor) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    search_on(mut e)
+    let out: Vec<str> = []
+    if e.over is .Some(o) { for x in o.items { out.push("${x.path}:${(x.line ?? 0) + 1}:${x.col}+${x.wide} ${x.title}") } }
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? }
+
+fn looked(t: str, q: str) -> str {
+    let out: Vec<str> = []
+    for x in find_lines(t, Pattern.of(Search { q: q.clone() })) { out.push("${x.r}:${x.hit.a}-${x.hit.z} ${x.text}") }
+    std.text.join(out, "|")
+}
+
+test "the lines of a text with a match" {
+    std.test.assert_eq_str("each line once", looked("ab ab\nx\n\nAB", "ab"), "0:0-2 ab ab|3:0-2 AB")
+    std.test.assert_eq_str("words", looked("abc\nx ab\nab_\nab", "\\<ab\\>"), "1:2-4 x ab|3:0-2 ab")
+    std.test.assert_eq_str("a word after part of one", looked("abc ab\n", "\\<ab\\>"), "0:4-6 abc ab")
+    std.test.assert_eq_str("pattern", looked("ab\nb\r\n\ncb", "^.?b$$"), "0:0-2 ab|1:0-1 b|3:0-2 cb")
+    std.test.assert_eq_str("a pattern stays on its line", looked("a\nb", "a\\s*b"), "")
+    std.test.assert_eq_str("windows", looked("a\r\nxa\r\n", "a"), "0:0-1 a|1:1-2 xa")
+    std.test.assert_eq_str("other letters", looked("日ü\nÜ", "ü"), "0:3-5 日ü")
+    std.test.assert_eq_str("nothing", looked("", "a"), "")
+}
+
+test "plain text and the same as a pattern find the same lines" {
+    let seed: u64 = 5
+    for _ in 0..300 {
+        let t = std.bytes.Bytes.new()
+        for _ in 0..60 { seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff; t.push_str(["a", "b", "\n", " ", "_", "\r\n", "ab"][(seed >> 8) % 7]) }
+        let s = t.to_str()?
+        for (p, q) in [("ab", "a(b)"), ("b", "(b)"), ("\\<ab\\>", "\\b(ab)\\b")] { std.test.assert_eq_str("$p in $s", looked(s, p), looked(s, q)) }
+    }
+}
+
+test "searching in all files while typing" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        write("a.txt", "find me\nand Find\n")?
+        write("b.txt", "fin\n")?
+        write("c.txt", "fi\0find\n")?
+        write("d.txt", "old\n")?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("d.txt")
+        for k in typed("ofind this<Esc> /fi") { e.key(k) }
+        std.test.assert_eq_str("text on screen counts", results(mut e), "a.txt:1:0+2 find me\na.txt:2:4+2 and Find\nb.txt:1:0+2 fin\nd.txt:2:0+2 find this")
+        e.key("n")
+        assert e.grep.todo.len() == 3
+        e.key("d")
+        std.test.assert_eq_str("narrower before it was done", results(mut e), "a.txt:1:0+4 find me\na.txt:2:4+4 and Find\nd.txt:2:0+4 find this")
+        for k in typed("<BS><BS><BS><BS>F") { e.key(k) }
+        std.test.assert_eq_str("another search", results(mut e), "a.txt:2:4+1 and Find")
+        for k in typed("<BS>^fin.?$$") { e.key(k) }
+        std.test.assert_eq_str("pattern", results(mut e), "b.txt:1:0+3 fin")
+        for k in typed("zz") { e.key(k) }
+        std.test.assert_eq_str("nothing", results(mut e), "")
+        e.key("Enter")
+        assert e.over is .Some(_) && !e.grep.enter
+        e.key("Esc")
+        assert !e.grep_more() && e.grep.open.is_empty()
+    }
+}
+
+test "more letters find what a new search finds" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for i in 0..80u64 {
+            let t = ""
+            for j in 0..12u64 { t.push("${["aa", "ab", "abc", "x abcd"][(i * 7 + j * j) % 4]}\n") }
+            write("f$i", t)?
+        }
+        let e = Editor.new(Buffer.from_text("", ""))
+        for k in typed(" /a") { e.key(k) }
+        search_on(mut e)
+        // It stopped at the most results there can be, so the rest of the files is still to come.
+        assert e.grep.at < e.grep.todo.len()
+        for k in ["b", "c", "d"] {
+            e.key(k)
+            let grown = results(mut e)
+            let q = if e.over is .Some(o) { o.q.clone() } else { "" }
+            let f = Editor.new(Buffer.from_text("", ""))
+            for x in typed(" /$q") { f.key(x) }
+            f.grep.pat = Pattern {}
+            f.grep_for(q)
+            std.test.assert_eq_str("results for $q", grown, results(mut f))
+        }
+    }
+}
+
+test "searching all files for the word here" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        write("a.txt", "foo food\n")?
+        write("b.txt", "a.foo(b)\nfood\n")?
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("a.txt")
+        for k in typed("l *") { e.key(k) }
+        std.test.assert_eq_str("word", results(mut e), "a.txt:1:0+3 foo food\nb.txt:1:2+3 a.foo(b)")
+        assert e.over is .Some(o) && o.q == "\\<foo\\>"
+        e.key("Esc")
+        assert e.open("b.txt")
+        for k in typed("0lv5l *") { e.key(k) }
+        std.test.assert_eq_str("selection", results(mut e), "b.txt:1:1+6 a.foo(b)")
+        assert e.mode == Mode.Normal
+        for k in typed("<Enter>") { e.key(k) }
+        assert e.bufs[e.at].cur == Pos { r: 0, c: 1 }
+        for k in typed(" *") { e.key(k) }
+        assert e.over is .None && e.msg == "There is no word here"
+    }
+}
