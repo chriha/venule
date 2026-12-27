@@ -1,0 +1,319 @@
+/// `ven plugin`: adding, updating and testing plugins from the command line.
+namespace venule
+
+const PLUGIN_USAGE: str = "ven plugin add owner/repo    copy a plugin from GitHub; a URL or a folder works too
+ven plugin update [name]    get the newest version, of all without a name
+ven plugin list
+ven plugin remove name
+ven plugin test [folder]    run the tests in a plugin's folder"
+
+/// Where a plugin came from and the exact commit that is installed.
+struct Source { name: str, from: str, commit: str }
+
+fn tell_wrong(s: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ven: $s"); 1 }
+
+pub fn plugin_command(args: Vec<str>, config: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let what = args.get_cloned(0) ?? ""
+    let name = args.get_cloned(1) ?? ""
+    let dir = plugins_dir(config)
+    if what == "test" { return test_plugin(if name.is_empty() { "." } else { name }) }
+    if dir.is_empty() { return tell_wrong("there is no home folder to keep plugins in") }
+    match what {
+        "add" => if name.is_empty() { tell_wrong("which one? For example: ven plugin add chriha/venule-php") } else { add_plugin(config, name) },
+        "update" => update_plugins(config, name),
+        "remove" => remove_plugin(config, name),
+        "list" => {
+            let known = read_sources(config)
+            let any = false
+            for x in std.sys.Fs.list(dir) ?? [] {
+                let read: Option<str> = try std.sys.Fs.read_text("$dir/${x.name}/plugin.toml")
+                let .Some(text) = move read else { continue }
+                let doc = try { toml.parse(text)? } catch { toml.Error { .. } => { say("${x.name}  plugin.toml is broken"); continue } }
+                let from = if known.find_index({ s => s.name == x.name }) is .Some(i) { "${known[i].from} at ${short(known[i].commit)}" } else { "a folder of yours" }
+                say("${x.name} ${doc.get_str("version") ?? ""}  $from")
+                any = true
+            }
+            if !any { say("No plugins yet") }
+            0
+        },
+        _ => { say(PLUGIN_USAGE); if what.is_empty() || what == "help" { 0 } else { 1 } },
+    }
+}
+
+fn short(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone() }
+
+fn sources_file(config: str) -> str { "${dir_of(config)}/plugins.toml" }
+
+fn read_sources(config: str) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    let doc = try { toml.parse(std.sys.Fs.read_text(sources_file(config)) ?? "")? } catch { toml.Error { .. } => return out }
+    if doc is .Table(entries) { for x in entries { out.push(Source { name: x.key.clone(), from: x.value.get_str("from") ?? "", commit: x.value.get_str("commit") ?? "" }) } }
+    out
+}
+
+fn write_sources(config: str, list: Vec<Source>) -> bool needs { std.sys.Fs } {
+    let text = "# Where the plugins came from. `ven plugin update` gets newer versions.\n"
+    for s in list { text.push("\n[${s.name}]\nfrom = ${std.json.encode(s.from)}\ncommit = ${std.json.encode(s.commit)}\n") }
+    try { std.sys.Fs.write_atomic(sources_file(config), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs a program and gives back what it printed, or what went wrong.
+fn output_of(args: Vec<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut cmd, args[i]) }
+    cmd.env = quiet_env()
+    let out = try { std.sys.run_batch([move cmd], 1)? } catch { std.sys.IoError { kind, .. } => return .Err("could not start ${args[0]}: $kind") }
+    let end = out[0].status
+    if end is .Code { code } { if code == 0 { return .Ok(out[0].stdout.trim()) } }
+    .Err(out[0].stderr.trim())
+}
+
+/// The address of `owner/repo` on GitHub, and any other address as it is.
+pub fn address_of(from: str) -> Option<str> {
+    if from.starts_with("https://") || from.starts_with("ssh://") || from.starts_with("git@") { return .Some(from.clone()) }
+    let parts = from.split("/")
+    if parts.len() != 2 || !is_name(parts[0]) || !is_name(parts[1]) { return .None }
+    .Some("https://github.com/$from")
+}
+
+/// Letters, digits, dots, dashes and underscores, so it is safe as the name of a folder.
+fn is_name(s: str) -> bool {
+    if s.is_empty() || s.starts_with(".") || s.starts_with("-") { return false }
+    for i in 0..s.len() { if class_at(s, i) != 1 && s.byte(i) != '-' && s.byte(i) != '.' { return false } }
+    true
+}
+
+struct Fetched { name: str, commit: str, doc: toml.Value }
+
+/// Copies the repository to `to` and reads its manifest.
+fn fetch(from: str, to: str) -> Result<Fetched, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove_tree(to)
+    if output_of(["git", "clone", "--quiet", "--depth", "1", "--", from.clone(), to.clone()]) is .Err(m) { return .Err(m) }
+    let commit = match output_of(["git", "-C", to.clone(), "rev-parse", "HEAD"]) { .Ok(c) => c, .Err(m) => return .Err(m) }
+    let _ = try std.sys.Fs.remove_tree("$to/.git")
+    match manifest_in(to) { .Ok((name, doc)) => .Ok(Fetched { name, commit, doc }), .Err(m) => .Err(m) }
+}
+
+fn manifest_in(dir: str) -> Result<(str, toml.Value), str> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("$dir/plugin.toml")
+    let .Some(text) = move read else { return .Err("there is no plugin.toml, so this is no plugin") }
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return .Err("plugin.toml line $line: $msg") }
+    let name = doc.get_str("name") ?? ""
+    if !is_name(name) { return .Err("plugin.toml has no usable name") }
+    if (doc.get_int("api") ?? 0) > API { return .Err("it needs a newer Venule") }
+    .Ok((name, doc))
+}
+
+/// What a plugin may start, which is what matters before trusting it.
+fn say_programs(doc: toml.Value) needs { std.sys.Stdio } {
+    let all = texts(doc, "programs")
+    for f in doc.get_array("formatter") ?? [] { all.push(f.get_str("program") ?? "") }
+    if !all.is_empty() { say("It may run: ${std.text.join(all, ", ")}") }
+    let servers = doc.get_array("server") ?? []
+    if !servers.is_empty() {
+        let s = servers[0].clone()
+        say("Its language server is ${s.get_str("program") ?? "?"}. If you don't have it: ${s.get_str("install") ?? "see its website"}")
+    }
+}
+
+fn add_plugin(config: str, from: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir = plugins_dir(config)
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    if address_of(from) is .None || is_dir_link(from) {
+        // Your own folder is linked, so that changes in it count at once.
+        if !is_dir_link(from) { return tell_wrong("$from is no folder, and no owner/repo") }
+        let full: Option<str> = try std.path.resolve(from)
+        let .Some(at) = move full else { return tell_wrong("cannot open $from") }
+        return match manifest_in(at) {
+            .Err(m) => tell_wrong(m),
+            .Ok((name, _)) => {
+                if std.sys.Fs.exists("$dir/$name") ?? false { return tell_wrong("$name is there already. ven plugin remove $name takes it away") }
+                match output_of(["ln", "-s", at.clone(), "$dir/$name"]) { .Ok(_) => { say("$name is now linked to $at"); 0 }, .Err(m) => tell_wrong(m) }
+            },
+        }
+    }
+    let to = "$dir/.new"
+    let url = address_of(from) ?? ""
+    match fetch(url, to) {
+        .Err(m) => { let _ = try std.sys.Fs.remove_tree(to); tell_wrong(m) },
+        .Ok(x) => {
+            if std.sys.Fs.exists("$dir/${x.name}") ?? false { let _ = try std.sys.Fs.remove_tree(to); return tell_wrong("${x.name} is there already. ven plugin update ${x.name} gets the newest version") }
+            if !(try { std.sys.Fs.rename(to, "$dir/${x.name}")?; true } catch { std.sys.IoError { .. } => false }) { return tell_wrong("cannot write to $dir") }
+            let all = read_sources(config)
+            all.retain({ s => s.name != x.name })
+            all.push(Source { name: x.name.clone(), from: url, commit: x.commit.clone() })
+            if !write_sources(config, all) { return tell_wrong("cannot write ${sources_file(config)}") }
+            say("Added ${x.name} ${x.doc.get_str("version") ?? ""} at ${short(x.commit)}")
+            say_programs(x.doc)
+            0
+        },
+    }
+}
+
+fn update_plugins(config: str, name: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir = plugins_dir(config)
+    let all = read_sources(config)
+    if !name.is_empty() && !all.any({ s => s.name == name }) { return tell_wrong("$name did not come from ven plugin add") }
+    let bad: u8 = 0
+    for i in 0..all.len() {
+        let s = Source { name: all[i].name.clone(), from: all[i].from.clone(), commit: all[i].commit.clone() }
+        if !name.is_empty() && s.name != name { continue }
+        let to = "$dir/.new"
+        match fetch(s.from, to) {
+            .Err(m) => bad = tell_wrong("${s.name}: $m"),
+            .Ok(x) => {
+                if x.name != s.name { bad = tell_wrong("${s.name} is now called ${x.name}. Remove it and add it again"); continue }
+                if x.commit == s.commit { say("${s.name} is up to date"); continue }
+                let old = "$dir/.old"
+                let done = try {
+                    std.sys.Fs.remove_tree(old)?
+                    std.sys.Fs.rename("$dir/${s.name}", old)?
+                    std.sys.Fs.rename(to, "$dir/${s.name}")?
+                    std.sys.Fs.remove_tree(old)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if !done { bad = tell_wrong("${s.name}: cannot write to $dir"); continue }
+                all[i].commit = x.commit.clone()
+                let _ = write_sources(config, all)
+                say("${s.name} ${x.doc.get_str("version") ?? ""}: ${short(s.commit)} to ${short(x.commit)}")
+                say_programs(x.doc)
+            },
+        }
+        let _ = try std.sys.Fs.remove_tree(to)
+    }
+    if all.is_empty() { say("No plugins to update") }
+    bad
+}
+
+fn remove_plugin(config: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let at = "${plugins_dir(config)}/$name"
+    if !is_name(name) || !(std.sys.Fs.exists(at) ?? false) { return tell_wrong("there is no plugin called $name") }
+    if !(try { std.sys.Fs.remove_tree(at)?; true } catch { std.sys.IoError { .. } => false }) { return tell_wrong("cannot remove $at") }
+    let all = read_sources(config)
+    all.retain({ s => s.name != name })
+    let _ = write_sources(config, all)
+    say("Removed $name")
+    0
+}
+
+// --- Tests of a plugin ---
+
+/// Keys as they are written in a test: `ciw`, `<Esc>`, `<Enter>`, `<C-r>`.
+pub fn typed(keys: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < keys.len() {
+        let end = if keys.byte(i) == '<' { keys.find_from(">", i) ?? FAR } else { FAR }
+        // `<<` and `< ` are the operator, not a name.
+        if end != FAR && end > i + 2 && class_at(keys, i + 1) == 1 {
+            out.push(keys[i + 1..end].clone())
+            i = end + 1
+        } else {
+            let j = next_char(keys, i)
+            out.push(keys[i..j].clone())
+            i = j
+        }
+    }
+    out
+}
+
+/// Every file in the plugin's folder that Venule may read.
+fn files_of(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for (from, sub) in [(dir.clone(), ""), ("$dir/syntax", "syntax/")] {
+        for x in std.sys.Fs.list(from) ?? [] {
+            if !x.name.ends_with(".toml") && !x.name.ends_with(".lua") { continue }
+            out.push(("$sub${x.name}", std.sys.Fs.read_text("$from/${x.name}") ?? ""))
+        }
+    }
+    out
+}
+
+fn test_plugin(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let name = match manifest_in(dir) { .Ok((n, _)) => n, .Err(m) => return tell_wrong(m) }
+    let files = files_of(dir)
+    let good: u64 = 0
+    let bad: u64 = 0
+    let list = std.sys.Fs.list("$dir/tests") ?? []
+    list.sort_by({ x, y => if x.name < y.name { .Less } else { .Greater } })
+    for x in list {
+        if !x.name.ends_with(".toml") { continue }
+        let doc = try { toml.parse(std.sys.Fs.read_text("$dir/tests/${x.name}") ?? "")? } catch { toml.Error { line, msg, .. } => { say("tests/${x.name} line $line: $msg"); bad += 1; continue } }
+        for t in doc.get_array("test") ?? [] {
+            let wrong = run_test(name, files, t)
+            if wrong.is_empty() { good += 1; say("ok      ${t.get_str("name") ?? "?"}"); continue }
+            bad += 1
+            say("FAILED  ${t.get_str("name") ?? "?"}")
+            for w in wrong { say("        ${w.replace("\n", "\n        ")}") }
+        }
+    }
+    say("$good passed, $bad failed")
+    if bad == 0 { 0 } else { 1 }
+}
+
+/// Runs one test in files that only exist in memory. Answers what did not come out as expected.
+pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/c/plugins/$name/syntax")
+        for (path, text) in plugin { let _ = try std.sys.write_text("/c/plugins/$name/$path", text) }
+        let _ = try std.sys.write_text("/c/config.toml", t.get_str("config") ?? "")
+        if t.get_table("files") is .Some(.Table(entries)) {
+            for x in entries {
+                let _ = try std.sys.Fs.make_dir_all(dir_of("/p/${x.key}"))
+                if x.value is .Str(text) { let _ = try std.sys.write_text("/p/${x.key}", text) }
+            }
+        }
+        let e = Editor.new(Buffer.from_text("", ""))
+        e.config = "/c/config.toml"
+        e.root = "/p"
+        e.cwd = "/"
+        if e.load_settings() { e.load_plugins() }
+        if !e.msg.is_empty() { return [e.msg.clone()] }
+        e.allow_run("/p", true)
+        let open = t.get_str("open") ?? ""
+        if !open.is_empty() { let _ = e.open_place("/p/$open") }
+        let runs = t.get_array("runs") ?? []
+        let ran: u64 = 0
+        let wrong: Vec<str> = []
+        e.follow_test(runs, mut ran, mut wrong)
+        for k in typed(t.get_str("keys") ?? "") { e.key(k); e.follow_test(runs, mut ran, mut wrong) }
+        if ran < runs.len() { wrong.push("it did not run ${runs[ran].get_str("command") ?? "?"}") }
+        let .Some(.Table(want)) = t.get_table("expect") else { if wrong.is_empty() { wrong.push("the test has no [test.expect]") }; return wrong }
+        for w in want {
+            let should = match w.value { .Str(s) => s.clone(), .Array(items) => { let l: Vec<str> = []; for i in items { if i is .Str(s) { l.push(s.clone()) } }; std.text.join(l, "\n") }, _ => "" }
+            let b: view Buffer = e.bufs[e.at]
+            let is = match w.key {
+                "file" => seen_from("/p", b.path),
+                "text" => b.to_text(),
+                "message" => e.msg.clone(),
+                "cursor" => "${b.cur.r + 1}:${b.cur.c + 1}",
+                "output" => std.text.join(e.shell.lines, "\n"),
+                "list" => { let l: Vec<str> = []; if e.over is .Some(o) { for i in o.items { l.push(i.title.clone()) } }; std.text.join(l, "\n") },
+                "problems" => { let l: Vec<str> = []; for r in e.reports { l.push("${seen_from("/p", r.path)}:${r.problem.a.r + 1}: ${first_line(r.problem.msg)}") }; std.text.join(l, "\n") },
+                _ => { wrong.push("there is nothing called ${w.key} to expect"); continue },
+            }
+            if is != should { wrong.push("${w.key} should be\n  ${should.replace("\n", "\n  ")}\nbut is\n  ${is.replace("\n", "\n  ")}") }
+        }
+        wrong
+    }
+}
+
+/// Calls what waits, and answers for the programs with what the test says they print.
+fn Editor.follow_test(mut e: Editor, runs: Vec<toml.Value>, mut ran: u64, mut wrong: Vec<str>) needs { std.sys.Fs } {
+    for _ in 0..100 {
+        let any = e.settle()
+        let task = e.next_task(false)
+        let kept = !e.shell.want.is_empty()
+        if kept { e.shell.want = ""; task = e.shell.task.clone() }
+        let .Some(t) = task else { if any { continue }; return }
+        let line = std.text.join(t.args, " ")
+        let want = if ran < runs.len() { runs[ran].get_str("command") ?? "" } else { "" }
+        let code: i64 = 0
+        let out = ""
+        let err = ""
+        if line != want { wrong.push(if want.is_empty() { "it ran $line" } else { "it should run\n  $want\nbut ran\n  $line" }) }
+        else { code = runs[ran].get_int("code") ?? 0; out = runs[ran].get_str("out") ?? ""; err = runs[ran].get_str("err") ?? "" }
+        ran += 1
+        if kept { e.shell_print(out, ""); e.shell.code = .Some(code); e.shell_done("exit code $code", code == 0) } else { e.task_done(t, .Some(code), out, err) }
+    }
+}

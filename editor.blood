@@ -106,6 +106,8 @@ pub struct Editor {
     pub backs: Vec<Back> = [],
     pub events: Vec<Event> = [],
     pub quiet: bool = false,
+    /// The program that runs in the background for a plugin.
+    pub doing: str = "",
     pub specs: Vec<ServerSpec> = [],
     /// Problems that programs reported, also in files that are not open.
     pub reports: Vec<Report> = [],
@@ -295,6 +297,7 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
             _ => (),
         }
     }
+    if k == "g" && next == Option.Some("c") { return .Some(.Run { cmd: Cmd.Comment }) }
     if k == "g" && !visual {
         if next == Option.Some("d") { return .Some(.Run { cmd: Cmd.Places { refs: false } }) }
         if next == Option.Some("r") { return .Some(.Run { cmd: Cmd.Places { refs: true } }) }

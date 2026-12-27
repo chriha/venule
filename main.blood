@@ -9,6 +9,7 @@ const CHECK_NS: u64 = 150_000_000
 
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
 ven file:42       open at line 42, or file:42:7 at column 7
+ven plugin        add, update and test plugins
 ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
@@ -20,6 +21,11 @@ fn start() -> u8 needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.E
     let e = Editor.new(Buffer.from_text("", ""))
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     e.cache = cache_dir(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    if std.os.args().len() > 0 && std.os.args()[0] == "plugin" {
+        let rest: Vec<str> = []
+        for i in 1..std.os.args().len() { rest.push(std.os.args()[i].clone()) }
+        return plugin_command(rest, e.config)
+    }
     if e.load_settings() { e.load_plugins() } else { let bad = e.msg.clone(); e.load_plugins(); e.say(bad, Tone.Bad) }
     let trouble = e.msg.clone()
     let line: u64 = 0
@@ -353,10 +359,11 @@ fn start_work(move old: Option<Work>, mut e: Editor) -> (Option<Work>, bool) nee
     let cmd = std.sys.command(t.program())
     for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }
     cmd.cwd = t.dir.clone()
+    e.doing = "${t.args[0]} runs"
     let input = std.bytes.of_str(t.input)
     let how = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, how)? } catch {
-        std.sys.IoError { kind, .. } => { e.task_done(t, .None, "", "could not start ${t.args[0]}: $kind"); return (.None, true) }
+        std.sys.IoError { kind, .. } => { e.doing = ""; e.task_done(t, .None, "", "could not start ${t.args[0]}: $kind"); return (.None, true) }
     }
     if !input.is_empty() { let _ = try child.write_all(input.view_of()); child.close_stdin() }
     (.Some(Work { job: GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() }, task: move t }), new)
@@ -368,6 +375,7 @@ fn follow_work(move work: Option<Work>, mut e: Editor) -> (Option<Work>, bool) n
     let (left, end) = follow_run(move job, false)
     match move end {
         .Some(x) => {
+            e.doing = ""
             e.task_done(task, if x.code is .Some(n) { .Some(n.to_i64()) } else { .None }, std.text.from_utf8_lossy(x.out.view_of()), x.err)
             match move left { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
             (.None, true)

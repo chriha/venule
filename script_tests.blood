@@ -117,3 +117,23 @@ test "new files, problems and what happens to files" {
         assert p.reports.len() == 2 && p.bufs[0].problems.len() == 1 && p.bufs[0].problems[0].z.c == 2
     }
 }
+
+test "comment out and back in" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.write_text("/a.toml", "a = 1\n\n  b = 2\n")
+        let e = Editor.new(Buffer.from_text("", ""))
+        assert e.open("/a.toml")
+        for k in typed("VGgc") { e.key(k) }
+        assert e.bufs[0].to_text() == "# a = 1\n\n#   b = 2\n" && e.mode == Mode.Normal
+        for k in typed("VGgc") { e.key(k) }
+        assert e.bufs[0].to_text() == "a = 1\n\n  b = 2\n"
+        for k in typed("gcj.") { e.key(k) }
+        assert e.bufs[0].lines[0] == "# a = 1"
+        let _ = try std.sys.write_text("/a.md", "hi\n")
+        assert e.open("/a.md")
+        for k in typed("gc") { e.key(k) }
+        assert e.bufs[1].lines[0] == "<!-- hi -->"
+        for k in typed("gc") { e.key(k) }
+        assert e.bufs[1].lines[0] == "hi"
+    }
+}
