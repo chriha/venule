@@ -1,0 +1,122 @@
+/// Which folders may start programs. Opening a folder must never run something it brought along,
+/// so Venule asks once for each and keeps the answers in one file beside the settings.
+namespace venule
+
+const NEW_FOLDERS: str = "# Folders in which Venule may start language servers and a project's own programs.
+# An answer counts for everything inside the folder too, unless a folder in there has its own.
+"
+
+/// `name` is the program that wants to start in the folder `dir`, and `what` says what for.
+pub struct Question { pub name: str, pub dir: str, pub what: str }
+
+pub struct Folders { pub allowed: Vec<str> = [], pub denied: Vec<str> = [], pub known: bool = false }
+
+/// `path` without `.`, `..` and double slashes, and starting at the root of the disk.
+pub fn full_path(here: str, path: str) -> str {
+    let parts: Vec<str> = []
+    for p in (if path.starts_with("/") { path.clone() } else { "$here/$path" }).split("/") {
+        if p == ".." { let _ = try parts.pop() } else if !p.is_empty() && p != "." { parts.push(p.clone()) }
+    }
+    "/${std.text.join(parts, "/")}"
+}
+
+/// Whether `path` is the folder `dir` or in it.
+pub fn is_inside(path: str, dir: str) -> bool { path == dir || dir == "/" || (path.starts_with(dir) && path.len() > dir.len() && path.byte(dir.len()) == '/') }
+
+/// The working folder.
+pub fn Editor.here(mut e: Editor) -> str needs { std.sys.Fs } {
+    if e.cwd.is_empty() { e.cwd = std.path.resolve(".") ?? "/" }
+    e.cwd.clone()
+}
+
+fn folders_file(config: str) -> str { if config.is_empty() { "" } else { "${dir_of(config)}/folders.toml" } }
+
+fn read_folders(text: str) -> Folders {
+    let out = Folders { known: true }
+    let doc = try { toml.parse(text)? } catch { toml.Error { .. } => return move out }
+    if doc is .Table(entries) {
+        for x in entries {
+            if x.value is .Array(items) {
+                for v in items { if v is .Str(s) { if x.key == "allowed" { out.allowed.push(s.clone()) } else if x.key == "denied" { out.denied.push(s.clone()) } } }
+            }
+        }
+    }
+    out
+}
+
+/// The answer that counts for `dir`: the one given for the nearest folder around it.
+fn Folders.answer(f: Folders, dir: str) -> Option<bool> {
+    let best: Option<bool> = .None
+    let len: u64 = 0
+    for d in f.allowed { if is_inside(dir, d) && d.len() > len { len = d.len(); best = .Some(true) } }
+    for d in f.denied { if is_inside(dir, d) && d.len() >= len { len = d.len(); best = .Some(false) } }
+    best
+}
+
+/// Whether programs may be started in the folder `dir`, a full path. `None` if nobody was asked.
+pub fn Editor.may_run(mut e: Editor, dir: str) -> Option<bool> needs { std.sys.Fs } {
+    if !e.folders.known {
+        let file = folders_file(e.config)
+        e.folders = read_folders(if file.is_empty() { "" } else { std.sys.Fs.read_text(file) ?? "" })
+    }
+    e.folders.answer(dir)
+}
+
+/// Remembers the answer for `dir`, here and on disk.
+pub fn Editor.allow_run(mut e: Editor, dir: str, yes: bool) needs { std.sys.Fs } {
+    // Another Venule may have added an answer since.
+    e.folders.known = false
+    let _ = e.may_run(dir)
+    e.folders.allowed = e.folders.allowed.clone().filter({ d => d != dir })
+    e.folders.denied = e.folders.denied.clone().filter({ d => d != dir })
+    if yes { e.folders.allowed.push(dir.clone()) } else { e.folders.denied.push(dir.clone()) }
+    let file = folders_file(e.config)
+    if file.is_empty() { return }
+    let text = "${NEW_FOLDERS}allowed = ${list_of(e.folders.allowed)}\ndenied = ${list_of(e.folders.denied)}\n"
+    try {
+        std.sys.Fs.make_dir_all(dir_of(file))?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text).view_of())?
+    } catch { std.sys.IoError { kind, .. } => e.say("Cannot save $file: $kind", Tone.Bad) }
+}
+
+/// A TOML list. A JSON string is a TOML string too.
+priv fn list_of(items: Vec<str>) -> str {
+    if items.is_empty() { return "[]" }
+    let out = "[\n"
+    for x in items { out.push("    ${std.json.encode(x)},\n") }
+    "$out]"
+}
+
+/// Asks whether the program `name` may start in `dir`, as soon as nothing else is open. Does
+/// nothing if there is an answer already. `may_run` tells the answer, and `asks_about` whether it
+/// is still to come.
+pub fn Editor.ask_run(mut e: Editor, name: str, dir: str, what: str) needs { std.sys.Fs } {
+    if e.may_run(dir) is .Some(_) || e.asks_about(dir) { return }
+    e.not_now = e.not_now.clone().filter({ d => d != dir })
+    e.to_ask.push(Question { name: name.clone(), dir: dir.clone(), what: what.clone() })
+}
+
+/// Whether the question about `dir` is still open. Without an answer it was "not now".
+pub fn Editor.asks_about(e: Editor, dir: str) -> bool { e.to_ask.any({ q => q.dir == dir }) || (if e.asking is .Some(q) { q.dir == dir } else { false }) }
+
+/// Brings up the next question if the editor is at rest.
+fn Editor.next_question(mut e: Editor) needs { std.sys.Fs } {
+    e.asking = .None
+    if e.mode != Mode.Normal || !e.keys.is_empty() || e.over is .Some(_) || e.tree.on || e.shell.on || e.git_on() || e.has_details() { return }
+    if e.server_question() is .Some(q) { e.asking = .Some(q); return }
+    let left = e.to_ask.clone()
+    e.to_ask = []
+    for q in left { if e.may_run(q.dir) is .None { e.to_ask.push(q.clone()) } }
+    if e.to_ask.len() > 0 { e.asking = .Some(e.to_ask[0].clone()) }
+}
+
+/// The answer. Any key that is none means "not now". True if that is all the key does.
+fn Editor.question_key(mut e: Editor, k: str) -> bool needs { std.sys.Fs } {
+    let .Some(q) = e.asking.take() else { return false }
+    e.to_ask = e.to_ask.clone().filter({ x => x.dir != q.dir })
+    if k != "Enter" && k != "n" { e.not_now.push(q.dir.clone()); return is_escape(k) }
+    e.allow_run(q.dir, k == "Enter")
+    e.ask_folders_again()
+    if k == "n" { e.say("Nothing will start in this folder", Tone.Plain) }
+    true
+}

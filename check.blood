@@ -5,7 +5,11 @@ namespace venule
 @derive(Copy, Eq, Show)
 pub enum Level { Bad, Warn, Hint }
 
-pub struct Problem { pub level: Level, pub a: Pos, pub z: Pos, pub msg: str, pub from: str }
+pub struct Problem {
+    pub level: Level, pub a: Pos, pub z: Pos, pub msg: str, pub from: str,
+    /// The language server that said so, counted from 1, or 0 for the built-in check.
+    pub by: u64 = 0,
+}
 
 /// A problem as a check reports it: bytes `at..end` of the text. Without an `end` it is the word
 /// at `at`.
@@ -196,20 +200,41 @@ fn read_word(s: str, i: u64) -> (u64, Option<Found>) {
 
 // --- Problems in a file ---
 
-/// Brings `problems` up to date. While `typing`, a new problem waits and only the ones already
-/// shown stay, for as long as they are there. Without `idle` a big file waits too.
+/// Brings `problems` up to date: what the built-in check finds and what the servers said. While
+/// `typing`, a new problem waits and only the ones already shown stay, for as long as they are
+/// there. Without `idle` a big file waits too.
 pub fn Buffer.check(mut b: Buffer, typing: bool, idle: bool) {
+    b.check_own(typing, idle)
+    if b.news {
+        if typing {
+            let keep: Vec<Problem> = []
+            for p in b.heard { if b.shown.any({ q => q.msg == p.msg && q.a.r == p.a.r }) { keep.push(p.clone()) } }
+            b.shown = move keep
+        } else { b.shown = b.heard.clone(); b.news = false }
+    }
+    if b.shown.is_empty() && b.given.is_empty() { b.problems = b.own.clone(); return }
+    // Both may complain about the same line. The server knows more.
+    let all = b.shown.clone()
+    for p in b.own { if !b.shown.any({ q => q.a.r == p.a.r && q.level == p.level }) { all.push(p.clone()) } }
+    for p in b.given { all.push(b.fit(p)) }
+    all.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else { .Equal } })
+    b.problems = move all
+}
+
+/// Brings `own` up to date. While `typing`, a new problem waits and only the ones already
+/// shown stay, for as long as they are there. Without `idle` a big file waits too.
+fn Buffer.check_own(mut b: Buffer, typing: bool, idle: bool) {
     if b.checked == b.ver && (typing || !b.held) { return }
     // Even adding up the size takes time in a file with a million lines.
-    if b.waits && !idle { b.problems = b.given.clone(); return }
-    if b.big && !idle { b.problems = b.given.clone(); b.waits = true; return }
+    if b.waits && !idle { b.own.clear(); return }
+    if b.big && !idle { b.own.clear(); b.waits = true; return }
     b.waits = false
     let lang = b.lang
     let size: u64 = 0
     if lang == Lang.Json || lang == Lang.Toml || lang == Lang.Yaml { for l in b.lines { size += l.len() + 1 } }
     b.big = size > QUICK && size <= MOST
     if b.big && !idle {
-        b.problems = b.given.clone()
+        b.own.clear()
         b.waits = true
         return
     }
@@ -223,14 +248,12 @@ pub fn Buffer.check(mut b: Buffer, typing: bool, idle: bool) {
         for p in new {
             // The same line, counted from the start or from the end of the file.
             let known = false
-            for q in b.problems { if q.msg == p.msg && (q.a.r == p.a.r || q.a.r + b.lines.len() == p.a.r + b.checked_lines) { known = true } }
+            for q in b.own { if q.msg == p.msg && (q.a.r == p.a.r || q.a.r + b.lines.len() == p.a.r + b.checked_lines) { known = true } }
             if known { keep.push(p.clone()) } else { b.held = true }
         }
         new = move keep
     }
-    for p in b.given { new.push(b.fit(p)) }
-    new.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else { .Equal } })
-    b.problems = move new
+    b.own = move new
     b.checked = b.ver
     b.checked_lines = b.lines.len()
 }
@@ -251,7 +274,6 @@ fn Buffer.fit(b: Buffer, p: Problem) -> Problem {
 pub fn Buffer.give(mut b: Buffer, from: str, list: Vec<Problem>) {
     b.given.retain({ p => p.from != from })
     for p in list { b.given.push(p.clone()) }
-    b.checked = FAR
 }
 
 /// Turns bytes of the whole text into a place on one line, never an empty one.

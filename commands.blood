@@ -5,6 +5,9 @@ namespace venule
 pub enum Cmd {
     Save, SaveForce, SaveAll, SaveQuit, SaveAs { path: str },
     Close, CloseForce, Quit, QuitForce,
+    /// The definitions or the uses of what is under the cursor, and the way back.
+    Places { refs: bool }, Back,
+    ServerStart, ServerStop, ServerLog,
     Files, Grep, Commands, Buffers, Problems, Tree, Edit { path: str },
     /// The next or the previous open file.
     Turn { next: bool },
@@ -25,12 +28,12 @@ pub enum Cmd {
 pub struct Command { pub title: str, pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
 /// Keys in the Space menu that open more keys.
-pub const GROUPS: [(str, str); 3] = [("f", "files"), ("g", "git"), ("a", "actions")]
+pub const GROUPS: [(str, str); 4] = [("f", "files"), ("g", "git"), ("l", "language"), ("a", "actions")]
 
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 53] = [
+pub const COMMANDS: [Command; 59] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -46,6 +49,12 @@ pub const COMMANDS: [Command; 53] = [
     Command { title: "Show the change here", cmd: Cmd.GitShow, keys: "Space g d", menu: "gd", hint: "show change" },
     Command { title: "Stage the change here", cmd: Cmd.GitStage, keys: "Space g s", menu: "gs", hint: "stage change" },
     Command { title: "Discard the change here", cmd: Cmd.GitDiscard, keys: "Space g x", menu: "gx", hint: "discard change" },
+    Command { title: "Go to definition", cmd: Cmd.Places { refs: false }, keys: "g d", menu: "ld", hint: "definition" },
+    Command { title: "Find uses", cmd: Cmd.Places { refs: true }, keys: "g r", menu: "lr", hint: "uses" },
+    Command { title: "Go back to before the jump", cmd: Cmd.Back, keys: "Ctrl o" },
+    Command { title: "Start the language server, or start it again", cmd: Cmd.ServerStart, keys: "Space l s", menu: "ls", hint: "start or restart" },
+    Command { title: "Stop the language server", cmd: Cmd.ServerStop, keys: "Space l x", menu: "lx", hint: "stop" },
+    Command { title: "Show the language server's log", cmd: Cmd.ServerLog, keys: "Space l o", menu: "lo", hint: "log" },
     Command { title: "Search in all files", cmd: Cmd.Grep, ex: "grep", keys: "Space /", menu: "/", hint: "search in files" },
     Command { title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
     Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
@@ -65,7 +74,7 @@ pub const COMMANDS: [Command; 53] = [
     Command { title: "Clear search highlight", cmd: Cmd.NoHighlight, ex: "noh", keys: "Esc" },
     Command { title: "Next problem", cmd: Cmd.Keys { keys: "]d" }, keys: "] d" },
     Command { title: "Previous problem", cmd: Cmd.Keys { keys: "[d" }, keys: "[ d" },
-    Command { title: "Whole message of the problem here", cmd: Cmd.Keys { keys: "K" }, keys: "K" },
+    Command { title: "Explain the problem or the name here", cmd: Cmd.Keys { keys: "K" }, keys: "K" },
     Command { title: "Next change since the last commit", cmd: Cmd.Keys { keys: "]h" }, keys: "] h" },
     Command { title: "Previous change since the last commit", cmd: Cmd.Keys { keys: "[h" }, keys: "[ h" },
     Command { title: "Undo", cmd: Cmd.Keys { keys: "u" }, keys: "u" },
@@ -134,6 +143,11 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             if any { e.open_over(Kind.Problems) } else { e.say("No problems in your open files", Tone.Good) }
         },
         .Tree => e.open_tree(),
+        .Places { refs } => e.find_places(refs),
+        .Back => e.go_back(),
+        .ServerStart => e.start_servers(),
+        .ServerStop => e.stop_servers(),
+        .ServerLog => e.show_log(),
         .GitStatus => e.git_open_status(),
         .GitCommit { amend } => e.git_open_commit(amend),
         .GitShow => e.git_open_change(),
@@ -283,6 +297,7 @@ pub struct MenuItem { pub key: str, pub label: str, pub group: bool }
 /// Whether `c` makes sense where the cursor is.
 pub fn Editor.has(e: Editor, c: Command) -> bool {
     if c.menu.starts_with("g") && !e.git_here() { return false }
+    if c.menu.starts_with("l") && e.servers_for(e.at).is_empty() { return false }
     c.only == Lang.Text || c.only == e.block().lang
 }
 

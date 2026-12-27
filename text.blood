@@ -8,6 +8,9 @@ pub struct Pos { pub r: u64, pub c: u64 }
 /// Lines `at..at + old.len()` became `new`.
 pub struct Edit { pub at: u64, pub old: Vec<str>, pub new: Vec<str> }
 
+/// The same for the language servers: `del` lines from `at` became `put`.
+pub struct Change { pub at: u64, pub del: u64, pub put: Vec<str> }
+
 /// One undo step: every edit of one command, or of one stay in insert mode.
 pub struct Step {
     pub edits: Vec<Edit>, pub before: Pos, pub ver: u64,
@@ -51,6 +54,17 @@ pub struct Buffer {
     /// Too big to check after every key, so this has to happen when the keys pause.
     pub waits: bool = false,
     pub big: bool = false,
+    /// What the built-in check found, what the language servers say, and what of that is shown.
+    pub own: Vec<Problem> = [],
+    pub heard: Vec<Problem> = [],
+    pub shown: Vec<Problem> = [],
+    pub news: bool = false,
+    /// While `log_on`, every change since a server last heard of this file.
+    pub log_on: bool = false,
+    pub log: Vec<Change> = [],
+    /// Its servers, by their place in `Editor.servers`, and for which path and language.
+    pub serves: Vec<u64> = [],
+    pub served: str = "",
 }
 
 pub fn Buffer.from_text(path: str, text: str) -> Buffer {
@@ -159,6 +173,7 @@ pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     if put.is_empty() && del == b.lines.len() { put.push("") }
     let old = swap_lines(mut b.lines, at, del, put)
     b.shift(at, del, put.len())
+    if b.log_on { b.log.push(Change { at, del, put: put.clone() }) }
     if b.states.len() > at + 1 { b.states.truncate(at + 1) }
     b.seq += 1
     b.ver = b.seq
@@ -211,9 +226,11 @@ pub fn Buffer.travel(mut b: Buffer, forward: bool) -> bool {
         if forward {
             let _ = swap_lines(mut b.lines, at, got.edits[k].old.len(), got.edits[k].new)
             b.shift(at, got.edits[k].old.len(), got.edits[k].new.len())
+            if b.log_on { b.log.push(Change { at, del: got.edits[k].old.len(), put: got.edits[k].new.clone() }) }
         } else {
             let _ = swap_lines(mut b.lines, at, got.edits[k].new.len(), got.edits[k].old)
             b.shift(at, got.edits[k].new.len(), got.edits[k].old.len())
+            if b.log_on { b.log.push(Change { at, del: got.edits[k].new.len(), put: got.edits[k].old.clone() }) }
         }
         low = std.num.min(low, at)
     }

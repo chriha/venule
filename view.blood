@@ -104,6 +104,7 @@ fn Editor.menu_hints(e: Editor, typed: str) -> Hints {
     let up = e.menu_items("")
     for m in up { if m.group && m.key == typed { head = "${m.label[0..1].upper()}${m.label[1..m.label.len()]}" } }
     if typed == "g" && !e.git_here() { head = "This file is not in a git repository" }
+    if typed == "l" && e.servers_for(e.at).is_empty() { head = "There is no language server for this file" }
     if typed == "a" { head = "Actions for ${e.langs.name(e.block().lang)}" }
     Hints { title: if typed.is_empty() { "Space" } else { "Space $typed" }, head, items, groups, panel: true }
 }
@@ -129,6 +130,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
         return Hints { items }
     }
     if e.git_on() { return e.git_hints() }
+    if e.names is .Some(_) { return Hints { items: [("Tab", "take it"), ("↑ ↓", "choose"), ("Esc", "back to normal")] } }
     if e.mode == Mode.Insert {
         let items: Vec<(str, str)> = [("Esc", "back to normal"), ("Ctrl w", "delete word"), ("Tab", "indent")]
         if !e.set.leave.is_empty() { let _ = try items.insert(1, (e.set.leave.clone(), "the same")) }
@@ -147,7 +149,7 @@ fn Editor.hint_info(e: Editor) -> Hints {
             ("f", "to a character"), ("%", "matching bracket"), ("n", "next match")] },
         .Object => return Hints { title, head: "${if name.is_empty() { "Select" } else { name }} ${if e.around { "around" } else { "inside" }}…", panel: true, items: [
             ("w", "word"), ("\"", "double quotes"), ("'", "single quotes"), ("`", "backticks"), ("(", "parentheses"), ("[", "square brackets"), ("{", "curly brackets"), ("p", "paragraph")] },
-        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: [("g", "first line")] },
+        .Go => return Hints { title, head: if name.is_empty() { "Go to…" } else { "$name to…" }, items: if name.is_empty() { [("g", "first line"), ("d", "definition"), ("r", "uses")] } else { [("g", "first line")] } },
         .Next => return Hints { title, head: "Next…", items: [("d", "problem"), ("h", "change")] },
         .Previous => return Hints { title, head: "Previous…", items: [("d", "problem"), ("h", "change")] },
         .Scroll => return Hints { title, head: "Scroll cursor line to…", items: [("z", "middle"), ("t", "top"), ("b", "bottom")] },
@@ -156,7 +158,13 @@ fn Editor.hint_info(e: Editor) -> Hints {
         .Count => return Hints { title: title.replace(" ", ""), head: "times…", items: [("j", "down"), ("k", "up"), ("w", "word"), ("d", "delete"), ("y", "copy"), ("G", "go to line")] },
     }
     if e.mode != Mode.Normal { return Hints { items: [("d", "delete"), ("c", "change"), ("y", "copy"), ("> <", "indent"), ("i a", "select inside, around"), ("o", "other end"), ("Esc", "cancel")] } }
-    if e.detail is .Some(_) { return Hints { items: [("Esc", "close"), ("]d", "next problem"), ("y", "copy message")] } }
+    if e.asking is .Some(_) { return Hints { items: [("Enter", "yes, start it"), ("n", "never here"), ("Esc", "not now")] } }
+    if e.has_details() {
+        let items: Vec<(str, str)> = [("Esc", "close"), ("y", "copy")]
+        if e.detail is .Some(_) { items.push(("]d", "next problem")) }
+        if !e.about.is_empty() { items.push(("Ctrl d", "down")); items.push(("Ctrl u", "up")) }
+        return Hints { items }
+    }
     let b: view Buffer = e.bufs[e.at]
     if !b.problems.is_empty() {
         let items: Vec<(str, str)> = [("]d", "next problem"), ("Space d", "all problems"), ("i", "insert"), ("/", "find"), (":", "commands"), ("Space", "menu")]
@@ -189,9 +197,31 @@ pub fn Editor.panel_rows(e: Editor, w: u64, h: u64) -> u64 {
     }
     if e.tree.on { return std.num.min(14, most) }
     if e.git_on() && !e.shell.on { return e.git_rows(h, most) }
-    if e.detail is .Some(p) { return std.num.min(wrap(p.msg, w - 4).len() + 3, most) }
+    if e.asking is .Some(q) { return std.num.min(question_rows(q, w).len() + 2, most) }
+    if e.has_details() { return std.num.min(std.num.min(e.detail_rows(w).len() + 2, 17), most) }
     // As high as the output, up to a bit more than half the screen.
     if e.shell.on { std.num.min(std.num.min(std.num.max(e.shell.count(), 1) + 1, std.num.max(17, h * 55 / 100)), most) } else { 0 }
+}
+
+/// The open problem and the documentation under it, in lines for a screen `w` wide.
+fn Editor.detail_rows(e: Editor, w: u64) -> Vec<(str, Ink)> {
+    let out: Vec<(str, Ink)> = []
+    if e.detail is .Some(p) {
+        for l in wrap(p.msg, w - 4) { out.push((l.clone(), Ink.Text)) }
+        out.push(("from ${p.from}, line ${p.a.r + 1}", Ink.Dim))
+        if !e.about.is_empty() { out.push(("", Ink.Dim)) }
+    }
+    for l in e.about {
+        let ind = indent_of(l)
+        for x in wrap(l[ind..l.len()].clone(), w - 4 - std.num.min(ind, w / 2)) { out.push(("${l[0..ind]}$x", Ink.Text)) }
+    }
+    out
+}
+
+fn question_rows(q: Question, w: u64) -> Vec<(str, Ink)> {
+    let out: Vec<(str, Ink)> = [(shorten_front(q.dir, w - 4), Ink.Text)]
+    for l in wrap("${q.name} ${q.what}. It runs on your computer and may run code from this folder, so start it only if you trust what is in there.", w - 4) { out.push((l.clone(), Ink.Sub)) }
+    out
 }
 
 fn digits_of(n: u64) -> u64 { "$n".len() }
@@ -347,7 +377,7 @@ fn draw_item(mut g: terminal.Grid, e: Editor, o: Over, it: Item, l: Line, x0: u6
             let _ = put(mut g, l, at, place, dim)
             return
         }
-        for i in 0..o.q.len() { pos.push(it.col + i) }
+        if o.kind == Kind.Grep { for i in 0..o.q.len() { pos.push(it.col + i) } }
         let _ = put_lit(mut g, Line { y: l.y, end: at - 2, bg: l.bg }, x0 + 1, it.title[skip..it.title.len()], pos, skip, text, t)
         let _ = put(mut g, l, at, place, dim)
         return
@@ -397,6 +427,7 @@ fn draw_prompt(mut g: terminal.Grid, o: Over, y: u64, hue: u32, t: Theme) {
         .Files | .Buffers => "type part of a name",
         .Grep => "type text to find in every file",
         .Problems => "type part of a message or a file name",
+        .Places => "type part of a line or a file name",
         _ => "type a command, or :w  :42  :%s/old/new/g  :! ls",
     }
     if o.q.is_empty() { let _ = put(mut g, l, x + 1, ask, t.of(Ink.Dim)) }
@@ -460,6 +491,11 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
     let (bad, warn) = b.problem_count()
     if warn > 0 { let _ = try right.insert(0, ("▲ $warn", Ink.Yellow)) }
     if bad > 0 { let _ = try right.insert(0, ("● $bad", Ink.Red)) }
+    for k in e.servers_for(e.at) {
+        let s: view Server = e.servers[k]
+        if s.phase == Phase.Starting || s.phase == Phase.Wanted { let _ = try right.insert(0, ("${s.spec.name} is starting", Ink.Sky)) }
+        else if !s.busy.is_empty() { let _ = try right.insert(0, (shorten("${s.spec.name}: ${s.busy[s.busy.len() - 1].1}", 40), Ink.Sky)) }
+    }
     if e.search.on && !e.search.q.is_empty() {
         let n = e.hits.len()
         let i = e.hits.find_index({ p => p == b.cur }) ?? FAR
@@ -484,6 +520,59 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
         if x + c.str_width() + 3 >= lim { continue }
         x = put(mut g, l, x, " › ", t.of(Ink.Dim))
         x = put(mut g, l, x, c, t.of(Ink.Sub))
+    }
+}
+
+fn kind_ink(kind: str) -> Ink {
+    match kind { "method" | "function" | "constructor" => Ink.Blue, "class" | "interface" | "enum" | "struct" | "type" => Ink.Yellow, "keyword" | "operator" => Ink.Mauve, "constant" | "enum member" | "value" => Ink.Peach, "module" | "folder" | "file" => Ink.Teal, _ => Ink.Red }
+}
+
+/// The names to choose from and the call being typed, beside the cursor on a text `h` rows high.
+fn draw_help(mut g: terminal.Grid, mut e: Editor, h: u64, hue: u32, t: Theme) {
+    let b: view Buffer = e.bufs[e.at]
+    let row = b.cur.r - std.num.min(b.cur.r, b.top)
+    let gw = gutter(b, e.set.numbers)
+    let above = false
+    if e.names.take() is .Some(n) {
+        let room = h - std.num.min(h, row + 1)
+        let many = std.num.min(n.fit.len(), 10)
+        above = room < many && row > room
+        let rows = std.num.min(many, if above { row } else { room })
+        if rows > 0 {
+            if n.sel < n.top { n.top = n.sel }
+            if n.sel >= n.top + rows { n.top = n.sel + 1 - rows }
+            let wide: u64 = 0
+            let more: u64 = 0
+            for i in n.top..n.top + rows { let x: view Name = n.all[n.fit[i]]; wide = std.num.max(wide, x.label.str_width()); more = std.num.max(more, std.num.min(x.detail.str_width(), 36)) }
+            wide = std.num.min(wide, 40)
+            let w = std.num.min(wide + 13 + (if more > 0 { more + 2 } else { 0 }), g.cols)
+            let x = gw + display_col(b.line(), n.start) - std.num.min(b.left, display_col(b.line(), n.start))
+            x = std.num.min(x - std.num.min(x, 1), g.cols - w)
+            let y = if above { row - rows } else { row + 1 }
+            for i in 0..rows {
+                let it: view Name = n.all[n.fit[n.top + i]]
+                let on = n.top + i == n.sel
+                let l = Line { y: y + i, end: x + w - 1, bg: if on { mix(t.surf0, hue, 30) } else { t.surf0 } }
+                fill(mut g, x, l.y, w, 1, l.bg)
+                let _ = put(mut g, l, x + 1, shorten(it.label, wide), t.of(Ink.Text), if on { Face.Bold } else { Face.Plain })
+                let _ = put(mut g, l, x + wide + 2, shorten(it.kind, 10), t.of(kind_ink(it.kind)))
+                if more > 0 { let _ = put(mut g, l, x + wide + 13, shorten(it.detail, more), t.of(Ink.Sub)) }
+            }
+        }
+        e.names = .Some(move n)
+    }
+    if e.sign is .Some(s) {
+        let up = row > 0 && !above
+        let y = if up { row - 1 } else { row + 1 }
+        if s.r != b.cur.r || y >= h || (!up && !above && e.names is .Some(_)) { return }
+        let w = std.num.min(s.text.str_width() + 2, g.cols - std.num.min(g.cols, 2))
+        let c = display_col(b.line(), b.cur.c)
+        let x = std.num.min(gw + c - std.num.min(b.left, c), g.cols - w)
+        let l = Line { y, end: x + w, bg: t.surf0 }
+        fill(mut g, x, y, w, 1, t.surf0)
+        let k = put(mut g, l, x + 1, s.text[0..s.a], t.of(Ink.Sub))
+        k = put(mut g, l, k, s.text[s.a..s.z], hue, Face.Bold)
+        let _ = put(mut g, l, k, s.text[s.z..s.text.len()], t.of(Ink.Sub))
     }
 }
 
@@ -547,7 +636,7 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
         top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: ink,
         find: if e.search.on { e.search.q.clone() } else { "" }, here: b.cur,
         marked: if visual { .Some(e.selected()) } else { e.flash },
-        say: e.mode == Mode.Normal && e.over is .None && e.detail is .None && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly,
+        say: e.mode == Mode.Normal && e.over is .None && !e.has_details() && !e.tree.on && !e.shell.on && !e.git_on(), curly: e.curly,
         mark: if visual { mix(t.base, t.of(Ink.Mauve), 32) } else { mix(t.base, t.of(Ink.Yellow), 35) },
     }
     let fresh = e.is_fresh()
@@ -555,14 +644,21 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
     let cx = gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c) - b.left
     terminal.set_cursor(mut g, std.num.min(cx, w - 1), b.cur.r - b.top, !picking && !e.tree.on && !e.shell.on && !e.git_on() && !fresh)
 
+    if e.mode == Mode.Insert && !picking && !e.git_on() { draw_help(mut g, mut e, y, hue, t) }
+
     // The panel above the hint line.
     let titled = if info.panel && e.panel { info.head.clone() } else if e.shell.on && !e.tree.on { "! ${shorten(e.shell.line, w / 2)}" } else { "Files" }
-    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", _ => "Open files" } }
+    if e.over is .Some(o) { titled = match o.kind { .Files => "Find file", .Grep => "Search in files", .Commands => "Commands", .Problems => "Problems", .Places => e.places_title.clone(), _ => "Open files" } }
     let git = e.git_on() && e.over is .None && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
     let git_note = ""
     if git { let (name, note) = e.git_title(); titled = name; git_note = note }
-    let about: Option<Problem> = if e.over is .None && !git && !e.tree.on && !e.shell.on && !(info.panel && e.panel) { e.detail.clone() } else { .None }
-    if about is .Some(p) { titled = p.level.name(); hue = t.of(p.level.ink()) }
+    let plain = e.over is .None && !git && !e.tree.on && !e.shell.on && !(info.panel && e.panel)
+    let rows: Vec<(str, Ink)> = if !plain { [] } else if e.asking is .Some(q) { question_rows(q, w) } else { e.detail_rows(w) }
+    if plain {
+        if e.asking is .Some(q) { titled = "Start ${q.name} in this folder?"; hue = t.of(Ink.Yellow) }
+        else if e.detail is .Some(p) { titled = p.level.name(); hue = t.of(p.level.ink()) }
+        else { titled = "Documentation" }
+    }
     if ph > 0 {
         fill(mut g, 0, y, w, ph, t.mantle)
         let edge = Line { y, end: w, bg: t.mantle }
@@ -606,10 +702,14 @@ pub fn draw(mut e: Editor, mut g: terminal.Grid) {
             draw_shell(mut g, mut e.shell, Box.at(0, y + 1, w, ph - 1), t)
         } else if git {
             if ph > 1 { draw_git(mut g, mut e, Box.at(0, y + 1, w, ph - 1), hue, t) }
-        } else if about is .Some(p) {
-            let rows = wrap(p.msg, w - 4)
-            for j in 0..rows.len() { if j + 1 < ph { let _ = put(mut g, Line { y: y + 1 + j, end: w, bg: t.mantle }, 2, rows[j], t.of(Ink.Text)) } }
-            if rows.len() + 1 < ph { let _ = put(mut g, Line { y: y + 1 + rows.len(), end: w, bg: t.mantle }, 2, "from ${p.from}, line ${p.a.r + 1}", t.of(Ink.Dim)) }
+        } else if plain && ph > 1 {
+            e.about_top = std.num.min(e.about_top, rows.len() - std.num.min(rows.len(), ph - 1))
+            for j in 0..ph - 1 {
+                if e.about_top + j >= rows.len() { break }
+                let (s, c) = rows[e.about_top + j]
+                let _ = put(mut g, Line { y: y + 1 + j, end: w - 1, bg: t.mantle }, 2, s.replace("\t", "    "), t.of(c))
+            }
+            if e.about_top + ph - 1 < rows.len() { let _ = put(mut g, Line { y: y + ph - 1, end: w, bg: t.mantle }, w - 2, "↓", t.of(Ink.Dim)) }
         } else if ph > 1 { draw_tree(mut g, e, Box.at(0, y + 1, w, ph - 1), hue, t) }
         if e.set.hints || e.over is .Some(_) { draw_hints(mut g, e, info, h - 2, hue, t) } else { fill(mut g, 0, h - 2, w, 1, t.mantle) }
     }
@@ -678,6 +778,9 @@ pub fn Editor.click(mut e: Editor, x: u64, y: u64, w: u64, h: u64) needs { std.s
         e.tree.on = false
         e.shell.on = false
         e.detail = .None
+        e.about.clear()
+        e.names = .None
+        e.sign = .None
         if e.git_on() { e.git_close() }
         e.leaving = 0
         e.keys.clear()

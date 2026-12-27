@@ -70,10 +70,35 @@ pub struct Editor {
     pub curly: bool = true,
     /// Rows its panel had when it was last drawn.
     pub shell_h: u64 = 17,
+    /// The working folder, once something asked for it.
+    pub cwd: str = "",
+    /// The language servers that are known, and those that open files need, running or not.
+    pub servers: Vec<Server> = [],
+    /// Something for a server waits until the keys rest.
+    pub late: bool = false,
+    /// The open question whether a program may start in a folder, more of them, and the folders
+    /// for which the answer was "not now".
+    pub asking: Option<Question> = .None,
+    pub to_ask: Vec<Question> = [],
+    pub not_now: Vec<str> = [],
+    /// Documentation from a server, shown under `detail` in the same panel, and how far it is scrolled.
+    pub about: Vec<str> = [],
+    pub about_top: u64 = 0,
+    /// The names to choose from while typing, and the call being typed.
+    pub names: Option<Names> = .None,
+    pub sign: Option<Sign> = .None,
+    /// Places a server found, and places to go back to.
+    pub places: Vec<Item> = [],
+    pub places_title: str = "",
+    pub trail: Vec<(str, Pos)> = [],
+    /// Where servers' logs go.
+    pub cache: str = "",
+    /// Where programs may be started.
+    pub folders: Folders = Folders {},
     pub root: str = "",
     pub langs: Langs = Langs {},
     pub plugins: Vec<Plugin> = [],
-    /// Commands and language servers from plugins.
+    /// Commands from plugins, and the language servers they describe.
     pub extra: Vec<Extra> = [],
     pub specs: Vec<ServerSpec> = [],
     /// Problems that programs reported, also in files that are not open.
@@ -128,11 +153,14 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.tree.on { e.tree_key(k); return }
     if e.shell.on { e.shell_key(k); return }
     if e.git_on() { e.git_key(k); return }
-    if e.detail is .Some(_) && e.detail_key(k) { return }
+    if e.asking is .Some(_) && !replay && e.question_key(k) { return }
+    if e.has_details() && e.detail_key(k) { return }
     if e.mode == Mode.Insert {
+        if !replay && e.names_key(k) { e.leaving = 0; return }
         if e.rec_on && !replay { e.rec.push(k.clone()) }
         if replay || !e.leaves(k) { e.insert_key(k) }
         if e.mode == Mode.Normal && !replay { e.keep_change() }
+        if !replay { e.after_typing(k) }
         return
     }
     if is_escape(k) {
@@ -167,6 +195,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     let .Some(todo) = move act else {
         if was_normal { e.rec_on = false }
         if typed == " a" { e.say("No actions for ${e.langs.name(e.block().lang)} yet", Tone.Plain); return }
+        if typed.starts_with(" l") && e.servers_for(e.at).is_empty() { e.say("There is no language server for this file", Tone.Plain); return }
         if typed.starts_with(" g") && !e.git_here() { e.say("This file is not in a git repository", Tone.Plain); return }
         e.say("${typed.replace(" ", "Space ")} is not a command", Tone.Plain)
         return
@@ -183,10 +212,17 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     }
 }
 
-/// Any key closes the details. True if that is all it does.
+/// Whether the panel with a problem or documentation is open.
+fn Editor.has_details(e: Editor) -> bool { e.detail is .Some(_) || !e.about.is_empty() }
+
+/// Any key but the ones that scroll closes the details. True if that is all it does.
 fn Editor.detail_key(mut e: Editor, k: str) -> bool {
-    let .Some(p) = e.detail.take() else { return false }
-    if k == "y" { e.reg = p.msg.clone(); e.reg_line = false; e.say("Message copied", Tone.Plain); return true }
+    if k == "C-d" { e.about_top += 8; return true }
+    if k == "C-u" { e.about_top -= std.num.min(e.about_top, 8); return true }
+    let text = if e.detail is .Some(p) { p.msg.clone() } else { std.text.join(e.about, "\n") }
+    e.detail = .None
+    e.about.clear()
+    if k == "y" { e.reg = text; e.reg_line = false; e.say("Copied", Tone.Plain); return true }
     is_escape(k) || k == "K" || k == "q"
 }
 
@@ -211,8 +247,8 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
         for j in i..e.keys.len() { typed.push(e.keys[j]) }
         if typed.is_empty() { e.know_block(); return .Some(.Wait { ask: Ask.Menu }) }
         if e.menu_command(typed) is .Some(cmd) { return .Some(.Run { cmd }) }
-        // Without a repository the group is not there, but its keys must not turn into others.
-        if typed == "g" { return .Some(.Wait { ask: Ask.Menu }) }
+        // Without a repository or a server the group is not there, but its keys must not turn into others.
+        if typed == "g" || typed == "l" { return .Some(.Wait { ask: Ask.Menu }) }
         return if e.menu_items(typed).is_empty() { .None } else { .Some(.Wait { ask: Ask.Menu }) }
     }
     if visual {
@@ -253,7 +289,12 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
             _ => (),
         }
     }
+    if k == "g" && !visual {
+        if next == Option.Some("d") { return .Some(.Run { cmd: Cmd.Places { refs: false } }) }
+        if next == Option.Some("r") { return .Some(.Run { cmd: Cmd.Places { refs: true } }) }
+    }
     match k {
+        "C-o" => .Some(.Run { cmd: Cmd.Back }),
         "z" => {
             let .Some(x) = next else { return .Some(.Wait { ask: Ask.Scroll }) }
             if x == "z" || x == "t" || x == "b" { .Some(.Scroll { k: x }) } else { .None }
@@ -564,7 +605,8 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         },
         "K" => {
             e.detail = e.bufs[i].problem_here()
-            if e.detail is .None { e.say("No problem on this line", Tone.Plain) }
+            e.about_top = 0
+            if !e.ask_about() && e.detail is .None { if e.servers_for(i).is_empty() { e.say("No problem on this line", Tone.Plain) } else { e.no_server("explain this") } }
         },
         "v" => { e.anchor = cur; e.mode = Mode.Visual },
         "V" => { e.anchor = cur; e.mode = Mode.Lines },
@@ -724,6 +766,8 @@ pub fn Editor.paste_text(mut e: Editor, text: str) needs { std.sys.Fs } {
     if e.tree.on || e.shell.on { return }
     if e.git_on() { e.git_paste(text); return }
     e.detail = .None
+    e.about.clear()
+    e.names = .None
     e.leaving = 0
     let cur = e.bufs[e.at].cur
     if e.mode != Mode.Insert {
