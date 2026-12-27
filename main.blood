@@ -26,7 +26,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     if std.os.args().len() > 0 && std.os.args()[0] == "plugin" {
         let rest: Vec<str> = []
         for i in 1..std.os.args().len() { rest.push(std.os.args()[i].clone()) }
-        return plugin_command(rest, e.config)
+        return plugin_command(rest, e.config, e.cache)
     }
     if e.load_settings() { e.load_plugins() } else { let bad = e.msg.clone(); e.load_plugins(); e.say(bad, Tone.Bad) }
     let trouble = e.msg.clone()
@@ -91,10 +91,13 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let git: Option<GitJob> = .None
     let far: Option<GitJob> = .None
     let work: Vec<Work> = []
+    let away: Vec<Away> = []
     let links = no_links()
     let clip = find_clipboard()
     while !e.quit {
         dirty = e.grep_more() || dirty
+        if !e.market.trips.is_empty() { dirty = start_trips(mut away, mut e) || dirty }
+        dirty = e.settle_market() || dirty
         // A program that cannot start is over at once, and nothing else would wake its plugin.
         for _ in 0..8 {
             dirty = e.settle() || dirty
@@ -160,6 +163,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = now + (if now - j.job.began < 100_000_000 { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
         }
+        if !away.is_empty() {
+            let soon = std.perf.now_ns() + 15_000_000
+            if until == 0 || soon < until { until = soon }
+        }
         // The search goes on right after a look at the keys.
         if e.grep.busy { until = 1 }
         let buf: [u8; 4096] = [0u8; 4096]
@@ -187,6 +194,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
         if far is .Some(_) { let (left, over) = follow_far(move far, mut e); far = move left; dirty = dirty || over }
         if !work.is_empty() || !e.stops.is_empty() { dirty = follow_work(mut work, mut e) || dirty }
+        if !away.is_empty() { dirty = follow_trips(mut away, mut e) || dirty }
         let report = n > 0 && h.last_read_was_report()
         loop {
             let now = std.perf.now_ns()
@@ -226,6 +234,12 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
+    away.drain_with({ move x => {
+        let Away { job, trip } = move x
+        let GitJob { child, .. } = move job
+        // A browser that was opened from here stays.
+        if trip.why is .Show { .. } { match child.detach() { .Ok(_) => (), .Err(left) => { let std.sys.IoDetachError { child, .. } = move left; child.abort() } } } else { child.abort() }
+    } })
     (move h, move e)
 }
 
@@ -500,6 +514,52 @@ fn follow_work(mut work: Vec<Work>, mut e: Editor) -> bool needs { std.sys.Proce
     work = move on
     e.stops.clear()
     if news { e.doing = doing_now(work) }
+    news
+}
+
+// --- Programs for the plugin panel ---
+
+struct Away { job: GitJob, trip: Trip }
+
+/// How many of them the panel waits for, which a browser is not.
+fn asking(away: Vec<Away>) -> u64 { let n: u64 = 0; for a in away { if !(a.trip.why is .Show { .. }) { n += 1 } }; n }
+
+/// Starts what the plugin panel waits for. Answers whether there is something new to draw.
+fn start_trips(mut away: Vec<Away>, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    while !e.market.trips.is_empty() && away.len() < MOST_TRIPS {
+        let .Ok(t) = try e.market.trips.remove(0) else { break }
+        let cmd = std.sys.command(t.args[0])
+        for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }
+        cmd.env = quiet_env()
+        let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+        let child = try { std.sys.spawn_io(cmd, how)? } catch {
+            std.sys.IoError { kind, .. } => { e.trip_done(t, false, "", "could not start ${t.args[0]}: $kind"); continue }
+        }
+        away.push(Away { job: GitJob { child: move child, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), began: std.perf.now_ns() }, trip: move t })
+    }
+    e.market.out = asking(away)
+    true
+}
+
+/// Follows them. Answers whether one is over.
+fn follow_trips(mut away: Vec<Away>, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let news = false
+    let on: Vec<Away> = []
+    while !away.is_empty() {
+        let .Ok(a) = try away.remove(0) else { break }
+        let Away { job, trip } = move a
+        let (left, end) = follow_run(move job, false)
+        match move left {
+            .Some(j) => on.push(Away { job: move j, trip: move trip }),
+            .None => {
+                news = true
+                if end is .Some(x) { e.trip_done(trip, x.code == .Some(0), std.text.from_utf8_lossy(x.out.view_of()), x.err) }
+            },
+        }
+    }
+    away.drain_with({ move x => { let Away { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
+    away = move on
+    e.market.out = asking(away)
     news
 }
 

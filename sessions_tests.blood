@@ -23,7 +23,7 @@ test "pins" {
         typing(mut e, ":e a.txt<Enter>9G fi:e b.txt<Enter> fi:e x/b.txt<Enter> f5")
         assert e.pin_of("a.txt") == 1 && e.pin_of("b.txt") == 2 && e.pin_of("x/b.txt") == 5
         let menu: Vec<str> = []
-        for x in e.menu_items("") { if x.key < "a" && x.key >= "1" { menu.push("${x.key} ${x.label}") } }
+        for x in e.menu_items("") { if x.key <= "9" && x.key >= "1" { menu.push("${x.key} ${x.label}") } }
         same("menu", std.text.join(menu, ", "), "1 a.txt, 2 b.txt, 5 x/b.txt")
         typing(mut e, " 1")
         assert e.bufs[e.at].path == "a.txt" && e.bufs[e.at].cur.r == 8

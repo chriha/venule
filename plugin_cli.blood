@@ -4,6 +4,7 @@ namespace venule
 const PLUGIN_USAGE: str = "ven plugin add owner/repo    copy a plugin from GitHub; a URL or a folder works too
 ven plugin update [name]    get the newest version, of all without a name
 ven plugin list
+ven plugin market          what there is to add
 ven plugin remove name
 ven plugin test [folder]    run the tests in a plugin's folder"
 
@@ -12,7 +13,7 @@ struct Source { name: str, from: str, commit: str }
 
 fn tell_wrong(s: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ven: $s"); 1 }
 
-pub fn plugin_command(args: Vec<str>, config: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn plugin_command(args: Vec<str>, config: str, cache: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let what = args.get_cloned(0) ?? ""
     let name = args.get_cloned(1) ?? ""
     let dir = plugins_dir(config)
@@ -22,18 +23,14 @@ pub fn plugin_command(args: Vec<str>, config: str) -> u8 needs { std.sys.Process
         "add" => if name.is_empty() { tell_wrong("which one? For example: ven plugin add venule-editor/venule-plugin-php") } else { add_plugin(config, name) },
         "update" => update_plugins(config, name),
         "remove" => remove_plugin(config, name),
+        "market" => show_market(config, cache),
         "list" => {
-            let known = read_sources(config)
-            let any = false
-            for x in std.sys.Fs.list(dir) ?? [] {
-                let read: Option<str> = try std.sys.Fs.read_text("$dir/${x.name}/plugin.toml")
-                let .Some(text) = move read else { continue }
-                let doc = try { toml.parse(text)? } catch { toml.Error { .. } => { say("${x.name}  plugin.toml is broken"); continue } }
-                let from = if known.find_index({ s => s.name == x.name }) is .Some(i) { "${known[i].from} at ${short(known[i].commit)}" } else { "a folder of yours" }
-                say("${x.name} ${doc.get_str("version") ?? ""}  $from")
-                any = true
+            let all = read_got(config)
+            for g in all {
+                if !g.wrong.is_empty() { say("${g.name}  ${g.wrong}"); continue }
+                say("${g.name} ${g.doc.get_str("version") ?? ""}  ${if g.from.is_empty() { "a folder of yours" } else { "${g.from} at ${short(g.commit)}" }}")
             }
-            if !any { say("No plugins yet") }
+            if all.is_empty() { say("No plugins yet. ven plugin market lists what there is") }
             0
         },
         _ => { say(PLUGIN_USAGE); if what.is_empty() || what == "help" { 0 } else { 1 } },
@@ -105,15 +102,45 @@ fn manifest_in(dir: str) -> Result<(str, toml.Value), str> needs { std.sys.Fs } 
 }
 
 /// What a plugin may start, which is what matters before trusting it.
-fn say_programs(doc: toml.Value) needs { std.sys.Stdio } {
+fn programs_of(doc: toml.Value) -> Vec<str> {
     let all = texts(doc, "programs")
     for f in doc.get_array("formatter") ?? [] { all.push(f.get_str("program") ?? "") }
+    all
+}
+
+fn say_programs(doc: toml.Value) needs { std.sys.Stdio } {
+    let all = programs_of(doc)
     if !all.is_empty() { say("It may run: ${std.text.join(all, ", ")}") }
     let servers = doc.get_array("server") ?? []
     if !servers.is_empty() {
         let s = servers[0].clone()
         say("Its language server is ${s.get_str("program") ?? "?"}. If you don't have it: ${s.get_str("install") ?? "see its website"}")
     }
+}
+
+/// Asks GitHub what the marketplaces offer.
+fn show_market(config: str, cache: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let (set, wrong) = read_settings(std.sys.Fs.read_text(config) ?? "")
+    if !wrong.is_empty() { let _ = tell_wrong("settings: $wrong") }
+    let bad: u8 = 0
+    let some = false
+    for owner in set.markets {
+        let text = match output_of(list_args(owner)) { .Ok(t) => t, .Err(m) => { bad = tell_wrong(why_no_list(owner, m)); continue } }
+        let .Some(repos) = read_repos(text, owner) else { bad = tell_wrong(why_no_list(owner, "")); continue }
+        if repos.is_empty() { continue }
+        if !clear_market(cache, owner) { return tell_wrong("cannot write to $cache") }
+        let _ = output_of(manifest_args(cache, owner, repos))
+    }
+    let got = read_got(config)
+    for o in read_offers(cache, set.markets) {
+        some = true
+        let name = o.doc.get_str("name") ?? ""
+        let there = got.any({ g => g.name == name })
+        say("$name ${o.doc.get_str("version") ?? ""}  ${first_line(o.doc.get_str("about") ?? "")}")
+        say(if there { "    installed" } else { "    ven plugin add ${o.url.replace("https://github.com/", "")}" })
+    }
+    if !some && bad == 0 { say("There is nothing to add") }
+    bad
 }
 
 fn add_plugin(config: str, from: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -138,11 +165,7 @@ fn add_plugin(config: str, from: str) -> u8 needs { std.sys.Process, std.sys.Fs,
         .Err(m) => { let _ = try std.sys.Fs.remove_tree(to); tell_wrong(m) },
         .Ok(x) => {
             if std.sys.Fs.exists("$dir/${x.name}") ?? false { let _ = try std.sys.Fs.remove_tree(to); return tell_wrong("${x.name} is there already. ven plugin update ${x.name} gets the newest version") }
-            if !(try { std.sys.Fs.rename(to, "$dir/${x.name}")?; true } catch { std.sys.IoError { .. } => false }) { return tell_wrong("cannot write to $dir") }
-            let all = read_sources(config)
-            all.retain({ s => s.name != x.name })
-            all.push(Source { name: x.name.clone(), from: url, commit: x.commit.clone() })
-            if !write_sources(config, all) { return tell_wrong("cannot write ${sources_file(config)}") }
+            if take_copy(config, to, url, x.commit, "") is .Err(m) { return tell_wrong(m) }
             say("Added ${x.name} ${x.doc.get_str("version") ?? ""} at ${short(x.commit)}")
             say_programs(x.doc)
             0
@@ -162,19 +185,8 @@ fn update_plugins(config: str, name: str) -> u8 needs { std.sys.Process, std.sys
         match fetch(s.from, to) {
             .Err(m) => bad = tell_wrong("${s.name}: $m"),
             .Ok(x) => {
-                if x.name != s.name { bad = tell_wrong("${s.name} is now called ${x.name}. Remove it and add it again"); continue }
-                if x.commit == s.commit { say("${s.name} is up to date"); continue }
-                let old = "$dir/.old"
-                let done = try {
-                    std.sys.Fs.remove_tree(old)?
-                    std.sys.Fs.rename("$dir/${s.name}", old)?
-                    std.sys.Fs.rename(to, "$dir/${s.name}")?
-                    std.sys.Fs.remove_tree(old)?
-                    true
-                } catch { std.sys.IoError { .. } => false }
-                if !done { bad = tell_wrong("${s.name}: cannot write to $dir"); continue }
-                all[i].commit = x.commit.clone()
-                let _ = write_sources(config, all)
+                if x.commit == s.commit && x.name == s.name { say("${s.name} is up to date"); let _ = try std.sys.Fs.remove_tree(to); continue }
+                if take_copy(config, to, s.from, x.commit, s.name) is .Err(m) { bad = tell_wrong("${s.name}: $m"); continue }
                 say("${s.name} ${x.doc.get_str("version") ?? ""}: ${short(s.commit)} to ${short(x.commit)}")
                 say_programs(x.doc)
             },
@@ -186,14 +198,7 @@ fn update_plugins(config: str, name: str) -> u8 needs { std.sys.Process, std.sys
 }
 
 fn remove_plugin(config: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let at = "${plugins_dir(config)}/$name"
-    if !is_name(name) || !(std.sys.Fs.exists(at) ?? false) { return tell_wrong("there is no plugin called $name") }
-    if !(try { std.sys.Fs.remove_tree(at)?; true } catch { std.sys.IoError { .. } => false }) { return tell_wrong("cannot remove $at") }
-    let all = read_sources(config)
-    all.retain({ s => s.name != name })
-    let _ = write_sources(config, all)
-    say("Removed $name")
-    0
+    match drop_plugin(config, name) { .Ok(_) => { say("Removed $name"); 0 }, .Err(m) => tell_wrong(m) }
 }
 
 // --- Tests of a plugin ---

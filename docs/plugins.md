@@ -7,11 +7,24 @@ ven plugin add venule-editor/venule-plugin-php    # from GitHub; an https or ssh
 ven plugin add ~/code/my-plugin                   # links your own folder, for writing one
 ven plugin update                                 # newer versions, only when you ask
 ven plugin list
+ven plugin market                                 # what the marketplaces offer
 ven plugin remove venule-php
 ven plugin test ~/code/my-plugin    # runs its tests
 ```
 
-Plugins live in `~/.config/venule/plugins`. `plugins.toml` beside it remembers where each came from and its exact commit.
+Plugins live in `~/.config/venule/plugins`. `plugins.toml` beside it remembers where each came from and its exact commit. `Space P` in the editor shows the same plugins in a panel, to install, update and remove them.
+
+## Marketplaces
+
+A marketplace is a user or an organization on GitHub. Venule offers every repository there that is public, not archived and not a fork, has a name that starts with `venule-plugin-`, and has a `plugin.toml` at the top of its default branch. There is no list to keep: a new repository shows up on its own once GitHub's search knows it, usually within minutes. The `about` and `version` in the panel are those in `plugin.toml`. Venule shows the first 100 plugins of each marketplace.
+
+`config.toml` says which ones to look at. The default is Venule's own:
+
+```toml
+marketplaces = ["venule-editor", "your-name"]
+```
+
+A plugin from anywhere else is added by its address, with `ven plugin add owner/repo`. What a plugin may run is in the panel before you install it. Venule does not check plugins, so add a marketplace only if you trust its owner.
 
 ## Your settings
 

@@ -61,7 +61,7 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     let bad_keys = e.fit_keys()
     let dir = plugins_dir(e.config)
     let names: Vec<str> = []
-    if !dir.is_empty() { for x in std.sys.Fs.list(dir) ?? [] { if (std.sys.Fs.exists("$dir/${x.name}/plugin.toml") ?? false) { names.push(x.name.clone()) } } }
+    if !dir.is_empty() { for x in std.sys.Fs.list(dir) ?? [] { if !x.name.starts_with(".") && (std.sys.Fs.exists("$dir/${x.name}/plugin.toml") ?? false) { names.push(x.name.clone()) } } }
     names.sort()
     let wrong = ""
     for n in names {
