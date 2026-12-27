@@ -1,0 +1,110 @@
+/// Closing brackets and quotes while they are typed. Venule remembers which ones it put there:
+/// only those are typed over, and go again with the opening one.
+namespace venule
+
+/// A closing character Venule added: its line, and the text from it to the end of the line, which
+/// stays the same while something is typed before it.
+pub struct Closer { pub r: u64, pub tail: str }
+
+fn closer_of(k: str) -> str { match k { "(" => ")", "[" => "]", "{" => "}", "\"" | "'" | "`" => k.clone(), _ => "" } }
+
+fn is_bracket(k: str) -> bool { k == "(" || k == "[" || k == "{" }
+
+/// The place in `closers` of the one right after the cursor.
+fn Editor.closer_here(e: Editor) -> Option<u64> {
+    let b: view Buffer = e.bufs[e.at]
+    let rest = b.line()[b.cur.c..b.line().len()].clone()
+    let i = e.closers.len()
+    while i > 0 { i -= 1; if e.closers[i].r == b.cur.r && e.closers[i].tail == rest { return .Some(i) } }
+    .None
+}
+
+/// Types the character `k`, and what closes it.
+fn Editor.type_char(mut e: Editor, k: str) {
+    let i = e.at
+    let here: Option<u64> = if e.closers.is_empty() { .None } else { e.closer_here() }
+    if here is .Some(n) {
+        let c = e.bufs[i].cur.c
+        let escaped = !is_bracket(k) && c > 0 && e.bufs[i].line().byte(c - 1) == '\\'
+        if e.closers[n].tail.starts_with(k) && !escaped {
+            e.closers.truncate(n)
+            e.bufs[i].cur.c += k.len()
+            return
+        }
+    }
+    let close = if e.set.pairs { closer_of(k) } else { "" }
+    let wanted = !close.is_empty() && e.may_close(k, close, here is .Some(_))
+    e.type_in(k)
+    if !wanted { return }
+    let cur = e.bufs[i].cur
+    e.type_in(close)
+    e.bufs[i].cur = cur
+    let tail = e.bufs[i].line()[cur.c..e.bufs[i].line().len()].clone()
+    e.closers.push(Closer { r: cur.r, tail })
+}
+
+/// Whether the text around the cursor leaves `close` to be added after `k`. `inside` is right
+/// before another one that was added.
+fn Editor.may_close(e: Editor, k: str, close: str, inside: bool) -> bool {
+    let b: view Buffer = e.bufs[e.at]
+    let l: view str = b.line()
+    let c = b.cur.c
+    let after: u8 = if c < l.len() { l.byte(c) } else { ' ' }
+    if !inside && !" \t)]},;:.>".contains(std.text.from_scalar(after.to_u32())) { return false }
+    if is_bracket(k) {
+        // One that waits for an opening bracket gets this one.
+        let (x, y) = (k.byte(0), close.byte(0))
+        let open: u64 = 0
+        for i in 0..c { if l.byte(i) == x { open += 1 } else if l.byte(i) == y && open > 0 { open -= 1 } }
+        let deep: u64 = 0
+        let spare: u64 = 0
+        for i in c..l.len() { if l.byte(i) == x { deep += 1 } else if l.byte(i) == y { if deep > 0 { deep -= 1 } else { spare += 1 } } }
+        return spare <= open
+    }
+    let q = k.byte(0)
+    let prose = b.lang == Lang.Text || b.lang == Lang.Markdown
+    if k == "'" && prose { return false }
+    if c > 0 {
+        let x = l.byte(c - 1)
+        // The third of a kind, an escaped one, a lifetime.
+        if x == q || x == '\\' || (k == "'" && (x == '&' || x == '<')) { return false }
+        // `don't`, but not the `f` and the `r` that some languages put before a string.
+        if class_at(l, c - 1) == 1 && (k != "\"" || prose || (c > 2 && class_at(l, c - 3) == 1)) { return false }
+    }
+    // An odd one in the line waits for this one.
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < l.len() { if l.byte(i) == '\\' { i += 2; continue }; if l.byte(i) == q { n += 1 }; i += 1 }
+    n % 2 == 0
+}
+
+/// Backspace between two that belong together takes both. False if the cursor is not there.
+fn Editor.erase_pair(mut e: Editor) -> bool {
+    let .Some(n) = e.closer_here() else { return false }
+    let cur = e.bufs[e.at].cur
+    let l: view str = e.bufs[e.at].line()
+    let from = prev_char(l, cur.c)
+    if cur.c == 0 || closer_of(l[from..cur.c].clone()) != l[cur.c..next_char(l, cur.c)] { return false }
+    let to = next_char(l, cur.c)
+    e.closers.truncate(n)
+    e.cut(from, to)
+    true
+}
+
+/// Enter between two brackets gives the text between them a line of its own.
+fn Editor.open_up(mut e: Editor) -> bool {
+    if !e.set.pairs { return false }
+    let i = e.at
+    let cur = e.bufs[i].cur
+    let l: view str = e.bufs[i].line()
+    if cur.c == 0 || cur.c == l.len() { return false }
+    let k = l[prev_char(l, cur.c)..cur.c].clone()
+    if !is_bracket(k) || !l[cur.c..l.len()].starts_with(closer_of(k)) { return false }
+    let ind = l[0..indent_of(l)].clone()
+    let mid = "$ind${e.bufs[i].unit}"
+    let c = mid.len()
+    let put: Vec<str> = [l[0..cur.c].clone(), move mid, "$ind${l[cur.c..l.len()]}"]
+    e.go(Pos { r: cur.r + 1, c })
+    e.bufs[i].splice(cur.r, 1, move put)
+    true
+}

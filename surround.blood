@@ -48,7 +48,7 @@ fn Editor.parse_surround(mut e: Editor, op: str, from: u64) -> Option<Act> {
         on = Around.Object { k: x }
     } else if k != "s" {
         match e.parse_motion(k, i)? {
-            .Move { k: to, x, .. } => { if to != k || !x.is_empty() { i += 1 }; on = Around.Motion { k: to, n, x } },
+            .Move { k: to, x, .. } => { i += if to == "gs" { 2 } else if to != k || !x.is_empty() { 1 } else { 0 }; on = Around.Motion { k: to, n, x } },
             other => return .Some(other),
         }
     }

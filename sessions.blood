@@ -1,0 +1,171 @@
+/// What stays from one time to the next: the open files, the panes and the pins of a folder. It
+/// is written when the editor closes, into one file per folder.
+namespace venule
+
+/// A file, and the place of the cursor and of the screen in it.
+@derive(std.Json)
+struct KeptFile { path: str, line: u64, col: u64, top: u64 }
+
+/// A pane if there are no `kids`. `file` is its place in `files`, or one past the end if it had
+/// none that can be opened again.
+@derive(std.Json)
+struct KeptPane { file: u64, line: u64, col: u64, top: u64, keys: bool, beside: bool, size: u64, kids: Vec<KeptPane> }
+
+@derive(std.Json)
+struct Kept { folder: str, pins: Vec<KeptFile>, files: Vec<KeptFile>, panes: KeptPane }
+
+const MOST_KEPT: u64 = 200
+
+/// Where all this goes: it is neither a setting nor may it be deleted like a cache.
+pub fn state_dir(xdg: str, home: str) -> str { if xdg.starts_with("/") { "$xdg/venule" } else if home.is_empty() { "" } else { "$home/.local/state/venule" } }
+
+fn session_file(state: str, folder: str) -> str {
+    let name = folder.replace("%", "%%").replace("/", "%")
+    // Names of files have a limit. `Kept.folder` tells apart what looks the same then.
+    if name.len() > 200 { let i = name.floor_char_boundary(name.len() - 190); name = "${name.len()}${name[i..name.len()]}" }
+    "$state/folders/$name.json"
+}
+
+fn no_pane() -> KeptPane { KeptPane { file: FAR, line: 0, col: 0, top: 0, keys: true, beside: false, size: 1, kids: [] } }
+
+/// What is known about the working folder.
+fn Editor.read_session(mut e: Editor) -> Kept needs { std.sys.Fs } {
+    let folder = e.here()
+    let none = Kept { folder: folder.clone(), pins: [], files: [], panes: no_pane() }
+    if e.state.is_empty() { return none }
+    let text = std.sys.Fs.read_text(session_file(e.state, folder)) ?? ""
+    if text.is_empty() { return none }
+    let got = try { std.json.decode<Kept>(text)? } catch { std.json.Bad { .. } => return none }
+    if got.folder == folder { got } else { none }
+}
+
+/// Reads the pins of the working folder.
+pub fn Editor.load_pins(mut e: Editor) needs { std.sys.Fs } {
+    if e.state.is_empty() { return }
+    let kept = e.read_session()
+    e.pins = pins_from(kept)
+}
+
+fn pins_from(k: Kept) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    for p in k.pins { if out.len() < MOST_PINS { out.push(Pin { path: p.path.clone(), at: Pos { r: p.line, c: p.col } }) } }
+    out
+}
+
+/// Whether file `i` can be opened again next time.
+fn Buffer.stays(b: Buffer) -> bool { !b.path.is_empty() && !b.temp && b.stamp is .Some(_) }
+
+/// Writes what is open, if this editor started without a file, and the pins.
+pub fn Editor.save_session(mut e: Editor) needs { std.sys.Fs } {
+    if e.state.is_empty() { return }
+    let old = e.read_session()
+    let file = session_file(e.state, old.folder)
+    // Another editor may have changed the pins since.
+    if !e.pins_new { e.pins = pins_from(old) }
+    for i in 0..e.bufs.len() { e.follow_pin(i) }
+    let new = Kept { folder: old.folder.clone(), pins: [], files: [], panes: no_pane() }
+    for p in e.pins { new.pins.push(KeptFile { path: p.path.clone(), line: p.at.r, col: p.at.c, top: 0 }) }
+    if e.keeps {
+        let at: Vec<u64> = []
+        for b in e.bufs {
+            if !b.stays() || new.files.len() >= MOST_KEPT { at.push(FAR); continue }
+            at.push(new.files.len())
+            new.files.push(KeptFile { path: b.path.clone(), line: b.cur.r, col: b.cur.c, top: b.top })
+        }
+        new.panes = e.keep_pane(e.panes.root, at)
+    } else { new.files = old.files.clone(); new.panes = old.panes.clone() }
+    let text = std.json.encode(new)
+    if text == std.json.encode(old) { return }
+    try {
+        std.sys.Fs.make_dir_all(dir_of(file))?
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(text).view_of())?
+    } catch { std.sys.IoError { kind, .. } => e.say("Cannot write $file: $kind", Tone.Bad) }
+}
+
+fn Editor.keep_pane(e: Editor, n: Split, at: Vec<u64>) -> KeptPane {
+    let out = no_pane()
+    out.size = n.size
+    if n.is_pane() {
+        let i = e.pane_file(n.pane)
+        let b: view Buffer = e.bufs[i]
+        out.keys = n.pane == e.panes.on
+        let (cur, top) = if b.rests.find_index({ r => r.pane == n.pane }) is .Some(k) { (b.rests[k].cur, b.rests[k].top) } else { (b.cur, b.top) }
+        out.file = at[i]
+        out.line = cur.r
+        out.col = cur.c
+        out.top = top
+        return out
+    }
+    out.keys = false
+    out.beside = n.beside
+    for k in n.kids { out.kids.push(e.keep_pane(k, at)) }
+    out
+}
+
+/// Opens the files and the panes of the last time again. False if there are none.
+pub fn Editor.reopen(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let kept = e.read_session()
+    let at: Vec<Option<u64>> = []
+    let n: u64 = 0
+    for f in kept.files {
+        // A file that is gone must not come back as a new one.
+        if stamp_of(f.path) is .None { at.push(.None); continue }
+        let known = e.bufs.any({ b => b.path == f.path })
+        let i = e.load(f.path)
+        at.push(i)
+        let .Some(j) = i else { continue }
+        n += 1
+        if known { continue }
+        e.bufs[j].cur = Pos { r: f.line, c: f.col }
+        e.bufs[j].top = std.num.min(f.top, e.bufs[j].last())
+        e.bufs[j].clamp(false)
+        e.bufs[j].want = display_col(e.bufs[j].line(), e.bufs[j].cur.c)
+    }
+    if n == 0 { return false }
+    e.only_pane()
+    let leaves: Vec<(u64, u64, KeptPane)> = []
+    let next = e.panes.next
+    let root = put_pane(kept.panes, at, mut next, mut leaves)
+    if leaves.is_empty() {
+        for x in at { if x is .Some(i) { e.at = i } }
+    } else {
+        let k = leaves.find_index({ x => x.2.keys }) ?? 0
+        for i in 0..leaves.len() {
+            let (id, j, p) = leaves[i].clone()
+            let r = std.num.min(p.line, e.bufs[j].last())
+            let c = e.bufs[j].lines[r].floor_char_boundary(std.num.min(p.col, last_char(e.bufs[j].lines[r])))
+            let want = display_col(e.bufs[j].lines[r], c)
+            let top = std.num.min(p.top, e.bufs[j].last())
+            if i == k { e.at = j; e.bufs[j].take_place(Rest { pane: id, cur: Pos { r, c }, want, top, left: 0 }) }
+            else { e.bufs[j].rests.push(Rest { pane: id, cur: Pos { r, c }, want, top, left: 0 }) }
+        }
+        let on = leaves[k].0
+        e.panes = Panes { root: root.tidy(), on, last: on, next, w: e.panes.w, h: e.panes.h }
+    }
+    e.say("$n ${if n == 1 { "file" } else { "files" }} from the last time", Tone.Plain)
+    true
+}
+
+/// The panes in `p` whose files are there, with new numbers from `next` on. `leaves` gets each
+/// with its number and the place of its file in `bufs`.
+fn put_pane(p: KeptPane, at: Vec<Option<u64>>, mut next: u64, mut leaves: Vec<(u64, u64, KeptPane)>) -> Split {
+    let size = std.num.clamp(p.size, 1, 10_000)
+    if p.kids.is_empty() {
+        let id = next
+        next += 1
+        if p.file < at.len() { if at[p.file] is .Some(i) { leaves.push((id, i, p.clone())) } }
+        return Split { pane: id, size }
+    }
+    let kids: Vec<Split> = []
+    for k in p.kids {
+        let n = leaves.len()
+        let x = put_pane(k, at, mut next, mut leaves)
+        if leaves.len() > n { kids.push(move x) }
+    }
+    if kids.is_empty() { Split { pane: 0, size } } else { Split { beside: p.beside, size, kids } }
+}
+
+/// `Space f r`: from now on this editor also writes what is open when it closes.
+pub fn Editor.reopen_here(mut e: Editor) needs { std.sys.Fs } {
+    if e.reopen() { e.keeps = true } else { e.say("Nothing is known from an earlier time in this folder", Tone.Plain) }
+}

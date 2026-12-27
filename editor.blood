@@ -10,7 +10,7 @@ pub enum Mode { Normal, Insert, Visual, Lines, Block }
 
 /// What the keys pressed so far are waiting for. The hint line reads this too.
 @derive(Copy, Eq, Show)
-pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous, Pane, Mark, SetMark, Pair, With, Tag }
+pub enum Ask { Nothing, Count, Menu, Operator, Object, Go, Scroll, Char, Replace, Next, Previous, Pane, Mark, SetMark, Pair, With, Tag, Label }
 
 /// The keys that leave insert mode have to follow each other within this time.
 const LEAVE_NS: u64 = 500_000_000
@@ -36,6 +36,10 @@ pub struct Editor {
     pub clip: Clip = Clip {},
     /// What `ys` puts around the text that a motion covers.
     pub wrapping: str = "",
+    /// The places to jump to while `gs` waits for a label.
+    pub labels: Option<Labels> = .None,
+    /// Brackets and quotes that closed themselves.
+    pub closers: Vec<Closer> = [],
     /// The lines that follow what is typed after a block selection.
     pub rows: Option<Rows> = .None,
     pub search: Search = Search {},
@@ -100,6 +104,8 @@ pub struct Editor {
     /// Places a server found, or marks, to choose from.
     pub places: Vec<Item> = [],
     pub places_title: str = "",
+    /// The undo history as the panel lists it.
+    pub states: Vec<State> = [],
     /// Where this pane jumped from, and marks of files that are not open.
     pub jumps: Jumps = Jumps {},
     pub far_marks: Vec<(str, Mark)> = [],
@@ -128,6 +134,12 @@ pub struct Editor {
     pub reports: Vec<Report> = [],
     /// The number of the last change across files.
     pub groups: u64 = 0,
+    /// Where sessions go, whether this editor writes one when it closes, and the pinned files.
+    /// `pins_new` once they changed here.
+    pub state: str = "",
+    pub keeps: bool = false,
+    pub pins: Vec<Pin> = [],
+    pub pins_new: bool = false,
     pub files: Vec<str> = [],
     pub texts: Vec<str> = [],
     pub quit: bool = false,
@@ -172,6 +184,7 @@ pub fn Editor.key(mut e: Editor, k: str) needs { std.sys.Fs } {
     let at = e.at
     e.press(k, false)
     e.follow_edits()
+    e.date_steps()
     // A selection belongs to its file.
     if e.at != at && e.selecting() { e.mode = Mode.Normal }
     e.hold_anchor()
@@ -220,12 +233,13 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
         e.drop_keys()
         return
     }
+    if e.ask == Ask.Label && !is_target(k) { e.label_key(k); return }
     if !replay && e.keys.is_empty() && e.mode == Mode.Normal {
         e.rec.clear()
         e.rec_on = true
         e.rec_ver = e.bufs[e.at].ver
     }
-    if e.rec_on && !replay { e.rec.push(k.clone()) }
+    if e.rec_on && !replay { e.rec.push(if e.ask == Ask.Label { target_again(k) } else { k.clone() }) }
     e.keys.push(k.clone())
     let was_normal = e.mode == Mode.Normal
     let act = e.parse()
@@ -268,7 +282,7 @@ fn Editor.detail_key(mut e: Editor, k: str) -> bool {
     is_escape(k) || k == "K" || k == "q"
 }
 
-fn Editor.drop_keys(mut e: Editor) { e.keys.clear(); e.ask = Ask.Nothing; e.op = ""; e.panel = false }
+fn Editor.drop_keys(mut e: Editor) { e.keys.clear(); e.ask = Ask.Nothing; e.op = ""; e.panel = false; e.labels = .None }
 
 fn Editor.keep_change(mut e: Editor) {
     if e.rec_on && e.bufs[e.at].ver != e.rec_ver { e.change = e.rec.clone() }
@@ -380,6 +394,10 @@ fn Editor.parse_motion(e: Editor, k: str, i: u64) -> Option<Act> {
         },
         "g" => {
             let .Some(x) = next else { return .Some(.Wait { ask: Ask.Go }) }
+            if x == "s" {
+                let .Some(to) = e.keys.get_cloned(i + 1) else { return .Some(.Wait { ask: Ask.Label }) }
+                return if is_target(to) { .Some(.Move { k: "gs", n: 0, x: to }) } else { .None }
+            }
             if x == "g" { .Some(.Move { k: "gg", n: 0, x: "" }) } else { .None }
         },
         "f" | "t" | "F" | "T" => {
@@ -396,7 +414,7 @@ fn Editor.parse_motion(e: Editor, k: str, i: u64) -> Option<Act> {
 
 /// The motions that `Ctrl o` comes back from.
 priv fn is_jump(k: str) -> bool {
-    match k { "G" | "gg" | "n" | "N" | "*" | "%" | "{" | "}" | "'" | "`" | "]d" | "[d" | "]h" | "[h" => true, _ => false }
+    match k { "G" | "gg" | "gs" | "n" | "N" | "*" | "%" | "{" | "}" | "'" | "`" | "]d" | "[d" | "]h" | "[h" => true, _ => false }
 }
 
 fn read_count(keys: Vec<str>, mut i: u64) -> u64 {
@@ -527,6 +545,7 @@ fn Editor.motion(mut e: Editor, k: str, n: u64, x: str, op: bool) -> Option<Goal
             let p = e.next_hit(1, false)?
             .Some(Goal { r: p.r, c: p.c })
         },
+        "gs" => e.to_target(x),
         "'" | "`" => e.to_mark(k == "'", x),
         "]d" | "[d" => e.next_problem(k == "[d", n),
         "]h" | "[h" => e.git_jump(k == "[h", n),
@@ -691,7 +710,11 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         "." => {
             if e.change.is_empty() { e.say("No change to repeat yet", Tone.Plain); return }
             let keys = e.change.clone()
-            for x in keys { e.press(x, true) }
+            for x in keys {
+                e.press(x, true)
+                // It ended early, as when `ct,` finds no comma. The rest was meant as text.
+                if e.mode == Mode.Normal && e.keys.is_empty() { break }
+            }
         },
         "/" | "?" => e.over = .Some(Over { kind: Kind.Search, back: k == "?", from: cur, was: e.search.clone() }),
         "C-d" | "C-u" => {
@@ -934,6 +957,7 @@ fn Editor.type_key(mut e: Editor, k: str) {
     let len = e.bufs[i].line().len()
     if is_escape(k) {
         e.mode = Mode.Normal
+        e.closers.clear()
         let steps = e.bufs[i].undo.len()
         e.bufs[i].end_step()
         // Indentation nobody typed after is not worth keeping.
@@ -961,6 +985,7 @@ fn Editor.type_key(mut e: Editor, k: str) {
             return
         },
         "Enter" => {
+            if e.open_up() { e.set_want(); return }
             let ind = e.indent_after(cur.r)
             let l: view str = e.bufs[i].line()
             if ind.len() > cur.c && indent_of(l) >= cur.c { ind = l[0..cur.c].clone() }
@@ -970,6 +995,7 @@ fn Editor.type_key(mut e: Editor, k: str) {
             e.bufs[i].splice(cur.r, 1, [move head, move tail])
         },
         "BS" => {
+            if !e.closers.is_empty() && e.erase_pair() { e.set_want(); return }
             if cur.c == 0 {
                 if cur.r == 0 { return }
                 let c = e.bufs[i].lines[cur.r - 1].len()
@@ -1002,7 +1028,7 @@ fn Editor.type_key(mut e: Editor, k: str) {
         },
         "C-u" => e.cut(0, cur.c),
         "Tab" => { let unit = e.bufs[i].unit.clone(); e.type_in(unit) },
-        _ => if is_text(k) { e.type_in(k) } else { return },
+        _ => if is_text(k) { e.type_char(k) } else { return },
     }
     e.set_want()
 }

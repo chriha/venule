@@ -24,7 +24,7 @@ Blood is young and changes quickly, so stay on 0.0.23 until Venule is updated.
 ## Use
 
 ```sh
-ven                 # start with the file search
+ven                 # open what was open here the last time, or start with the file search
 ven config/app.toml # open files
 ven README.md:42    # open at line 42 (:42:7 for the column too)
 ven src             # start in a folder's file tree
@@ -41,11 +41,14 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `y s i w "`, `y s s )`, `S` | put quotes, brackets or a tag (`<`) around text, a line or the selection |
 | `c s " '`, `d s )`, `d s t` | change or take away what is around the cursor |
 | `/ ? n N *` | search with regular expressions; capitals make it exact |
+| `g s`, then what you see | jump to any text on the screen, see below |
 | `m a`, `' a`, `` ` a `` | set a mark, go to its line, or to the exact place. `m A` to `m Z` work across files, `:marks` lists them |
 | `Ctrl o`, `Ctrl i` | back to before a jump, and forward again, also across files |
 | `g c` | comment the line or the selected lines out, or back in |
 | `u`, `Ctrl r`, `.` | undo, redo, repeat |
+| `Space u` | undo history, with everything the text ever was |
 | `jj` | leaves insert mode, like `Esc` |
+| `Space 1` to `Space 9`, `Space f i` | go to a pinned file, pin this one |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
@@ -57,7 +60,19 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 
 `/` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In `/` you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
 
+In insert mode an opening bracket or quote brings the closing one along. Typing the closing one goes over it, `Backspace` between the two takes both, and `Enter` between brackets opens a line of its own. Nothing is added right before text, or when the line has a closing one that waits. `auto_close = false` turns this off.
+
 `y` also copies to the system clipboard, and `p` pastes whatever was copied last, in Venule or elsewhere. What you delete or change stays in Venule, so it never replaces what you copied in another program. On Linux this needs `wl-clipboard` or `xclip`. Over SSH, copying goes through your terminal if it allows that, and for text from elsewhere use the terminal's own paste.
+
+## Getting around
+
+**Jump to what you see.** `g s` and the first letters of any text on the screen, in any pane, put a coloured letter beside each match. That letter takes you there, and `Enter` goes to the next match. It works as a motion too: `d g s` deletes up to the match, and `.` repeats that with the next one. `Space j` is the same.
+
+**Pinned files.** `Space f i` pins the file you are in, and `Space 1` opens it from anywhere, at the line you left. The menu shows which number is which. `Space f 3` gives a file number 3, and `Space f i` again takes its number away. Every folder has its own pins.
+
+**Undo history.** `Space u` lists every state of the text with its age and what changed, also what you undid before you typed something else, which `Ctrl r` cannot bring back. Type to find the state in which some text came or went, and press `Enter` to go there. The history ends when the file closes.
+
+**Sessions.** `ven` without a file name opens the files and panes that were open when you last quit it in this folder. An editor started with a file name leaves that alone, and `Space f r` brings the session in there. `sessions = false` turns it off. Pins and sessions are in `~/.local/state/venule` (or under `$XDG_STATE_HOME`).
 
 ## Panes
 
@@ -134,6 +149,8 @@ line_numbers = "relative"   # relative, absolute or off
 center_cursor = false       # true keeps the cursor's line in the middle
 key_hints = true            # the line of keys at the bottom, and the menu
 clipboard = true            # y and p use the system clipboard
+auto_close = true           # ( [ { and quotes bring the closing one along
+sessions = true             # ven without a file name opens what was open here
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 ```
 
@@ -158,6 +175,11 @@ Macros.
 | `editor.blood` | modes, and what each key does |
 | `search.blood` | what a search means, and finding and counting matches |
 | `marks.blood` | marks and jumps |
+| `labels.blood` | jumping to labels |
+| `pins.blood` | pinned files |
+| `sessions.blood` | what stays from one time to the next |
+| `past.blood` | the undo history |
+| `pairs.blood` | closing brackets and quotes |
 | `block.blood` | block selection |
 | `surround.blood` | quotes, brackets and tags around text |
 | `clipboard.blood` | the system clipboard |
