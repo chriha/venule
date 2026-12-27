@@ -1,0 +1,1 @@
+The `lua` package of [Blood](https://github.com/anomalyco/blood) (MIT licence, see `LICENSE`), copied so that an error in a plugin can say on which line it happened. Changed: compiled code keeps its line numbers, and `Vm.fault` tells the chunk and the line of the last failed call. Once Blood's own package can do this, the copy can go.
