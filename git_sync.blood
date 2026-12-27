@@ -139,9 +139,17 @@ pub fn Editor.git_push(mut e: Editor) {
     if !e.git.far_what.is_empty() { e.say("Still ${e.git.far_what.lower()}. ${e.git_stop_hint()}", Tone.Plain); return }
     if e.git.oid.is_empty() { e.say("There are no commits yet", Tone.Plain); return }
     if e.git.loose { e.say("You are not on a branch. Space g w makes one", Tone.Plain); return }
-    if e.git.upstream { e.git_far("Pushing", ["push"], Then.Sent { many: e.git.ahead, to: "" }); return }
     e.git.far_what = "Pushing"
+    // Counted now, because the last look may be older than the last commit.
+    if e.git.upstream { e.git_ask("ahead", ["rev-list", "--count", "HEAD@{upstream}..HEAD"], Then.Ahead); return }
     e.git_ask("servers", ["remote"], Then.Servers)
+}
+
+/// A reminder after a pull that stopped on the way to a push.
+fn Editor.git_push_word(mut e: Editor) -> str {
+    if !e.git.push_after { return "" }
+    e.git.push_after = false
+    ". Space g P pushes it"
 }
 
 /// The first push of a branch: to `origin`, or to the only other server there is.
@@ -216,6 +224,7 @@ fn Editor.git_give_up(mut e: Editor) {
     if op.is_empty() { e.say("No merge or rebase is going on", Tone.Plain); return }
     if !e.git_sure("A") { e.say("A again gives up the $op, with everything decided in it", Tone.Bad); return }
     if !e.git_may_move() { return }
+    e.git.push_after = false
     e.git_ask("", [op.clone(), "--abort"], Then.Done { say: "The $op is given up. All is as it was before" })
 }
 

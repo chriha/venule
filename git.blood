@@ -39,6 +39,8 @@ pub enum Then {
     Branches,
     Peek { want: str },
     Servers,
+    /// How many commits a push is about to send.
+    Ahead,
     /// Where git keeps notes about a merge and the like.
     Ops,
     /// A pull, or going on with a rebase. `old` is the commit before.
@@ -350,7 +352,7 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
         return
     }
     // The answer to a question about another repository.
-    if at != e.git.root { return }
+    if at != e.git.root { if e.git.far.is_empty() { e.git.far_what = "" }; return }
     match move then {
         .Folder { .. } => (),
         .Status => if good { e.git_take_status(text_of_bytes(out)); e.git_know_op() },
@@ -419,6 +421,7 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
             if e.over is .Some(o) { if o.kind == Kind.Branches { e.refresh() } }
         },
         .Peek { want } => { e.git.peek = read_log(text_of_bytes(out), "", false); e.git.peek_for = want },
+        .Ahead => e.git_far("Pushing", ["push"], Then.Sent { many: if good { std.text.parse_u64(text_of_bytes(out).trim()) ?? FAR } else { FAR }, to: "" }),
         .Servers => e.git_first_push(if good { text_of_bytes(out) } else { "" }),
         .Ops => {
             if !good { return }
@@ -427,16 +430,17 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
         },
         .Pulled { old, push } => {
             if !good { e.git_ask("", ["ls-files", "-u", "-z"], Then.Clashes { err: "$err\n${text_of_bytes(out)}" }); return }
-            if old.is_empty() { e.git_wrote(true, "The rebase is through", err, out); return }
+            if old.is_empty() { e.git_wrote(true, "The rebase is through${e.git_push_word()}", err, out); return }
             e.git_ask("", ["rev-list", "--count", "$old..HEAD@{upstream}"], Then.Fresh { push })
         },
         .Fresh { push } => {
             let n = text_of_bytes(out).trim()
             e.git_wrote(true, if n == "0" { "Nothing new to pull" } else if n == "1" { "Pulled 1 commit" } else { "Pulled $n commits" }, err, out)
+            e.git.push_after = false
             if push { e.git_push() }
         },
         .Clashes { err: said } => e.git_take_clashes(text_of_bytes(out), said),
-        .Sent { many, to } => e.git_wrote(good, if !to.is_empty() { "${e.git.branch} is on $to now" } else if many == 0 { "Nothing new to push" } else if many == 1 { "Pushed 1 commit" } else { "Pushed $many commits" }, err, out),
+        .Sent { many, to } => e.git_wrote(good, if !to.is_empty() { "${e.git.branch} is on $to now" } else if many == FAR { "Pushed" } else if many == 0 { "Nothing new to push" } else if many == 1 { "Pushed 1 commit" } else { "Pushed $many commits" }, err, out),
         .Committed { amend, title } => {
             e.git.committing = false
             if good {
@@ -445,7 +449,9 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
                 e.git.notes_for = ""
                 if e.git.view is .Commit { e.git_close() }
             }
-            e.git_wrote(good, if amend { "Last commit changed: $title" } else { "Committed: $title" }, err, out)
+            // The title of a merge is long, so the reminder takes its place.
+            let more = if good && !amend { e.git_push_word() } else { "" }
+            e.git_wrote(good, if amend { "Last commit changed: $title" } else if more.is_empty() { "Committed: $title" } else { "Committed$more" }, err, out)
         },
     }
 }
