@@ -76,6 +76,10 @@ pub struct Editor {
     /// Commands and language servers from plugins.
     pub extra: Vec<Extra> = [],
     pub specs: Vec<ServerSpec> = [],
+    /// Problems that programs reported, also in files that are not open.
+    pub reports: Vec<Report> = [],
+    /// The number of the last change across files.
+    pub groups: u64 = 0,
     pub files: Vec<str> = [],
     pub texts: Vec<str> = [],
     pub quit: bool = false,
@@ -542,8 +546,9 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         "p" | "P" => e.paste(k == "p", times),
         "u" | "C-r" => {
             for _ in 0..times {
-                if !e.bufs[i].travel(k == "C-r") { e.say(if k == "u" { "Nothing to undo" } else { "Nothing to redo" }, Tone.Plain); break }
-                e.say(if k == "u" { "Undone" } else { "Redone" }, Tone.Plain)
+                let n = e.travel(k == "C-r")
+                if n == 0 { e.say(if k == "u" { "Nothing to undo" } else { "Nothing to redo" }, Tone.Plain); break }
+                e.say("${if k == "u" { "Undone" } else { "Redone" }}${if n > 1 { " in $n files" } else { "" }}", Tone.Plain)
             }
         },
         "J" => e.bufs[e.at].join(cur.r, std.num.max(times, 2) - 1),

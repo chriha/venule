@@ -1,0 +1,72 @@
+namespace venule
+
+fn at(r: u64, c: u64) -> Pos { Pos { r, c } }
+
+fn two_files() -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("/a", "one\ntwo\nthree\n")
+    let _ = try std.sys.write_text("/b", "foo bar foo\n")
+    let e = Editor.new(Buffer.from_text("", ""))
+    assert e.open("/a")
+    e
+}
+
+test "a change across files is one step to undo" {
+    provide { std.sys.MemFs } {
+        let e = two_files()
+        e.go(at(2, 1))
+        let wrong = e.change_files([
+            FileChange { path: "/a", patches: [Patch { a: at(1, 0), z: at(2, 0), put: ["x", "y"], whole: true }, Patch { a: at(0, 1), z: at(0, 3), put: ["N", "E"] }] },
+            FileChange { path: "/b", patches: [Patch { a: at(0, 0), z: at(0, 3), put: ["long"] }, Patch { a: at(0, 8), z: at(0, 11), put: ["long"] }] },
+        ])
+        assert wrong == "" && e.bufs[0].to_text() == "oN\nE\nx\ny\nthree\n"
+        assert e.bufs[1].to_text() == "long bar long\n"
+        assert e.at == 0 && e.bufs[0].cur == at(4, 1)
+        e.key("u")
+        assert e.msg == "Undone in 2 files" && e.bufs[0].to_text() == "one\ntwo\nthree\n" && e.bufs[1].to_text() == "foo bar foo\n"
+        e.key("C-r")
+        assert e.msg == "Redone in 2 files" && e.bufs[1].to_text() == "long bar long\n"
+        // A later change in one of them is not undone along with it.
+        e.at = 1
+        e.key("x")
+        e.at = 0
+        e.key("u")
+        assert e.msg == "Undone" && e.bufs[1].to_text() == "ong bar long\n"
+    }
+}
+
+test "a change that does not fit changes nothing" {
+    provide { std.sys.MemFs } {
+        let e = two_files()
+        let good = FileChange { path: "/a", patches: [Patch { a: at(0, 0), z: at(0, 0), put: ["x"] }] }
+        let first = e.version_of("/b")
+        assert e.change_files([FileChange { path: "/a", patches: [Patch { a: at(0, 0), z: at(0, 0), put: ["x"] }] }, FileChange { path: "/b", patches: [Patch { a: at(0, 0), z: at(0, 99), put: ["x"] }] }]) == "a change does not fit /b"
+        assert e.change_files([FileChange { path: "/b", patches: [Patch { a: at(0, 0), z: at(0, 5), put: ["x"] }, Patch { a: at(0, 4), z: at(0, 6), put: ["x"] }] }]) == "a change does not fit /b"
+        let _ = try std.sys.write_text("/c", "c\n")
+        assert e.change_files([move good, FileChange { path: "/c", seen: "d5", patches: [] }]) == "/c has changed meanwhile"
+        assert !first.is_empty() && e.bufs[0].to_text() == "one\ntwo\nthree\n" && !e.bufs[0].dirty()
+    }
+}
+
+test "reported problems move with their lines and reach closed files" {
+    provide { std.sys.MemFs } {
+        let e = two_files()
+        let p = Problem { level: .Bad, a: at(1, 0), z: at(1, 2), msg: "Failed\nmore", from: "phpunit" }
+        e.report("phpunit", [Report { path: "/a", problem: p.clone() }, Report { path: "/b", problem: Problem { level: .Bad, a: at(0, 4), z: at(0, 5), msg: "Bad", from: "phpunit" } }])
+        e.check(true)
+        assert e.bufs[0].problems.len() == 1
+        for k in typed("ggOnew<Esc>") { e.key(k) }
+        e.check(true)
+        assert e.bufs[0].problems[0].a == at(2, 0)
+        e.key("u")
+        e.check(true)
+        assert e.bufs[0].problems[0].a == at(1, 0)
+        let (items, n) = e.find_problems("")
+        assert n == 2 && items[0].title == "Failed" && items[1].path == "/b"
+        assert e.open("/b")
+        e.check(true)
+        assert e.bufs[1].problems.len() == 1
+        e.report("phpunit", [])
+        e.check(true)
+        assert e.bufs[1].problems.is_empty() && e.reports.is_empty()
+    }
+}

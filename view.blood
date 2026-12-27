@@ -307,7 +307,7 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
             let from = area.x + gw + x - std.num.min(x, k.left) + 3
             if b.problem_here() is .Some(p) && from + 14 <= area.x + area.w {
                 let l = Line { y, end: area.x + area.w - 1, bg: ground }
-                let _ = put(mut g, l, put(mut g, l, from, p.level.mark(), t.of(p.level.ink())) + 1, shorten(p.msg, area.x + area.w - from - 3), t.of(p.level.ink()))
+                let _ = put(mut g, l, put(mut g, l, from, p.level.mark(), t.of(p.level.ink())) + 1, shorten(first_line(p.msg), area.x + area.w - from - 3), t.of(p.level.ink()))
             }
         }
         if mz > s.len() && mz != FAR && x >= k.left && x < k.left + tw { fill(mut g, area.x + gw + x - k.left, y, 1, 1, k.mark) }

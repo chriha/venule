@@ -3343,7 +3343,7 @@ test "in-place calls, tail calls, and returns preserve slots, upvalues, varargs,
 test "a failed call tells the lines of the functions that ran" {
     let vm = Vm.new()?
     vm.eval(std.bytes.of_str("function deep(x)\n  return x.y\nend"))?
-    vm.eval(std.bytes.of_str("function top()\n  local a = 1\n\n  deep(nil)\n  a = 2\nend"))?
+    vm.eval(std.bytes.of_str("function top()\n  local a = 1\n\n  deep(nil,\n    1)\n  a = 2\nend"))?
     assert try { let _ = vm.call("top", [])?; false } catch { Error { .. } => true }
     let f = vm.fault()
     assert f.len() == 2 && f[0] == (1, 2) && f[1] == (2, 4)

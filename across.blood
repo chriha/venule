@@ -1,0 +1,113 @@
+/// Changes across files: several places in several files as one step, and problems that programs
+/// report for files that may not be open.
+namespace venule
+
+/// The text from `a` to `z` becomes `put`, one entry per line. With `whole` the lines from `a` to
+/// before `z` go, and `put` are new lines.
+pub struct Patch { pub a: Pos, pub z: Pos, pub put: Vec<str>, pub whole: bool = false }
+
+/// The patches for one file, all counted from the same text. If `seen` is not empty it has to be
+/// the file's `version_of`, or the patches are for a text that is gone.
+pub struct FileChange { pub path: str, pub seen: str = "", pub patches: Vec<Patch> }
+
+/// A problem in the file at `path`. Who found it is in `problem.from`.
+pub struct Report { pub path: str, pub problem: Problem }
+
+/// Which state of its text a file is in: of the open one, or else of the one on disk.
+pub fn Editor.version_of(e: Editor, path: str) -> str needs { std.sys.Fs } {
+    if e.bufs.find_index({ b => b.path == path }) is .Some(i) { return "b${e.bufs[i].ver}" }
+    let at = stamp_of(path)
+    if at is .Some(ns) { "d$ns" } else { "" }
+}
+
+/// Changes every file in `list`, opening the ones that are not open. Answers what stands against
+/// it, and then nothing has changed.
+pub fn Editor.change_files(mut e: Editor, move list: Vec<FileChange>) -> str needs { std.sys.Fs } {
+    let at: Vec<u64> = []
+    for x in list {
+        // Asked first, because an open file has another version than the same one on disk.
+        if !x.seen.is_empty() && e.version_of(x.path) != x.seen { return "${x.path} has changed meanwhile" }
+    }
+    for i in 0..list.len() {
+        list[i].patches.sort_by({ x, y => if before(x.a, y.a) { .Less } else if before(y.a, x.a) { .Greater } else if before(x.z, y.z) { .Less } else if before(y.z, x.z) { .Greater } else { .Equal } })
+        let .Some(j) = e.load(list[i].path) else { let why = e.msg.clone(); return why }
+        if at.contains(j) { return "${list[i].path} is in the change twice" }
+        let b: view Buffer = e.bufs[j]
+        for k in 0..list[i].patches.len() {
+            let p: view Patch = list[i].patches[k]
+            if !b.takes(p) || (k > 0 && before(p.a, list[i].patches[k - 1].z)) { return "a change does not fit ${b.path}" }
+        }
+        at.push(j)
+    }
+    e.groups += 1
+    let group = if list.len() > 1 { e.groups } else { 0 }
+    for i in 0..list.len() {
+        let j = at[i]
+        e.bufs[j].begin()
+        e.bufs[j].undo[e.bufs[j].undo.len() - 1].group = group
+        let k = list[i].patches.len()
+        while k > 0 { k -= 1; e.bufs[j].patch(list[i].patches[k]) }
+        e.bufs[j].end_step()
+        // Typing goes on in a step of its own.
+        if e.mode == Mode.Insert && j == e.at { e.bufs[j].begin() }
+        e.bufs[j].clamp(e.mode == Mode.Insert && j == e.at)
+    }
+    ""
+}
+
+fn Buffer.takes(b: Buffer, p: Patch) -> bool {
+    if before(p.z, p.a) { return false }
+    if p.whole { return p.z.r <= b.lines.len() }
+    if p.z.r >= b.lines.len() || p.put.is_empty() { return false }
+    let (x, y): (view str, view str) = (b.lines[p.a.r], b.lines[p.z.r])
+    p.a.c <= x.len() && x.is_char_boundary(p.a.c) && p.z.c <= y.len() && y.is_char_boundary(p.z.c)
+}
+
+/// One change, with the cursor staying at the text it was on.
+fn Buffer.patch(mut b: Buffer, p: Patch) {
+    let cur = b.cur
+    if p.whole {
+        let gone = p.z.r - p.a.r
+        let old = b.lines.len()
+        b.splice(p.a.r, gone, p.put.clone())
+        if cur.r >= p.z.r { b.cur.r = cur.r + b.lines.len() - old } else if cur.r >= p.a.r { b.cur.r = p.a.r + std.num.min(cur.r - p.a.r, p.put.len()) }
+        return
+    }
+    let put = p.put.clone()
+    let n = put.len()
+    let end = if n == 1 { p.a.c + put[0].len() } else { put[n - 1].len() }
+    let tail = b.lines[p.z.r][p.z.c..b.lines[p.z.r].len()].clone()
+    put[0] = "${b.lines[p.a.r][0..p.a.c]}${put[0]}"
+    put[n - 1].push(tail)
+    b.splice(p.a.r, p.z.r - p.a.r + 1, move put)
+    if before(cur, p.a) || cur == p.a { return }
+    if before(cur, p.z) { b.cur = p.a }
+    else if cur.r == p.z.r { b.cur = Pos { r: p.a.r + n - 1, c: end + cur.c - p.z.c } }
+    else { b.cur.r = cur.r + n - 1 - (p.z.r - p.a.r) }
+}
+
+/// Undoes or redoes a step of the file on screen, and with it the steps in other files that were
+/// made together with it. Answers in how many files.
+pub fn Editor.travel(mut e: Editor, forward: bool) -> u64 {
+    let at = e.at
+    let group = e.bufs[at].next_group(forward)
+    if !e.bufs[at].travel(forward) { return 0 }
+    let n: u64 = 1
+    if group == 0 { return n }
+    for i in 0..e.bufs.len() {
+        // A file that was changed since keeps this step until its own turn comes.
+        if i != at && e.bufs[i].next_group(forward) == group && e.bufs[i].travel(forward) { n += 1; e.bufs[i].clamp(false) }
+    }
+    n
+}
+
+/// Replaces everything `from` has reported so far.
+pub fn Editor.report(mut e: Editor, from: str, move list: Vec<Report>) {
+    e.reports.retain({ x => x.problem.from != from })
+    for i in 0..e.bufs.len() {
+        let mine: Vec<Problem> = []
+        for x in list { if x.path == e.bufs[i].path { mine.push(x.problem.clone()) } }
+        e.bufs[i].give(from, mine)
+    }
+    for x in move list { e.reports.push(x) }
+}

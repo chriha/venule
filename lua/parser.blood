@@ -202,7 +202,7 @@ priv fn Parser.emit(mut p: Parser, op: Op) -> u64 fails { LuaErr } {
     let fi: u64 = p.cur_idx()
     let pc: u64 = p.funcs[fi].code.len()
     p.funcs[fi].code.push(op)
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.funcs[fi].lines.push(line)
     pc
 }
@@ -527,7 +527,7 @@ priv fn Parser.finish_func(mut p: Parser, line: u32) -> u32 fails { LuaErr } {
 
 priv fn Parser.func_body(mut p: Parser, kind: FuncKind) -> u32 fails { LuaErr } {
     let is_method: bool = kind is .Method
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.expect(.LParen, "'('")?
     let param_names: Vec<Vec<u8>> = []
     let self_bytes: u64 = if is_method { 4 } else { 0 }
@@ -632,6 +632,7 @@ priv fn Parser.call_args(
     line: u32,
 ) -> ExprDesc fails { LuaErr } {
     let base_argc: u64 = match recv { .WithSelf => 1, .Plain => 0 }
+    let start: u32 = p.prev_line
     if p.match_tok(.LParen) {
         if p.match_tok(.RParen) {
             let pc: u64 = p.emit(.Call { argc: base_argc.to_u16(), retc: 2 })?
@@ -641,6 +642,9 @@ priv fn Parser.call_args(
         p.expect(.RParen, "')'")?
         let op: Op = if is_open { .CallOpen { fixed: count, retc: 2 } } else { .Call { argc: count, retc: 2 } }
         let pc = p.emit(op)?
+        // The call belongs to the line it starts on, wherever its last argument ends.
+        let fi: u64 = p.cur_idx()
+        p.funcs[fi].lines[pc] = start
         return .Multi { pc, is_call: true }
     }
     if p.peek() == .String {
@@ -660,7 +664,7 @@ priv fn Parser.call_args(
 }
 
 priv fn Parser.suffixed_expr(mut p: Parser) -> ExprDesc fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     let e: ExprDesc = if p.match_tok(.LParen) {
         let inner: ExprDesc = p.expr()?
         p.discharge_one(inner)?
@@ -712,7 +716,7 @@ priv fn Parser.suffixed_expr(mut p: Parser) -> ExprDesc fails { LuaErr } {
 }
 
 priv fn Parser.simple_expr(mut p: Parser) -> ExprDesc fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     let k: TokKind = p.peek()
     if k == .Number {
         let v: f64 = p.toks[p.pos].num
@@ -1013,7 +1017,7 @@ priv fn Parser.repeat_stmt(mut p: Parser) fails { LuaErr } {
 }
 
 priv fn Parser.for_stmt(mut p: Parser) fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.advance() // 'for'
     let first: Vec<u8> = p.expect_ident()?
     let fi: u64 = p.cur_idx()
@@ -1102,7 +1106,7 @@ priv fn Parser.for_stmt(mut p: Parser) fails { LuaErr } {
 }
 
 priv fn Parser.local_stmt(mut p: Parser) fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.advance() // 'local'
     if p.match_tok(.KwFunction) {
         let name: Vec<u8> = p.expect_ident()?
@@ -1152,7 +1156,7 @@ priv fn Parser.local_stmt(mut p: Parser) fails { LuaErr } {
 }
 
 priv fn Parser.func_stmt(mut p: Parser) fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.advance() // 'function'
     let fi: u64 = p.cur_idx()
     let saved_slots: u16 = p.funcs[fi].active_slots
@@ -1207,7 +1211,7 @@ priv fn Parser.return_stmt(mut p: Parser) fails { LuaErr } {
 }
 
 priv fn Parser.break_stmt(mut p: Parser) fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     p.advance() // 'break'
     let fi: u64 = p.cur_idx()
     if p.funcs[fi].loops.len() == 0 {
@@ -1221,7 +1225,7 @@ priv fn Parser.break_stmt(mut p: Parser) fails { LuaErr } {
 }
 
 priv fn Parser.expr_stmt(mut p: Parser) fails { LuaErr } {
-    let line: u32 = p.line()
+    let line: u32 = p.prev_line
     let fi: u64 = p.cur_idx()
     let saved_slots: u16 = p.funcs[fi].active_slots
     let first: ExprDesc = p.suffixed_expr()?

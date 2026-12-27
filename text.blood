@@ -9,7 +9,11 @@ pub struct Pos { pub r: u64, pub c: u64 }
 pub struct Edit { pub at: u64, pub old: Vec<str>, pub new: Vec<str> }
 
 /// One undo step: every edit of one command, or of one stay in insert mode.
-pub struct Step { pub edits: Vec<Edit>, pub before: Pos, pub ver: u64 }
+pub struct Step {
+    pub edits: Vec<Edit>, pub before: Pos, pub ver: u64,
+    /// Steps in several files that belong together have the same number, others 0.
+    pub group: u64 = 0,
+}
 
 pub struct Buffer {
     pub path: str,
@@ -38,6 +42,8 @@ pub struct Buffer {
     pub states: Vec<u32> = [],
     /// What is wrong with the text, from the top, for its state `checked` (see `Buffer.check`).
     pub problems: Vec<Problem> = [],
+    /// Problems that programs reported. They move with the lines they are on.
+    pub given: Vec<Problem> = [],
     pub checked: u64 = FAR,
     pub checked_lines: u64 = 0,
     /// Some were left out because the user was typing.
@@ -152,6 +158,7 @@ pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     // A file always has a line, and undo has to know about it.
     if put.is_empty() && del == b.lines.len() { put.push("") }
     let old = swap_lines(mut b.lines, at, del, put)
+    b.shift(at, del, put.len())
     if b.states.len() > at + 1 { b.states.truncate(at + 1) }
     b.seq += 1
     b.ver = b.seq
@@ -163,6 +170,25 @@ pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     } else {
         b.undo[s].edits.push(Edit { at, old, new: put })
     }
+}
+
+/// Keeps given problems on their lines when `del` lines from `at` became `put`.
+fn Buffer.shift(mut b: Buffer, at: u64, del: u64, put: u64) {
+    if b.given.is_empty() || del == put { return }
+    let kept: Vec<Problem> = []
+    for p in b.given {
+        if p.a.r >= at + del { let r = p.a.r + put - del; let q = p.clone(); q.a.r = r; q.z.r = r; kept.push(move q) }
+        else if p.a.r < at + put { kept.push(p.clone()) }
+    }
+    b.given = move kept
+}
+
+/// The group of the step that `travel` would take, or 0.
+pub fn Buffer.next_group(b: Buffer, forward: bool) -> u64 {
+    let steps: view Vec<Step> = if forward { b.redo } else { b.undo }
+    let i = steps.len()
+    while i > 0 { i -= 1; if !steps[i].edits.is_empty() { return steps[i].group } }
+    0
 }
 
 pub fn Buffer.set_line(mut b: Buffer, r: u64, move s: str) { b.splice(r, 1, [move s]) }
@@ -184,8 +210,10 @@ pub fn Buffer.travel(mut b: Buffer, forward: bool) -> bool {
         let at = got.edits[k].at
         if forward {
             let _ = swap_lines(mut b.lines, at, got.edits[k].old.len(), got.edits[k].new)
+            b.shift(at, got.edits[k].old.len(), got.edits[k].new.len())
         } else {
             let _ = swap_lines(mut b.lines, at, got.edits[k].new.len(), got.edits[k].old)
+            b.shift(at, got.edits[k].new.len(), got.edits[k].old.len())
         }
         low = std.num.min(low, at)
     }
