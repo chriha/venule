@@ -14,10 +14,10 @@ ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } { start() }
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks } { start() }
 }
 
-fn start() -> u8 needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let e = Editor.new(Buffer.from_text("", ""))
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     e.cache = cache_dir(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
@@ -62,7 +62,7 @@ fn start() -> u8 needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.E
 fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 
 /// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
-fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let ws = h.size()
     let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
     let enc = terminal.new_encoder(true)
@@ -87,6 +87,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let links = no_links()
     let clip = find_clipboard()
     while !e.quit {
+        dirty = e.grep_more() || dirty
         // A program that cannot start is over at once, and nothing else would wake its plugin.
         for _ in 0..8 {
             dirty = e.settle() || dirty
@@ -145,6 +146,8 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = now + (if now - j.job.began < 100_000_000 { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
         }
+        // The search goes on right after a look at the keys.
+        if e.grep.busy { until = 1 }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
         // Without a server the terminal is all there is to wait for.
