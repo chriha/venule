@@ -6,8 +6,6 @@ pub struct Search {
     pub q: str = "",
     pub back: bool = false,
     pub on: bool = false,
-    /// `q` is text and not a pattern.
-    pub plain: bool = false,
 }
 
 /// What `Search.q` means. Plain text has no `re`, because finding it that way is as fast.
@@ -60,9 +58,9 @@ priv fn is_special(x: u8) -> bool {
 /// `\c` and `\C` ignore or match case, and `\V` in front takes the rest as text, all as in vim.
 /// Something that is not a valid pattern, such as `f(`, is taken as text too.
 pub fn Pattern.of(s: Search) -> Pattern {
-    let key = "${if s.plain { "t" } else { "p" }}${s.q}"
-    if s.plain || s.q.starts_with("\\V") {
-        let lit = if s.plain { s.q.clone() } else { s.q[2..s.q.len()].clone() }
+    let key = s.q.clone()
+    if s.q.starts_with("\\V") {
+        let lit = s.q[2..s.q.len()].clone()
         return Pattern { key, fold: !has_capital(lit), lit }
     }
     let lit = std.bytes.Bytes.with_capacity(s.q.len())
@@ -194,8 +192,7 @@ fn Buffer.touch(mut b: Buffer, at: u64, del: u64) {
 
 /// Reads `search` again if it is another one now.
 pub fn Editor.read_search(mut e: Editor) {
-    let same = e.pat.key.len() == e.search.q.len() + 1 && e.pat.key.ends_with(e.search.q) && e.pat.key.starts_with("t") == e.search.plain
-    if !same { e.pat = Pattern.of(e.search) }
+    if e.pat.key != e.search.q { e.pat = Pattern.of(e.search) }
 }
 
 /// Brings `hits` up to date with the search and the text.

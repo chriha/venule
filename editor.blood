@@ -129,7 +129,7 @@ pub struct Editor {
     /// The number of the last change across files.
     pub groups: u64 = 0,
     pub files: Vec<str> = [],
-    pub texts: Vec<str> = [],
+    pub grep: Grep = Grep {},
     pub quit: bool = false,
 }
 

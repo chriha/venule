@@ -50,14 +50,17 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
 | `K`, `gd`, `gr`, `Space l` | with a language server: documentation, definition, uses, and more in the menu |
-| `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
+| `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
+| `Space e`, `Space ,` | file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
-`/` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In `/` you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
+`/`, `Space /` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In the searches you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
 
 `y` also copies to the system clipboard, and `p` pastes whatever was copied last, in Venule or elsewhere. What you delete or change stays in Venule, so it never replaces what you copied in another program. On Linux this needs `wl-clipboard` or `xclip`. Over SSH, copying goes through your terminal if it allows that, and for text from elsewhere use the terminal's own paste.
+
+The search in all files leaves out what `.gitignore` lists, binary files and files over 2 MB. It shows one row for each line, and the first 300 of them.
 
 ## Panes
 
@@ -163,7 +166,8 @@ Macros.
 | `clipboard.blood` | the system clipboard |
 | `panes.blood` | split panes: their layout, keys and names |
 | `commands.blood` | the table of commands, files, replace |
-| `pickers.blood` | file, text and command search, the file tree |
+| `grep.blood` | the search in all files |
+| `pickers.blood` | file and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `servers.blood` | what language servers are told and what they say |
 | `names.blood` | completion, documentation and the places a server finds |
