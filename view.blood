@@ -50,6 +50,20 @@ fn shorten(s: str, w: u64) -> str {
     "${s[0..i]}…"
 }
 
+/// The end of `s` that fits in `w` cells, with `…` in front if something had to go. For paths,
+/// where the name and the line number come last.
+pub fn shorten_front(s: str, w: u64) -> str {
+    let left = s.str_width()
+    if left <= w { return s.clone() }
+    if w == 0 { return "" }
+    let i: u64 = 0
+    while i < s.len() && left + 1 > w {
+        i += std.text.decode_char(s, i).len
+        left = s[i..s.len()].str_width()
+    }
+    "…${s[i..s.len()]}"
+}
+
 pub fn Editor.mode_name(e: Editor) -> (str, Ink) {
     if e.over is .Some(o) { return if o.kind == Kind.Search { ("FIND", Ink.Yellow) } else { ("PICK", Ink.Peach) } }
     if e.tree.on { return ("TREE", Ink.Teal) }
@@ -322,7 +336,7 @@ fn draw_item(mut g: terminal.Grid, e: Editor, o: Over, it: Item, l: Line, x0: u6
     let text = t.of(Ink.Text)
     let dim = t.of(Ink.Dim)
     if it.line is .Some(n) {
-        let place = shorten("${it.path}:${n + 1}", w / 2 - 2)
+        let place = shorten_front("${it.path}:${n + 1}", w / 2 - 2)
         let at = end - place.str_width()
         let skip = std.num.min(indent_of(it.title), it.col)
         let pos: Vec<u64> = []
@@ -464,7 +478,7 @@ fn draw_status(mut g: terminal.Grid, e: Editor, y: u64, t: Theme) {
         return
     }
     if e.git_on() && !(e.git.view is .Change) { let _ = put(mut g, l, x, shorten(e.git_summary(), lim - x), t.of(Ink.Sub)); return }
-    x = put(mut g, l, x, shorten(if b.path.is_empty() { "no name yet" } else { b.path.clone() }, lim - x), t.of(Ink.Text))
+    x = put(mut g, l, x, shorten_front(if b.path.is_empty() { "no name yet" } else { b.path.clone() }, lim - x), t.of(Ink.Text))
     if b.dirty() { x = put(mut g, l, x, " ●", t.of(Ink.Peach)) }
     for c in b.crumbs() {
         if x + c.str_width() + 3 >= lim { continue }
