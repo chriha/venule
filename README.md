@@ -1,6 +1,10 @@
+<img src="assets/icon.svg" alt="" width="96">
+
 # Venule
 
 A small modal editor for the terminal, written in [Blood](https://github.com/anomalyco/blood). It works like vim and shows you the keys as you go.
+
+![The menu that opens with Space, below a TOML file](assets/screenshots/menu.png)
 
 ## Install
 
@@ -50,6 +54,8 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 
 ## Problems
 
+![A missing comma in a JSON file, with its message beside the line](assets/screenshots/problem.png)
+
 Venule checks JSON, TOML and YAML itself while you edit. A line with an error gets a red `●`, one with a warning a yellow `▲`, and the message shows when the cursor is on that line. A new problem waits until you leave insert mode.
 
 The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
@@ -67,6 +73,8 @@ In the list of names `Tab` takes the marked one, and the arrows or `Ctrl n` and 
 `Space l o` lists what is in the file, `Space l i` finds implementations, and `Space a f` formats through the server if no plugin does it. What works depends on the server.
 
 ## Git
+
+![The git status panel with staged and changed files, and the changes in one of them](assets/screenshots/git-status.png)
 
 In a git repository Venule marks the lines you changed beside their numbers: green for new ones, yellow for changed ones, and a red line where some were deleted. Paler marks are staged already. The status line shows the counts, the branch, and how many commits are waiting to be pushed (`↑`) or pulled (`↓`).
 
@@ -148,5 +156,6 @@ Split windows, macros and the system clipboard for `y` and `p`. Pasting from the
 | `lua/` | a copy of Blood's Lua, with line numbers in errors |
 | `theme.blood`, `view.blood` | Catppuccin, and drawing the screen |
 | `main.blood` | the terminal, and starting shell commands and git |
+| `assets/` | icon, logo and screenshots |
 
 Run the tests with `blood test`.
