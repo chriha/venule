@@ -15,9 +15,10 @@ git clone --depth 1 https://github.com/anomalyco/blood /tmp/blood
 sh /tmp/blood/tools/install/install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
 
-blood pkg fetch                                # once, for the libraries
-blood build venule.main -o ~/.local/bin/ven    # any folder on your PATH
+make install    # builds ven and puts it into ~/.local/bin
 ```
+
+That folder has to be on your `PATH`, or choose another one: `make install PREFIX="$HOME"` puts `ven` into `~/bin`. After a `git pull`, `make install` brings the new version. `make` alone only builds `out/ven`, to try it first, and `make help` lists the rest.
 
 Blood is young and changes quickly, so stay on 0.0.23 until Venule is updated.
 
@@ -202,4 +203,4 @@ Macros.
 | `main.blood` | the terminal, and starting shell commands and git |
 | `assets/` | icon, logo and screenshots |
 
-Run the tests with `blood test`.
+Run the tests with `make test`.
