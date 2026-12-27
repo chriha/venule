@@ -3,7 +3,7 @@
 A plugin is a folder with a manifest, `plugin.toml`, that says what it adds. Colours, language servers and formatters need no code. For commands of its own it has a small Lua file, `main.lua`.
 
 ```sh
-ven plugin add chriha/venule-php    # from GitHub; any git URL works too
+ven plugin add chriha/venule-php    # from GitHub; an https or ssh address works too
 ven plugin add ~/code/my-plugin     # links your own folder, for writing one
 ven plugin update                   # newer versions, only when you ask
 ven plugin list
@@ -185,13 +185,17 @@ config = ""                     # a config.toml, if the test needs one
 [test.files]
 "a.txt" = "one two\n"
 
-[[test.runs]]                   # what programs are run, in this order, and what they print
-command = "wc -w a.txt"
-code = 0
-out = "2 a.txt\n"
-
 [test.expect]
 message = "a.txt has 2 words"
+```
+
+If the keys run programs, the test names each of them in order and says what it prints:
+
+```toml
+[[test.runs]]
+command = "vendor/bin/phpunit --filter adds"
+code = 1
+out = "1 test failed"
 ```
 
 `expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).
