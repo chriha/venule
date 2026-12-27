@@ -314,7 +314,10 @@ fn Editor.query_changed(mut e: Editor) needs { std.sys.Fs } {
     if o.kind == Kind.Ask { e.over = .Some(move o); return }
     if o.kind != Kind.Search { e.over = .Some(move o); e.refresh(); return }
     e.search = Search { q: o.q.clone(), back: o.back, on: true }
-    e.go(e.bufs[e.at].find_match(o.q, o.from, o.back) ?? o.from)
+    e.go(o.from)
+    // Counting first, because what it finds is all the search needs.
+    e.count_hits()
+    if e.next_hit(1, o.back) is .Some(p) { e.go(p) }
     e.over = .Some(move o)
 }
 
@@ -326,12 +329,12 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if o.items[i].cmd is .Line { n } { if o.plugin.is_empty() { e.take_fix(n - 1); return }; e.call_back(o.plugin, o.answer, o.dir, number(n)) }
         return
     }
-    if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true } }
+    if o.kind == Kind.Grep { e.search = Search { q: o.q.clone(), on: true, plain: true } }
     let cmd = o.items[i].cmd.clone()
     if o.kind == Kind.Buffers {
         // By place, because files without a name have the same one.
         let to = o.items[i].path.clone()
-        if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == (if b.title.is_empty() { "[no name]" } else { b.title })) }) is .Some(j) { e.at = j }
+        if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == (if b.title.is_empty() { "[no name]" } else { b.title })) }) is .Some(j) { e.leave_mark(); e.at = j }
         return
     }
     if o.kind != Kind.Commands && o.kind != Kind.Branches { e.leave_mark() }
@@ -359,7 +362,11 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             e.search = o.was.clone()
             e.search.back = o.back
             e.key("n")
-        } else if e.bufs[e.at].find_match(o.q, o.from, o.back) is .None { e.say("No match for “${o.q}”", Tone.Bad) }
+        } else {
+            let to = e.bufs[e.at].cur
+            e.go(o.from)
+            if e.next_hit(1, o.back) is .None { e.say("No match for “${o.q}”", Tone.Bad) } else { if to.r != o.from.r { e.leave_mark() }; e.go(to) }
+        }
         e.set_want()
         return
     }
@@ -479,6 +486,7 @@ fn Editor.tree_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             if !e.tree.here[i].dir {
                 let path = e.tree.at.clone()
                 e.tree.on = false
+                e.leave_mark()
                 let _ = e.open(path)
             } else if !e.tree.inside.is_empty() { e.tree.at = e.tree.inside[0].path.clone(); e.tree_sync() }
             else { e.say("This folder is empty", Tone.Plain) }

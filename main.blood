@@ -85,10 +85,13 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let far: Option<GitJob> = .None
     let work: Option<Work> = .None
     let links = no_links()
+    let clip = find_clipboard()
     while !e.quit {
         dirty = e.settle() || dirty
         if !e.tasks.is_empty() { let (now, new) = start_work(move work, mut e); work = move now; dirty = dirty || new }
         if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
+        let osc = clip.tend(mut e)
+        if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
         if dirty { e.git_follow(); e.serve(false) }
         dirty = links.tend(mut e) || dirty
         git = start_git(move git, mut e)
@@ -125,6 +128,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         }
         if far is .Some(_) {
             let soon = std.perf.now_ns() + 15_000_000
+            if until == 0 || soon < until { until = soon }
+        }
+        if clip.is_busy() {
+            let soon = std.perf.now_ns() + 5_000_000
             if until == 0 || soon < until { until = soon }
         }
         let more = links.due()
@@ -171,7 +178,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
                     let k = key_name(code, mods)
-                    if !k.is_empty() { e.clock = std.perf.now_ns(); e.key(k) }
+                    if !k.is_empty() { if e.wants_clip(k) { clip.paste(mut e) }; e.clock = std.perf.now_ns(); e.key(k) }
                 },
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_PRESS && button == 0 { e.click(col.to_u64(), row.to_u64(), g.cols, g.rows) }
@@ -181,7 +188,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
                 },
                 .Paste { span } => { let text = std.text.from_utf8_lossy(rx.view_range(span.off.to_u64(), (span.off + span.len).to_u64())); e.paste_text(text) },
                 .Mode { mode, value } => { terminal.encoder_on_mode(mut enc, mode.to_u64(), value.to_u64()); continue },
-                .Focus { gained } => { if !gained { continue }; e.git_look() },
+                .Focus { gained } => { if !gained { continue }; clip.fresh = 0; e.git_look() },
                 .Truecolor => { enc.depth = terminal.ColorDepth.Truecolor; terminal.redraw(mut g, mut enc) },
                 _ => continue,
             }
@@ -190,6 +197,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if e.quit { break }
         }
     }
+    let osc = clip.tend(mut e)
+    if !osc.is_empty() { let _ = h.write(std.bytes.of_str(osc).view_of()) }
+    clip.end()
     links.close(mut e)
     end_job(move job)
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
@@ -327,6 +337,11 @@ fn quiet_env() -> Option<Vec<str>> needs { std.sys.Env } {
     let out: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=en", "SSH_ASKPASS_REQUIRE=force"]
     // Without a program that asks in a window, a password that is needed is an error.
     if (std.sys.Env.var("SSH_ASKPASS") ?? "").is_empty() { out.push("SSH_ASKPASS=false") }
+    env_with(move out)
+}
+
+/// Our own environment with `out` in place of what it says about the same names.
+fn env_with(move out: Vec<str>) -> Option<Vec<str>> needs { std.sys.Env } {
     let ours = out.len()
     for x in std.sys.Env.vars_bytes() {
         let key: Option<str> = try x.key.to_str()

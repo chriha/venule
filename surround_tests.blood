@@ -1,0 +1,57 @@
+/// Quotes, brackets and tags around text.
+namespace venule
+
+test "changing what is around" {
+    expect("say \"hi you\"", "6lcs\"'", "say 'hi you'", "0,4")
+    expect("say \"hi\"", "cs\"'", "say 'hi'")
+    expect("f(a, b)", "2lcs)]", "f[a, b]", "0,1")
+    expect("f(a, b)", "2lcs)[", "f[ a, b ]")
+    expect("f( a )", "2lcs(]", "f[a]")
+    expect("f(a)", "2lcsb<lt>i<gt>", "f<i>a</i>")
+    expect("<b x=\"1\">a</b>", "9lcst\"", "\"a\"")
+    expect("<b>a</b>", "3lcst<lt>p class=\"x\"<gt>", "<p class=\"x\">a</p>")
+    expect("*a*", "lcs*_", "_a_")
+    expect("'a' 'b'", "5lcs'\"", "'a' \"b\"")
+    expect("(\n  a\n)", "jcs)}", "{\n  a\n}")
+    expect("abc", "cs\"'", "abc")
+    expect("\"a\"\n\"b\"", "lcs\"'j.", "'a'\n'b'")
+    expect("\"a\"", "lcs\"'u", "\"a\"")
+}
+
+test "taking away what is around" {
+    expect("say \"hi\"", "5lds\"", "say hi", "0,4")
+    expect("(a (b) c)", "4lds)", "(a b c)")
+    expect("( a )", "2lds(", "a")
+    expect("( a )", "2lds)", " a ")
+    expect("<div><b>x</b></div>", "8ldst", "<div>x</div>")
+    expect("<div><b>x</b></div>", "8ldstdst", "x")
+    expect("<div>\n  <br/>\n  x\n</div>", "jjdst", "\n  <br/>\n  x\n")
+    expect("a<b>c", "2lds<gt>", "abc")
+}
+
+test "putting something around" {
+    expect("foo bar", "ysiw\"", "\"foo\" bar", "0,0")
+    expect("foo bar", "ysiw)", "(foo) bar")
+    expect("foo bar", "ysiw(", "( foo ) bar")
+    expect("foo bar", "ysw]", "[foo] bar")
+    expect("foo bar baz", "ys2w'", "'foo bar' baz")
+    expect("foo bar", "wys$$}", "foo {bar}")
+    expect("foo, bar", "ysf,*", "*foo,* bar")
+    expect("  foo bar ", "yss)", "  (foo bar) ")
+    expect("foo bar", "ysiw<lt>em<gt>", "<em>foo</em> bar")
+    expect("foo bar", "ysiw<lt>emx<BS><gt>", "<em>foo</em> bar")
+    expect("foo bar", "ysiw<lt>em<Esc>x", "oo bar")
+    expect("foo bar", "ysiw)$$.", "(foo) (bar)")
+    expect("foo bar", "ysiwu", "foo bar")
+    expect("日本 x", "ysiw\"", "\"日本\" x")
+    expect("foo", "ysiw)u", "foo")
+}
+
+test "around a selection" {
+    expect("foo bar", "veS\"", "\"foo\" bar")
+    expect("foo bar", "veS<lt>b<gt>", "<b>foo</b> bar")
+    expect("a\nb", "VjS{", "{\n  a\n  b\n}")
+    expect("  a\n  b", "VjS<lt>ul<gt>", "  <ul>\n    a\n    b\n  </ul>")
+    expect("ab\ncd", "l<C-v>jS\"", "a\"b\"\nc\"d\"")
+    expect("foo bar", "vjS", "foo bar")
+}

@@ -8,7 +8,11 @@ pub struct Goal { pub r: u64, pub c: u64, pub inc: bool = false, pub line: bool 
 
 /// A stretch of text from `a` up to but not including `z`, or the whole lines `a.r..=z.r`.
 @derive(Copy)
-pub struct Span { pub a: Pos, pub z: Pos, pub line: bool = false }
+pub struct Span {
+    pub a: Pos, pub z: Pos, pub line: bool = false,
+    /// Only the display columns `lo..=hi` of these lines.
+    pub block: bool = false, pub lo: u64 = 0, pub hi: u64 = 0,
+}
 
 pub const FAR: u64 = 1_000_000_000
 

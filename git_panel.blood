@@ -129,8 +129,7 @@ fn Editor.git_change_key(mut e: Editor, k: str) {
             if h.an == 0 { e.say("There are no old lines here", Tone.Plain); return }
             let out: Vec<str> = []
             for i in h.a..h.a + h.an { out.push(base.lines[i].clone()) }
-            e.reg = std.text.join(out, "\n")
-            e.reg_line = true
+            e.yank(std.text.join(out, "\n"), true)
             e.say(if h.an == 1 { "Old line copied. p puts it in" } else { "${h.an} old lines copied. p puts them in" }, Tone.Plain)
         },
         _ => if is_escape(k) || k == "q" { e.git_close() },
@@ -706,7 +705,7 @@ fn draw_commit(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
     let i = e.at
     e.bufs[i].follow(lw, area.h, e.mode == Mode.Insert, set)
     let b: view Buffer = e.bufs[i]
-    let visual = e.mode == Mode.Visual || e.mode == Mode.Lines
+    let visual = e.selecting()
     draw_text(mut g, e.langs, b, Box.at(area.x, area.y, lw, area.h), Look { top: b.top, left: b.left, row: if live { b.cur.r } else { FAR }, numbers: Numbers.Off, hue: ink, here: b.cur, marked: if visual { .Some(e.selected()) } else { e.flash }, mark: mix(t.base, t.of(Ink.Mauve), 32) }, t)
     let ground = if live && b.cur.r == 0 { mix(t.base, t.surf0, 55) } else { t.base }
     if b.top == 0 {

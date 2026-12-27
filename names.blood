@@ -297,21 +297,6 @@ fn Editor.hear_places(mut e: Editor, k: u64, title: str, v: std.json.Value) need
     e.open_over(Kind.Places)
 }
 
-/// Remembers this place for Ctrl-o.
-pub fn Editor.leave_mark(mut e: Editor) {
-    let here = (e.bufs[e.at].path.clone(), e.bufs[e.at].cur)
-    if e.trail.len() > 0 { let last = e.trail[e.trail.len() - 1].clone(); if last.0 == here.0 && last.1 == here.1 { return } }
-    if e.trail.len() >= 100 { let _ = try e.trail.remove(0) }
-    e.trail.push(here)
-}
-
-pub fn Editor.go_back(mut e: Editor) needs { std.sys.Fs } {
-    let got = try e.trail.pop()
-    let .Ok((path, at)) = move got else { e.say("No place to go back to", Tone.Plain); return }
-    if path.is_empty() { e.go(at) } else { e.run(Cmd.Jump { path, r: at.r, c: at.c }) }
-    e.clamp()
-}
-
 /// The places that fit `q`, for the list.
 fn Editor.fit_places(e: Editor, q: str) -> Vec<Item> {
     let texts: Vec<str> = []

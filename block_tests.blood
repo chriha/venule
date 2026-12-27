@@ -1,0 +1,59 @@
+/// Block selection, checked like the keys in `editor_tests.blood`.
+namespace venule
+
+test "a block is deleted, copied and changed" {
+    expect("abcd\nefgh\nijkl", "l<C-v>jjld", "ad\neh\nil", "0,1")
+    expect("abcd\nefgh", "l<C-v>jx", "acd\negh")
+    // The corners can be in any order.
+    expect("abcd\nefgh", "jll<C-v>khd", "ad\neh", "0,1")
+    expect("abcd\nef\nijkl", "ll<C-v>jjld", "ab\nef\nij")
+    expect("abcd\nefgh", "l<C-v>jcXY<Esc>", "aXYcd\neXYgh", "0,2")
+    expect("abcd\nef\nijkl", "l<C-v>jj$$d", "a\ne\ni")
+    expect("abcd\nefgh", "l<C-v>jD", "a\ne")
+    expect("abcd\nefgh", "l<C-v>jCx<Esc>", "ax\nex")
+    expect("ab\ncd\nef", "<C-v>jrx", "xb\nxd\nef", "0,0")
+    expect("ab\ncd\nef", "<C-v>jU", "Ab\nCd\nef")
+    expect("abc\ndef", "l<C-v>j<Esc>x", "abc\ndf")
+    expect("abcd\nefgh", "l<C-v>jd.", "ad\neh")
+    expect("abcd\nefgh", "l<C-v>jdu", "abcd\nefgh")
+    expect("abcd\nefgh\nijkl", "l<C-v>jldjj", "ad\neh\nijkl")
+    expect("a日b\ncdef", "l<C-v>jd", "ab\ncef")
+    expect("abcd\nefgh", "l<C-v>j<gt>", "a  bcd\ne  fgh")
+    expect("a   b\nc d", "l<C-v>j<lt>", "a b\ncd")
+}
+
+test "a block is copied and pasted" {
+    expect("ab1\ncd2", "<C-v>jly$$p", "ab1ab\ncd2cd")
+    expect("ab\ncd", "<C-v>jyP", "aab\nccd")
+    expect("ab\ncd\n\nlong line", "<C-v>jl\"", "ab\ncd\n\nlong line")
+    // Lines are added at the end of the file, and shorter ones are filled up.
+    expect("ab\ncd", "<C-v>jyjp", "ab\ncad\n c")
+    expect("ab\ncd\nx\n", "<C-v>jlyjj3p", "ab\ncd\nxababab\n cdcdcd")
+    expect("ab\ncd", "yl<C-v>jp", "ab\nad")
+    expect("ab\ncd", "l<C-v>jyh<C-v>jp", "bb\ndd")
+}
+
+test "typing in every line of a block" {
+    expect("abc\ndef\nghi", "l<C-v>jjI- <Esc>", "a- bc\nd- ef\ng- hi", "0,2")
+    expect("abc\ndef", "l<C-v>jA!<Esc>", "ab!c\nde!f", "0,2")
+    expect("abc\nd\nefg", "l<C-v>jjI-<Esc>", "a-bc\nd\ne-fg")
+    expect("abc\nd\nefg", "l<C-v>jjA-<Esc>", "ab-c\nd -\nef-g")
+    expect("abc\nd\nefg", "<C-v>jj$$A;<Esc>", "abc;\nd;\nefg;", "0,3")
+    expect("abc\ndef", "<C-v>jIxy<BS>z<Esc>", "xzabc\nxzdef")
+    expect("abc\ndef", "<C-v>jIx<Esc>u", "abc\ndef")
+    expect("abc\ndef", "<C-v>jIx<Esc>uu", "abc\ndef")
+    // Going elsewhere ends it, and what was typed stays.
+    expect("abc\ndef", "<C-v>jIx<Down>y<Esc>", "xabc\nxydef")
+    expect("abc\ndef\nghi", "<C-v>jIx<Esc>j.", "xabc\nxxdef\nxghi")
+    expect("a\nb\nc", "<C-v>jA<Del>x<Esc>", "axb\nc")
+    expect("a\nb", "<C-v>jA<Enter>x<Esc>", "a\nx\nb")
+}
+
+test "corners and other selections" {
+    expect("abcd\nefgh", "l<C-v>jlohd", "d\nh")
+    expect("abcd\nefgh", "l<C-v>jlOhd", "d\nh")
+    expect("abc\ndef", "<C-v>jVd", "")
+    expect("abc\ndef", "l<C-v>jvd", "af")
+    expect("abc\ndef", "l<C-v><C-v>x", "ac\ndef")
+    expect("ab\ncd", "v<C-v>jd", "b\nd")
+}

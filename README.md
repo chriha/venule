@@ -37,21 +37,27 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `h j k l`, `w b e`, `0 ^ $`, `gg G`, `{ }`, `%`, `f t F T ; ,` | move |
 | `d c y > <` with a motion or `i`/`a` + `w p " ' ( [ {` | change text |
 | `x s r ~ J D C S Y p P o O i a I A` | as in vim |
-| `v V` | select text or lines |
-| `/ ? n N *` | search; capitals make it exact |
+| `v V Ctrl v` | select text, lines, or a block of columns. In a block `I` and `A` type in all its lines, and `$` reaches their ends |
+| `y s i w "`, `y s s )`, `S` | put quotes, brackets or a tag (`<`) around text, a line or the selection |
+| `c s " '`, `d s )`, `d s t` | change or take away what is around the cursor |
+| `/ ? n N *` | search with regular expressions; capitals make it exact |
+| `m a`, `' a`, `` ` a `` | set a mark, go to its line, or to the exact place. `m A` to `m Z` work across files, `:marks` lists them |
+| `Ctrl o`, `Ctrl i` | back to before a jump, and forward again, also across files |
 | `g c` | comment the line or the selected lines out, or back in |
 | `u`, `Ctrl r`, `.` | undo, redo, repeat |
 | `jj` | leaves insert mode, like `Esc` |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
-| `K`, `gd`, `gr`, `Ctrl o`, `Space l` | with a language server: documentation, definition, uses, back again, and more in the menu |
+| `K`, `gd`, `gr`, `Space l` | with a language server: documentation, definition, uses, and more in the menu |
 | `Space /`, `Space e`, `Space ,` | search in all files, file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
 | `:w :q :wq :wa :qa :e name :42 :s/a/b/ :%s/a/b/g` | as in vim |
 
-`/` looks for plain text. `:s` takes a regular expression, with `$1` or `\1` for groups.
+`/` and `:s` take the same regular expressions, and `:s` has `$1` or `\1` for groups. In `/` you can also write `\<` and `\>` for the edges of a word, `\c` or `\C` to ignore or match case, and `\V` in front to search for plain text. Something that is not a valid expression, such as `f(`, is searched for as it is.
+
+`y` also copies to the system clipboard, and `p` pastes whatever was copied last, in Venule or elsewhere. What you delete or change stays in Venule, so it never replaces what you copied in another program. On Linux this needs `wl-clipboard` or `xclip`. Over SSH, copying goes through your terminal if it allows that, and for text from elsewhere use the terminal's own paste.
 
 ## Panes
 
@@ -127,6 +133,7 @@ theme = "mocha"             # mocha, macchiato, frappe or latte
 line_numbers = "relative"   # relative, absolute or off
 center_cursor = false       # true keeps the cursor's line in the middle
 key_hints = true            # the line of keys at the bottom, and the menu
+clipboard = true            # y and p use the system clipboard
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 ```
 
@@ -140,7 +147,7 @@ A plugin can add languages with their colours, a language server, a formatter an
 
 ## Not there yet
 
-Macros and the system clipboard for `y` and `p`. Pasting from the terminal works.
+Macros.
 
 ## Code
 
@@ -149,6 +156,11 @@ Macros and the system clipboard for `y` and `p`. Pasting from the terminal works
 | `text.blood` | the lines of a file, the one way to change them, undo |
 | `motion.blood` | motions and text objects |
 | `editor.blood` | modes, and what each key does |
+| `search.blood` | what a search means, and finding and counting matches |
+| `marks.blood` | marks and jumps |
+| `block.blood` | block selection |
+| `surround.blood` | quotes, brackets and tags around text |
+| `clipboard.blood` | the system clipboard |
 | `panes.blood` | split panes: their layout, keys and names |
 | `commands.blood` | the table of commands, files, replace |
 | `pickers.blood` | file, text and command search, the file tree |
