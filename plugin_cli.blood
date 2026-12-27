@@ -221,7 +221,7 @@ pub fn typed(keys: str) -> Vec<str> {
 /// Every file in the plugin's folder that Venule may read.
 fn files_of(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
-    for (from, sub) in [(dir.clone(), ""), ("$dir/syntax", "syntax/")] {
+    for (from, sub) in [(dir.clone(), ""), ("$dir/syntax", "syntax/"), ("$dir/snippets", "snippets/")] {
         for x in std.sys.Fs.list(from) ?? [] {
             if !x.name.ends_with(".toml") && !x.name.ends_with(".lua") { continue }
             out.push(("$sub${x.name}", std.sys.Fs.read_text("$from/${x.name}") ?? ""))
@@ -256,6 +256,7 @@ fn test_plugin(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
     provide { std.sys.MemFs } {
         let _ = try std.sys.Fs.make_dir_all("/c/plugins/$name/syntax")
+        let _ = try std.sys.Fs.make_dir_all("/c/plugins/$name/snippets")
         for (path, text) in plugin { let _ = try std.sys.write_text("/c/plugins/$name/$path", text) }
         let _ = try std.sys.write_text("/c/config.toml", t.get_str("config") ?? "")
         if t.get_table("files") is .Some(.Table(entries)) {
@@ -289,6 +290,7 @@ pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
                 "message" => e.msg.clone(),
                 "cursor" => "${b.cur.r + 1}:${b.cur.c + 1}",
                 "output" => std.text.join(e.shell.lines, "\n"),
+                "review" => { let l: Vec<str> = []; if e.review is .Some(r) { for x in r.rows { match x.side { .File => l.push(seen_from("/p", x.text)), .Old => l.push("- ${x.text}"), .New => l.push("+ ${x.text}"), _ => () } } }; std.text.join(l, "\n") },
                 "list" => { let l: Vec<str> = []; if e.over is .Some(o) { for i in o.items { l.push(i.title.clone()) } }; std.text.join(l, "\n") },
                 "problems" => { let l: Vec<str> = []; for r in e.reports { l.push("${seen_from("/p", r.path)}:${r.problem.a.r + 1}: ${first_line(r.problem.msg)}") }; std.text.join(l, "\n") },
                 _ => { wrong.push("there is nothing called ${w.key} to expect"); continue },

@@ -1,0 +1,159 @@
+namespace venule
+
+const SNIPS: str = r#"
+[fore]
+about = "loop"
+text = '''
+foreach ($${1:items} as $${2:item}) {
+    $0
+}'''
+
+[fn]
+text = "function ${1:name}(${2:int ${3:x}}) {\n    return $1;$2\n}"
+
+[both]
+text = "$1$2-$1"
+
+[dup]
+text = "$1 = \"$1\";"
+
+["!!"]
+text = "\\$no $this ${x} ${1|a,b|}"
+
+[file]
+text = "$TM_FILENAME_BASE ${TM_FILENAME}"
+
+[multi]
+text = "a(${1:one\ntwo})\nb($1)"
+"#
+
+fn snip_editor(name: str, text: str) -> Editor needs { std.sys.Fs } {
+    let e = Editor.new(Buffer.from_text(name, text))
+    e.config = "/c/config.toml"
+    let _ = try std.sys.Fs.make_dir_all("/c/snippets")
+    let _ = try std.sys.write_text("/c/snippets/json.toml", SNIPS)
+    e.load_plugins()
+    e
+}
+
+fn grown(text: str, keys: str, want: str, cursor: str = "") needs { std.test.Asserts } {
+    provide { std.sys.MemFs } {
+        let e = snip_editor("x.json", text)
+        for k in typed(keys) { e.key(if k == "STab" { "S-Tab" } else { k }) }
+        std.test.assert_eq_str("text after $keys", std.text.join(e.bufs[0].lines, "\n"), want)
+        if !cursor.is_empty() { std.test.assert_eq_str("cursor after $keys", "${e.bufs[0].cur.r},${e.bufs[0].cur.c}", cursor) }
+        if keys.ends_with("<Esc>") {
+            assert e.snip is .None
+            // One `u` takes all of it back.
+            e.key("u")
+            std.test.assert_eq_str("undone after $keys", std.text.join(e.bufs[0].lines, "\n"), text)
+        }
+    }
+}
+
+test "a word grows and Tab goes on" {
+    grown("", "ifore<Tab>", "foreach ($$items as $$item) {\n  \n}", "0,15")
+    grown("", "ifore<Tab>rows<Tab>row<Tab>x", "foreach ($$rows as $$row) {\n  x\n}", "1,3")
+    grown("", "ifore<Tab><Tab><Tab>x<Esc>", "foreach ($$items as $$item) {\n  x\n}")
+    grown("", "ifore<Tab>a<Tab>b<STab>c<Tab>d<Esc>", "foreach ($$c as $$d) {\n  \n}")
+    grown("    \n    a", "A  fore<Tab><Esc>", "      foreach ($$items as $$item) {\n          \n      }\n    a")
+    // Not a word of its own.
+    grown("", "ixfore<Tab>", "xfore  ")
+    grown("", "ia.fore<Tab>", "a.fore  ")
+}
+
+test "the same gap twice" {
+    grown("", "idup<Tab>ab<BS>c<Tab>!<Esc>", "ac = \"ac\";!")
+    grown("", "ifn<Tab>go<Tab>", "function go(int x) {\n  return go;int x\n}", "0,17")
+    grown("", "ifn<Tab>go<Tab>y<Tab>z<Esc>", "function go(y) {\n  return go;y\n}z")
+    grown("", "ifn<Tab><Tab><Tab>yy<Esc>", "function name(int yy) {\n  return name;int x\n}")
+    grown("", "iboth<Tab>ab<Tab>cd<STab>e<Esc>", "ecd-e")
+    grown("", "imulti<Tab>x<Enter>y<Esc>", "a(x\ny)\nb(x\ny)")
+    grown("", "imulti<Tab><Esc>", "a(one\ntwo)\nb(one\ntwo)")
+}
+
+test "the first key replaces the text of a gap" {
+    grown("", "ifore<Tab><BS>q<Esc>", "foreach ($$q as $$item) {\n  \n}")
+    grown("", "ifore<Tab><Left>q", "foreach ($$itemqs as $$item) {\n  \n}")
+    // Leaving with two quick keys keeps it.
+    grown("", "ifore<Tab>jj", "foreach ($$items as $$item) {\n  \n}")
+    grown("", "ifore<Tab>jx<Tab>", "foreach ($$jx as $$item) {\n  \n}")
+    grown("", "idup<Tab>aj<Tab>", "aj = \"aj\";")
+}
+
+test "what a snippet says" {
+    grown("", "i!!<Tab><Esc>", "$$no $$this $${x} a")
+    grown("", "ifile<Tab>", "x x.json")
+    assert read_body("$${1:a", "").text == "a"
+    assert read_body("a\\b\\}$$", "").text == "a\\b}$$"
+    assert read_snippets("[a]\nabout = \"x\"", []) is .Err("a has no text")
+}
+
+test "the cursor elsewhere ends a snippet" {
+    grown("", "ifore<Tab><Down><Tab>", "foreach ($$items as $$item) {\n    \n}")
+    grown("", "ifore<Tab><BS><BS>q<Tab>", "foreach (q   as $$item) {\n  \n}")
+}
+
+test "snippets in the list, and again with a dot" {
+    provide { std.sys.MemFs } {
+        let e = snip_editor("x.json", "\n\n")
+        for k in typed("ifo") { e.key(k) }
+        assert e.names is .Some(_)
+        for k in typed("<Tab>rows<Tab><Esc>") { e.key(k) }
+        std.test.assert_eq_str("twice", std.text.join(e.bufs[0].lines, "\n"), "foreach ($$rows as $$item) {\n  \n}\n")
+        let f = snip_editor("x.json", "\n\n")
+        for k in typed("ifo<Tab>rows<Esc>G.") { f.key(k) }
+        std.test.assert_eq_str("dot", std.text.join(f.bufs[0].lines, "\n"), "foreach ($$rows as $$item) {\n  \n}\nforeach ($$rows as $$item) {\n  \n}")
+        let g = snip_editor("x.yaml", "")
+        for k in typed("ifo") { g.key(k) }
+        assert g.names is .None
+        g.key("Esc")
+        for k in typed(":snippets<Enter>") { g.key(k) }
+        assert g.msg.starts_with("There are no snippets for this file")
+        let h = snip_editor("x.json", "")
+        for k in typed(":snippets<Enter>dup<Enter>v") { h.key(k) }
+        std.test.assert_eq_str("picked", h.bufs[0].lines[0], "v = \"v\";")
+    }
+}
+
+test "your own snippets apply as soon as they are saved" {
+    provide { std.sys.MemFs } {
+        let e = snip_editor("a.sh", "")
+        for k in typed(":mysnippets<Enter>") { e.key(k) }
+        std.test.assert_eq_str("path", e.bufs[e.at].path, "/c/snippets/sh.toml")
+        for k in typed(":w<Enter>") { e.key(k) }
+        assert e.snippets.any({ s => s.word == "todo" })
+        for k in typed("ggOx<Esc>:w<Enter>") { e.key(k) }
+        assert e.msg.contains("sh.toml: line 1")
+    }
+}
+
+test "random keys never break a snippet or undo" {
+    let keys: [str; 24] = ["Tab", "Tab", "Tab", "Tab", "S-Tab", "a", "b", "j", "Enter", "BS", "BS", "Del", "Left", "Right", "Up", "Down", "C-w", "C-u", "ä", "fn", "dup", "both", "multi", "Esc"]
+    let seed: u64 = 11
+    for _ in 0..300u64 {
+        provide { std.sys.MemFs } {
+            let e = snip_editor("x.json", "one\n  two\n")
+            let log = ""
+            let g = terminal.new_grid(60, 12)
+            for k in typed("jA ") { e.key(k) }
+            for _ in 0..60 {
+                seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                let k = keys[(seed >> 8) % keys.len]
+                log = "$log $k"
+                if e.mode != Mode.Insert { e.key("a") }
+                if k.len() > 1 && k.byte(0) >= 'a' && next_char(k, 0) < k.len() { for c in typed(k) { e.key(c) } } else { e.key(k) }
+                draw(mut e, mut g)
+                let b: view Buffer = e.bufs[0]
+                assert b.cur.r < b.lines.len() && b.cur.c <= b.lines[b.cur.r].len() && b.lines[b.cur.r].is_char_boundary(b.cur.c)
+                if e.snip is .Some(s) {
+                    for x in s.gaps { if x.n != FAR && e.leaving == 0 { assert x.z.r < b.lines.len() && !before(x.z, x.a) && x.z.c <= b.lines[x.z.r].len() } }
+                    for x in s.gaps { if x.n == s.gaps[s.on].n && e.leaving == 0 { std.test.assert_eq_str("alike after$log", b.between(x.a, x.z), s.text) } }
+                }
+            }
+            e.key("Esc")
+            while e.bufs[0].travel(false) {}
+            std.test.assert_eq_str("undone after$log", e.bufs[0].to_text(), "one\n  two\n")
+        }
+    }
+}

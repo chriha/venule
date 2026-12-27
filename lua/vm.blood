@@ -1664,8 +1664,9 @@ priv fn VmState.note_fault(mut vm: VmState) {
     for i in 0..std.num.min(n, 16) {
         let pi: u64 = vm.frames[n - 1 - i].proto.to_u64()
         let pc: u64 = vm.frames[n - 1 - i].pc
-        if pc > 0 && pi < vm.protos.len() && pc <= vm.protos[pi].lines.len() {
-            vm.fault.push((vm.protos[pi].chunk, vm.protos[pi].lines[pc - 1]))
+        // Out of steps after a jump back to the very start, `pc` is still 0.
+        if pi < vm.protos.len() && pc <= vm.protos[pi].lines.len() && !vm.protos[pi].lines.is_empty() {
+            vm.fault.push((vm.protos[pi].chunk, vm.protos[pi].lines[pc - std.num.min(pc, 1)]))
         }
     }
 }

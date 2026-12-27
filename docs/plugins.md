@@ -56,7 +56,10 @@ root = ["composer.json"]
 | `[[formatter]]` | `program`, `args`, `languages`, `config`. It gets the text as input and prints it formatted. `{file}` in `args` is the path. It is used if the project has one of the files in `config` |
 | `[[command]]` | `title`, `run` (a function in `main.lua`), `name` (for `:name`), `menu` (the keys after `Space`, such as `"at"`), `hint` (the label there), `languages` (none means everywhere) |
 | `[[on]]` | `event` (`open`, `save` or `create`), `languages`, `run` |
+| `[[snippets]]` | `file` (see [Snippets](#snippets)), `languages` |
 | `[[setting]]` | `name`, `default` |
+
+`languages` lists names of languages. Any other name is the ending of a file, so `"py"` or `".py"` means `*.py`, whether or not a plugin knows Python.
 
 The first `[[server]]` is used unless the settings name another one.
 
@@ -101,6 +104,28 @@ A rule starts with the text in `at`. The first rule that fits counts.
 
 Colours are the names of Catppuccin: `text sub dim red peach yellow green teal sky blue mauve pink`. A file can build on another one with `base = "php.toml"`: contexts with the same name replace its own.
 
+## Snippets
+
+A snippet file has a table for each snippet, called like the word that brings it.
+
+```toml
+[fore]
+about = "foreach"
+text = '''
+foreach (${1:$items} as ${2:$item}) {
+    $0
+}'''
+```
+
+Type `fore` and press `Tab`. `Tab` goes from `$1` to `$2` and at last to `$0`, `Shift Tab` goes back. The text after a colon is there already, and the next key replaces it. A number that is there twice gets the same text in both places.
+
+- The indentation follows the file, whether the snippet has tabs or spaces.
+- `$TM_FILENAME` and `$TM_FILENAME_BASE` are the name of the file, with and without its ending.
+- Any other `$word` stays as it is. `\$`, `\}` and `\\` are the characters themselves.
+- Of `${1|one,two|}` only the first is used, and changes such as `${1/a/b/}` do not work.
+
+Your own go into `~/.config/venule/snippets`, in a file for each language, such as `php.toml`, `ts.toml` or `all.toml`. `:mysnippets` opens the one for the file on screen. Yours win over a plugin's with the same word.
+
 ## main.lua
 
 The file returns a table with the functions that the manifest names. It is loaded when one of them is first needed. A function gets the file it is about.
@@ -134,12 +159,15 @@ Rows and columns count from 1, and columns count bytes. An `end_col` is the firs
 | `ven.edit({ [path] = changes })` | change several files, as one step for `u` |
 | `ven.create(path, text)` | open a new file with this text, not saved yet |
 | `ven.open(path, row, col)` | show a file |
-| `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }` |
+| `ven.review(title, { [path] = changes }, done)` | show what the changes would do, as lines that go and lines that come. `Enter` makes them, `Esc` does not. `done`, which you can leave out, gets `true` or `false` |
+| `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }`. Answers a number for `ven.stop` |
+| `ven.stop(number)` | end a program that `ven.run` started. Its `done` is called as if it had failed |
 | `ven.problems(source, list)` | mark lines; replaces what `source` reported before |
 | `ven.ask(title, done, text)` | ask for a line of text |
 | `ven.pick(title, items, done)` | offer a list of texts or of `{ title, note }` |
 | `ven.say(text, tone)` | a message; `tone` is `"good"`, `"bad"` or nothing |
 | `ven.panel(title, lines, "keep")` | show longer text; with `"keep"` it waits for `Space o` |
+| `ven.width()` | how many columns a line in the panel has |
 | `ven.setting(name)` | one of the plugin's settings |
 | `ven.json(text)` | JSON as Lua tables, or `nil` |
 
@@ -151,11 +179,13 @@ Rows and columns count from 1, and columns count bytes. An `end_col` is the firs
 { row = 3, end_row = 2, lines = { "above line 3" } }           -- new lines
 ```
 
-All of them count from the text as it was. They are applied after the function returns, all or none. If you changed the file in the meantime, nothing is changed and a message says so.
+All of them count from the text as it was. They are applied after the function returns, all or none. If you changed the file in the meantime, nothing is changed and a message says so. `ven.edit` and `ven.review` count from the text that `ven.read` gave last, so read the file again after a program that took long.
 
 **Problems** are `{ path, row, message }`, with `col`, `end_col` and `level` (`"error"`, `"warning"`, `"hint"`) if you know them.
 
-**Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start.
+**Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start or was stopped.
+
+Programs run one after the other. One that may take long gets `beside = true`, so that a formatter does not have to wait for it. Up to four of those run at once. `ven.stop` does not end a program with `output`; `Ctrl c` in the panel does.
 
 ## Rules
 
@@ -198,4 +228,4 @@ code = 1
 out = "1 test failed"
 ```
 
-`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).
+`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `review` (the lines of `ven.review`, with `- ` or `+ ` in front), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).

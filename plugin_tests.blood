@@ -142,6 +142,42 @@ test "a plugin adds languages, commands and servers" {
     }
 }
 
+test "commands and snippets for the endings of files" {
+    provide { std.sys.MemFs } {
+        let _ = with_plugin("")
+        let _ = try std.sys.Fs.make_dir_all("/c/plugins/ends")
+        let _ = try std.sys.write_text("/c/plugins/ends/s.toml", "[ab]\ntext = \"abc\"")
+        let _ = try std.sys.write_text("/c/plugins/ends/plugin.toml", r#"
+name = "ends"
+api = 1
+[[snippets]]
+file = "s.toml"
+languages = ["toml", ".py", "code"]
+[[command]]
+title = "Tests"
+menu = "at"
+languages = [".py", "rb"]
+run = "a"
+[[command]]
+title = "Clashes too"
+menu = "at"
+languages = [".code"]
+run = "b"
+"#)
+        let _ = try std.sys.write_text("/c/config.toml", "[plugins.demo]\nkeys = { clash = \"\" }")
+        let e = Editor.new(Buffer.from_text("", ""))
+        e.config = "/c/config.toml"
+        let _ = e.load_settings()
+        e.load_plugins()
+        std.test.assert_eq_str("only one clash", e.msg, "Plugin ends: Space a t for “Clashes too” is taken by “Run the test here”")
+        for (path, want) in [("/a.py", "1 1"), ("/a.rb", "1 0"), ("/a.txt", "0 0"), ("/a.toml", "0 1"), ("/x.code", "1 1"), ("/x.page.code", "0 0")] {
+            assert e.open(path)
+            let n = if e.menu_items("a").any({ x => x.key == "t" }) { 1u64 } else { 0u64 }
+            std.test.assert_eq_str(path, "$n ${e.snippets_here().len()}", want)
+        }
+    }
+}
+
 test "the settings file changes a plugin" {
     provide { std.sys.MemFs } {
         let e = with_plugin("[plugins.demo]\nserver = \"two\"\nrunner = \"x\"\nkeys = { test_here = \"ar\", clash = \"\" }\nservers = { two = { program = \"/opt/two\" } }\n")

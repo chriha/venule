@@ -20,6 +20,8 @@ pub enum Cmd {
     Pane { k: str, n: u64 },
     /// A new pane with a file in it.
     Split { beside: bool, path: str, fresh: bool },
+    /// The snippets for this file, and the file with your own.
+    Snippets, OwnSnippets,
     Settings, NoHighlight, Format, Comment,
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
@@ -43,7 +45,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 103] = [
+pub const COMMANDS: [Command; 105] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -109,6 +111,8 @@ pub const COMMANDS: [Command; 103] = [
     Command { title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
     Command { title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
     Command { title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
+    Command { title: "Insert a snippet", cmd: Cmd.Snippets, ex: "snippets" },
+    Command { title: "Write your own snippets", cmd: Cmd.OwnSnippets, ex: "mysnippets" },
     Command { title: "Close pane, or quit in the last one", cmd: Cmd.Leave, ex: "q" },
     Command { title: "Save, then close pane or quit", cmd: Cmd.SaveQuit, ex: "wq" },
     Command { title: "Close pane, or quit without saving", cmd: Cmd.LeaveForce, ex: "q!" },
@@ -187,6 +191,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .GrepHere => e.grep_here(),
         .Commands => e.open_over(Kind.Commands),
         .Buffers => e.open_over(Kind.Buffers),
+        .Snippets => e.list_snippets(),
+        .OwnSnippets => e.open_snippets(),
         .Problems => {
             let any = !e.reports.is_empty()
             for j in 0..e.bufs.len() { e.bufs[j].check(false, true); any = any || !e.bufs[j].problems.is_empty() }
@@ -342,6 +348,10 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
         e.bufs[i].check(false, true)
         let (bad, _) = e.bufs[i].problem_count()
         e.tell("save", path)
+        if !e.config.is_empty() && path.ends_with(".toml") && dir_of(path) == snippets_dir(e.config) {
+            e.load_plugins()
+            if !e.msg.is_empty() && e.tone is .Bad { return true }
+        }
         if bad == 0 { e.say("Saved $path", Tone.Good) } else { e.say("Saved $path, $bad ${if bad == 1 { "error" } else { "errors" }}", Tone.Plain) }
         return true
     }
@@ -433,7 +443,7 @@ pub fn Editor.has(e: Editor, c: Command) -> bool {
 /// Whether formatting the file on screen is up to its server, and no one closer can.
 fn Editor.server_formats(e: Editor) -> bool {
     let lang = e.block().lang
-    lang != Lang.Json && lang != Lang.Toml && !e.extra.any({ x => x.cmd.cmd is .Format && x.langs.contains(lang) }) && e.server_that({ s => s.format }) is .Some(_)
+    lang != Lang.Json && lang != Lang.Toml && !e.extra.any({ x => x.cmd.cmd is .Format && e.langs.covers(x.langs, lang, "") }) && e.server_that({ s => s.format }) is .Some(_)
 }
 
 /// Command `i`, counting Venule's own first and then the ones from plugins.
@@ -442,7 +452,7 @@ pub fn Editor.command(e: Editor, i: u64) -> Command { if i < COMMANDS.len { COMM
 pub fn Editor.has_command(e: Editor, i: u64) -> bool {
     if i < COMMANDS.len { return e.has(COMMANDS[i]) }
     let x: view Extra = e.extra[i - COMMANDS.len]
-    x.langs.is_empty() || x.langs.contains(e.block().lang)
+    e.langs.covers(x.langs, e.block().lang, e.bufs[e.at].path)
 }
 
 /// What can follow `typed` in the menu, groups first.

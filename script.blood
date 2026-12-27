@@ -11,7 +11,7 @@ const MOST_FOUND: u64 = 20_000
 
 /// Defines `ven` and what a file can do. The first chunk each machine loads; `main.lua` is the second.
 const PRELUDE: str = r#"
-local host, acts, kept, count, screen, plugin = __host, {}, {}, 0, nil, nil
+local host, acts, kept, count, screen, plugin, width = __host, {}, {}, 0, nil, nil, 80
 __host = nil
 ven = {}
 
@@ -59,9 +59,17 @@ function File:selection() return self.selected end
 function File:edit(list) act({ kind = "edit", path = self.path, version = self.version, changes = changes_of(list) }) end
 
 function ven.file() return screen end
-function ven.edit(by_path)
-  need(by_path, "table", "What ven.edit takes")
-  for path, list in pairs(by_path) do act({ kind = "edit", path = need(path, "string", "The path"), version = seen[path] or "", changes = changes_of(list) }) end
+function ven.width() return width end
+local function edits_of(by_path, what)
+  need(by_path, "table", what)
+  local out = {}
+  for path, list in pairs(by_path) do out[#out + 1] = { kind = "edit", path = need(path, "string", "The path"), version = seen[path] or "", changes = changes_of(list) } end
+  table.sort(out, function(a, b) return a.path < b.path end)
+  return out
+end
+function ven.edit(by_path) for _, x in ipairs(edits_of(by_path, "What ven.edit takes")) do act(x) end end
+function ven.review(title, by_path, done)
+  act({ kind = "review", title = need(title, "string", "The title"), files = edits_of(by_path, "The changes by path"), back = keep(done, "What ven.review calls") })
 end
 function ven.read(path)
   local text, version = host("read", need(path, "string", "The path"))
@@ -93,8 +101,11 @@ function ven.run(command, done)
   local args = {}
   for i, a in ipairs(command) do args[i] = tostring(a) end
   need(args[1], "string", "The program")
-  act({ kind = "run", args = args, output = command.output or "", input = command.input or "", back = keep(done, "What ven.run calls") })
+  local back = keep(done, "What ven.run calls")
+  act({ kind = "run", args = args, output = command.output or "", input = command.input or "", beside = command.beside and "yes" or "", back = back })
+  return back
 end
+function ven.stop(run) act({ kind = "stop", back = need(run, "number", "What ven.run answered") }) end
 function ven.ask(title, done, text) act({ kind = "ask", title = need(title, "string", "The title"), text = text or "", back = keep(need(done, "function", "What ven.ask calls")) }) end
 function ven.pick(title, items, done)
   need(items, "table", "The items")
@@ -106,8 +117,9 @@ end
 
 local function file_of(t) return t and setmetatable(t, File) end
 
-function __call(kind, what, file, now, arg)
+function __call(kind, what, file, now, arg, columns)
   acts = {}
+  width = columns
   screen = file_of(now)
   if not plugin then plugin = need(__main(), "table", "What main.lua returns") end
   if kind == "drop" then kept[what] = nil return acts end
@@ -129,6 +141,8 @@ pub struct Task {
     pub input: str = "",
     /// `show` opens the panel with the output, and `keep` only fills it.
     pub output: str = "",
+    /// It may take long, so it runs beside the others instead of before them.
+    pub beside: bool = false,
     pub asked: bool = false,
     /// For a formatter: the file whose text it gets, and the state of that text.
     pub file: str = "", pub seen: str = "",
@@ -338,7 +352,7 @@ fn Editor.call_plugin(mut e: Editor, p: u64, kind: str, what: lua.Value, at_dir:
     for (k, v) in e.plugins[p].settings { settings.push((k.clone(), from_toml(v))) }
     let .Some(vm) = e.plugins[p].vm.take() else { return }
     let done: Result<lua.Value, str> = provide { Host.Project(dir.clone(), move held, move settings) } {
-        try { .Ok(vm.call_with_host("__call", [word(kind), what.clone(), file, now, arg.clone()])?) } catch { lua.Error { kind: k, message } => .Err(if k is .Limit { "it took too long or too much memory, so it was stopped ($message)" } else { message }) }
+        try { .Ok(vm.call_with_host("__call", [word(kind), what.clone(), file, now, arg.clone(), number(if e.panes.w > 23 { e.panes.w - 3 } else { 80 })])?) } catch { lua.Error { kind: k, message } => .Err(if k is .Limit { "it took too long or too much memory, so it was stopped ($message)" } else { message }) }
     }
     let line: u64 = 0
     if done is .Err(_) { for (chunk, l) in vm.fault() { if chunk == 2 && line == 0 { line = l } } }
@@ -363,7 +377,7 @@ fn Editor.tell(mut e: Editor, name: str, path: str) {
 }
 
 /// Whether a plugin may act now: no code of one runs while you type or choose something.
-fn Editor.at_rest(e: Editor) -> bool { e.mode != Mode.Insert && e.over is .None && e.keys.is_empty() && !e.quit }
+fn Editor.at_rest(e: Editor) -> bool { e.mode != Mode.Insert && e.review is .None && e.parting == Parting.No && e.over is .None && e.keys.is_empty() && !e.quit }
 
 /// Calls the functions that wait. True if there was one.
 pub fn Editor.settle(mut e: Editor) -> bool needs { std.sys.Fs } {
@@ -382,7 +396,7 @@ pub fn Editor.settle(mut e: Editor) -> bool needs { std.sys.Fs } {
             e.quiet = true
             for p in 0..e.plugins.len() {
                 let runs: Vec<str> = []
-                for h in e.plugins[p].hooks { if h.event == x.name && (h.langs.is_empty() || h.langs.contains(lang)) { runs.push(h.run.clone()) } }
+                for h in e.plugins[p].hooks { if h.event == x.name && e.langs.covers(h.langs, lang, x.path) { runs.push(h.run.clone()) } }
                 for r in runs { any = true; e.call_plugin(p, "run", word(r), "", x.path, .Nil) }
             }
             e.quiet = false
@@ -413,23 +427,29 @@ fn patch_of(c: lua.Value) -> Patch {
     Patch { a: Pos { r: r - 1, c: from - 1 }, z: Pos { r: z - 1, c: to - 1 }, put: split_lines(text_in(c, "text")) }
 }
 
+/// Adds what an `edit` asks for to `changes`. Answers what is wrong with it.
+fn Editor.add_edit(mut e: Editor, mut changes: Vec<FileChange>, dir: str, a: lua.Value) -> str needs { std.sys.Fs } {
+    let path = text_in(a, "path")
+    // The file on screen may be anywhere, others have to be in the project.
+    let full = if path.is_empty() { "" } else { full_path(dir, path) }
+    let to = if full.is_empty() { "" } else { e.short_path(full) }
+    if !full.is_empty() && in_project(dir, path) is .None && !e.bufs.any({ b => b.path == to }) { return "$path is outside of the project" }
+    let seen = text_in(a, "version")
+    let i = changes.find_index({ c => c.path == to }) ?? FAR
+    if i == FAR { i = changes.len(); changes.push(FileChange { path: to, seen, patches: [] }) }
+    else if changes[i].seen != seen { return "two changes to $path do not belong together" }
+    for c in items_in(a, "changes") { changes[i].patches.push(patch_of(c)) }
+    ""
+}
+
 fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std.sys.Fs } {
     let name = e.plugins[p].name.clone()
     // The changes first, all of them or none.
     let changes: Vec<FileChange> = []
     for a in acts {
-        let kind = text_in(a, "kind")
-        if kind != "edit" { continue }
-        let path = text_in(a, "path")
-        // The file on screen may be anywhere, others have to be in the project.
-        let full = if path.is_empty() { "" } else { full_path(dir, path) }
-        let to = if full.is_empty() { "" } else { e.short_path(full) }
-        if !full.is_empty() && in_project(dir, path) is .None && !e.bufs.any({ b => b.path == to }) { e.say("Plugin $name: $path is outside of the project", Tone.Bad); return }
-        let seen = text_in(a, "version")
-        let i = changes.find_index({ c => c.path == to }) ?? FAR
-        if i == FAR { i = changes.len(); changes.push(FileChange { path: to, seen, patches: [] }) }
-        else if changes[i].seen != seen { e.say("Plugin $name: two changes to $path do not belong together", Tone.Bad); return }
-        for c in items_in(a, "changes") { changes[i].patches.push(patch_of(c)) }
+        if text_in(a, "kind") != "edit" { continue }
+        let wrong = e.add_edit(mut changes, dir, a)
+        if !wrong.is_empty() { e.say("Plugin $name: $wrong", Tone.Bad); return }
     }
     if !changes.is_empty() {
         let n = changes.len()
@@ -473,7 +493,22 @@ fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std
                 let args: Vec<str> = []
                 for x in items_in(a, "args") { args.push(x.to_str() ?? "") }
                 if !e.plugins[p].programs.contains(args[0]) { e.say("Plugin $name: ${args[0]} is not in its list of programs", Tone.Bad); continue }
-                e.tasks.push(Task { plugin: name.clone(), args, dir: dir.clone(), back: number_in(a, "back"), input: text_in(a, "input"), output: text_in(a, "output") })
+                e.tasks.push(Task { plugin: name.clone(), args, dir: dir.clone(), back: number_in(a, "back"), input: text_in(a, "input"), output: text_in(a, "output"), beside: text_in(a, "beside") == "yes" })
+            },
+            "stop" => {
+                let id = number_in(a, "back")
+                let .Some(i) = e.tasks.find_index({ x => x.plugin == name && x.back == id }) else { e.stops.push((name.clone(), id)); continue }
+                match try e.tasks.remove(i) { .Ok(x) => e.task_done(x, .None, "", "stopped"), .Err(_) => () }
+            },
+            "review" => {
+                let back = number_in(a, "back")
+                // Only one question fits on the screen.
+                if e.over is .Some(_) || e.review is .Some(_) { e.forget(name, back); continue }
+                let list: Vec<FileChange> = []
+                let wrong = ""
+                for x in items_in(a, "files") { if wrong.is_empty() { wrong = e.add_edit(mut list, dir, x) } }
+                if wrong.is_empty() { wrong = e.start_review(text_in(a, "title"), move list, name, dir, back) }
+                if !wrong.is_empty() { e.say("Plugin $name: $wrong, so there is nothing to look at", Tone.Bad); e.forget(name, back) }
             },
             "ask" | "pick" => {
                 // Only one question fits on the screen.
@@ -519,15 +554,15 @@ fn Editor.create_file(mut e: Editor, path: str, text: str) needs { std.sys.Fs } 
 
 // --- Programs ---
 
-/// The next program to start in the background, if none of them runs. One whose output goes to
-/// the panel is handed to the shell instead. Asks before anything runs in a new folder.
-pub fn Editor.next_task(mut e: Editor, busy: bool) -> Option<Task> needs { std.sys.Fs } {
+/// The next program to start in the background. `busy` says that one runs already, and `full`
+/// that there is no room for more of those that run beside it. One whose output goes to the panel is handed to the shell instead. Asks before anything runs in a new folder.
+pub fn Editor.next_task(mut e: Editor, busy: bool, full: bool = false) -> Option<Task> needs { std.sys.Fs } {
     let i: u64 = 0
     while i < e.tasks.len() {
         let t = e.tasks[i].clone()
         match e.may_run(t.dir) {
             .Some(true) => {
-                if t.output.is_empty() && busy { i += 1; continue }
+                if t.output.is_empty() && (if t.beside { full } else { busy }) { i += 1; continue }
                 let _ = try e.tasks.remove(i)
                 if t.output.is_empty() { return .Some(t) }
                 if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); e.forget(t.plugin, t.back); continue }
