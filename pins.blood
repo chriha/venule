@@ -1,0 +1,89 @@
+/// Pinned files: the few that matter now, each one number away after Space. A number stays with
+/// its file until it is taken away.
+namespace venule
+
+/// A file with a number, and where the cursor was in it. Without a path the number is free.
+pub struct Pin { pub path: str = "", pub at: Pos = Pos { r: 0, c: 0 } }
+
+pub const MOST_PINS: u64 = 9
+
+/// The number of the file `path`, or 0.
+pub fn Editor.pin_of(e: Editor, path: str) -> u64 {
+    if path.is_empty() { return 0 }
+    if e.pins.find_index({ p => p.path == path }) is .Some(i) { i + 1 } else { 0 }
+}
+
+/// Gives the file on screen number `n`. With 0 it gets the first free one, or loses its number.
+pub fn Editor.pin(mut e: Editor, n: u64) needs { std.sys.Fs } {
+    let b: view Buffer = e.bufs[e.at]
+    let new = Pin { path: b.path.clone(), at: b.cur }
+    if new.path.is_empty() { e.say("Save this file first, so that a pin can lead back to it", Tone.Bad); return }
+    let had = e.pin_of(new.path)
+    let to = n
+    let name = name_of(new.path)
+    if n == 0 {
+        if had > 0 {
+            e.pins[had - 1] = Pin {}
+            e.keep_pins()
+            e.say("$name is not pinned any more", Tone.Plain)
+            return
+        }
+        to = (e.pins.find_index({ p => p.path.is_empty() }) ?? e.pins.len()) + 1
+        if to > MOST_PINS { e.say("All $MOST_PINS pins are taken. Space f 1 to 9 replaces one", Tone.Plain); return }
+    }
+    while e.pins.len() < to { e.pins.push(Pin {}) }
+    // The file that had the number gets the old one of this.
+    let other = e.pins[to - 1].clone()
+    if had > 0 { e.pins[had - 1] = other.clone() }
+    e.pins[to - 1] = move new
+    e.keep_pins()
+    e.say("Space $to opens $name now${if had == 0 && !other.path.is_empty() && n > 0 && other.path != e.pins[to - 1].path { ", ${name_of(other.path)} is not pinned any more" } else { "" }}", Tone.Plain)
+}
+
+fn Editor.keep_pins(mut e: Editor) needs { std.sys.Fs } {
+    while !e.pins.is_empty() && e.pins[e.pins.len() - 1].path.is_empty() { let _ = try e.pins.pop() }
+    e.pins_new = true
+    e.save_session()
+}
+
+/// Goes to pinned file `n`, to where the cursor was in it.
+pub fn Editor.go_pin(mut e: Editor, n: u64) needs { std.sys.Fs } {
+    let p = e.pins.get_cloned(n - 1) ?? Pin {}
+    if p.path.is_empty() { e.say("Nothing is pinned as $n. Space f $n pins this file", Tone.Plain); return }
+    if e.bufs[e.at].path == p.path { return }
+    let known = e.bufs.any({ b => b.path == p.path })
+    if !known && stamp_of(p.path) is .None { e.say("${p.path} does not exist any more", Tone.Bad); return }
+    e.leave_mark()
+    if e.open(p.path) && !known { e.land(p.at) }
+}
+
+/// Remembers where the cursor is in file `i`, if it is pinned.
+fn Editor.follow_pin(mut e: Editor, i: u64) {
+    let n = e.pin_of(e.bufs[i].path)
+    let at = e.bufs[i].cur
+    if n > 0 { e.pins[n - 1].at = at }
+}
+
+/// The pins as entries of the Space menu, each with the name of its file.
+fn Editor.pin_items(e: Editor) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    for i in 0..e.pins.len() {
+        let path = e.pins[i].path.clone()
+        if path.is_empty() { continue }
+        let name = name_of(path)
+        // Two with the same name need their folders, too.
+        let same = e.pins.filter({ p => name_of(p.path) == name }).len() > 1
+        let label = if same && path.len() > name.len() { "${name_of(dir_of(path))}/$name" } else { name }
+        out.push(MenuItem { key: "${i + 1}", label: shorten_front(label, 28), group: false })
+    }
+    out
+}
+
+/// `1` to `9` go to a pinned file, and `f1` to `f9` pin this one.
+fn pin_command(typed: str) -> Option<Cmd> {
+    let put = typed.starts_with("f")
+    let k = if put { typed[1..typed.len()].clone() } else { typed.clone() }
+    if k.len() != 1 || k.byte(0) < '1' || k.byte(0) > '9' { return .None }
+    let n = (k.byte(0) - '0').to_u64()
+    .Some(if put { Cmd.Pin { n } } else { Cmd.GoPin { n } })
+}

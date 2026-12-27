@@ -11,6 +11,12 @@ pub enum Cmd {
     /// Back to before the last `n` jumps, or forward again.
     Hop { forward: bool, n: u64 },
     Marks, Mark { k: str, line: bool },
+    /// Pins this file as number `n`, or opens the file that is pinned as `n`.
+    Pin { n: u64 }, GoPin { n: u64 },
+    /// The undo history, and one state in it.
+    Past, State { ver: u64 },
+    /// The files and panes of the last time.
+    Reopen,
     Rename, Fixes, Outline,
     ServerStart, ServerStop, ServerLog,
     Files, Grep, GrepHere, Commands, Buffers, Problems, Tree, Edit { path: str },
@@ -45,7 +51,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// `keys` is what the shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 105] = [
+pub const COMMANDS: [Command; 109] = [
     Command { title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -53,6 +59,8 @@ pub const COMMANDS: [Command; 105] = [
     Command { title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
     Command { title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
     Command { title: "Close file", cmd: Cmd.Close, ex: "bd", keys: "Space f x", menu: "fx", hint: "close" },
+    Command { title: "Pin file, or take its pin away", cmd: Cmd.Pin { n: 0 }, ex: "pin", keys: "Space f i", menu: "fi", hint: "pin, or not any more" },
+    Command { title: "Reopen the files and panes of the last time", cmd: Cmd.Reopen, ex: "session", keys: "Space f r", menu: "fr", hint: "reopen last session" },
     Command { title: "Split into left and right", cmd: Cmd.Pane { k: "v", n: 0 }, ex: "vs", keys: "Ctrl w v", menu: "wv", hint: "split left, right" },
     Command { title: "Split into top and bottom", cmd: Cmd.Pane { k: "s", n: 0 }, ex: "sp", keys: "Ctrl w s", menu: "ws", hint: "split top, bottom" },
     Command { title: "New file in a new pane", cmd: Cmd.Pane { k: "n", n: 0 }, ex: "new", keys: "Ctrl w n", menu: "wn", hint: "new file" },
@@ -107,6 +115,7 @@ pub const COMMANDS: [Command; 105] = [
     Command { title: "Search in all files for the word here", cmd: Cmd.GrepHere, keys: "Space *", menu: "*", hint: "search for this word" },
     Command { title: "Show problems in open files", cmd: Cmd.Problems, ex: "problems", keys: "Space d", menu: "d", hint: "problems" },
     Command { title: "Show file tree", cmd: Cmd.Tree, ex: "tree", keys: "Space e", menu: "e", hint: "file tree" },
+    Command { title: "Jump to text on the screen", cmd: Cmd.Keys { keys: "gs" }, keys: "g s", menu: "j", hint: "jump to text" },
     Command { title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
     Command { title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
     Command { title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
@@ -131,6 +140,7 @@ pub const COMMANDS: [Command; 105] = [
     Command { title: "Next change since the last commit", cmd: Cmd.Keys { keys: "]h" }, keys: "] h" },
     Command { title: "Previous change since the last commit", cmd: Cmd.Keys { keys: "[h" }, keys: "[ h" },
     Command { title: "Undo", cmd: Cmd.Keys { keys: "u" }, keys: "u" },
+    Command { title: "Undo history", cmd: Cmd.Past, ex: "undolist", keys: "Space u", menu: "u", hint: "undo history" },
     Command { title: "Redo", cmd: Cmd.Press { key: "C-r" }, keys: "Ctrl r" },
     Command { title: "Repeat last change", cmd: Cmd.Keys { keys: "." }, keys: "." },
     Command { title: "Delete line", cmd: Cmd.Keys { keys: "dd" }, keys: "d d" },
@@ -206,6 +216,11 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Hop { forward, n } => e.go_jump(forward, n),
         .Marks => e.list_marks(),
         .Mark { k, line } => e.go_mark(k, line),
+        .Pin { n } => e.pin(n),
+        .GoPin { n } => e.go_pin(n),
+        .Past => e.open_past(),
+        .State { ver } => e.go_past(ver),
+        .Reopen => e.reopen_here(),
         .ServerStart => e.start_servers(),
         .ServerStop => e.stop_servers(),
         .ServerLog => e.show_log(),
@@ -364,6 +379,7 @@ fn Editor.close(mut e: Editor, force: bool) {
     let i = e.at
     if e.bufs[i].dirty() && !force { e.part(Parting.File); return }
     e.keep_marks(i)
+    e.follow_pin(i)
     if e.other_files().is_empty() { e.only_pane() }
     else {
         while !e.bufs[i].rests.is_empty() { let id = e.bufs[i].rests[0].pane; e.drop_pane(id) }
@@ -464,6 +480,7 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
             if e.menu_items(key).is_empty() { continue }
             out.push(MenuItem { key: key.clone(), label: if key == "a" { "${e.langs.name(kind)} actions" } else { name.clone() }, group: true })
         }
+        for x in e.pin_items() { out.push(x.clone()) }
     }
     for c in COMMANDS {
         if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has(c) { continue }
@@ -474,13 +491,14 @@ pub fn Editor.menu_items(e: Editor, typed: str) -> Vec<MenuItem> {
         if c.menu.len() != typed.len() + 1 || !c.menu.starts_with(typed) || !e.has_command(COMMANDS.len + i) { continue }
         out.push(MenuItem { key: c.menu[typed.len()..c.menu.len()].clone(), label: c.hint.clone(), group: false })
     }
+    if typed == "f" { out.push(MenuItem { key: "1 to $MOST_PINS", label: "pin as this number", group: false }) }
     out
 }
 
 pub fn Editor.menu_command(e: Editor, typed: str) -> Option<Cmd> {
     for c in COMMANDS { if c.menu == typed && !typed.is_empty() && e.has(c) { return .Some(c.cmd.clone()) } }
     for i in 0..e.extra.len() { if e.extra[i].cmd.menu == typed && !typed.is_empty() && e.has_command(COMMANDS.len + i) { return .Some(e.extra[i].cmd.cmd.clone()) } }
-    .None
+    pin_command(typed)
 }
 
 // --- Actions for a kind of text ---

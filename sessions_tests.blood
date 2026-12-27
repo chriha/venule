@@ -1,0 +1,108 @@
+/// Pins, and what stays from one time to the next.
+namespace venule
+
+/// An editor as it starts in the same folder again.
+fn again(args: bool) -> Editor needs { std.sys.Fs } {
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.state = "/state"
+    e.load_pins()
+    if !args { e.keeps = true; let _ = e.reopen() }
+    e
+}
+
+fn put_file(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) }
+
+fn three_files() needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all("x"); put_file("a.txt", std.text.repeat("aaaa\n", 50)); put_file("b.txt", "one\ntwo\nthree\n"); put_file("x/b.txt", "x\n") }
+
+test "pins" {
+    provide { std.sys.MemFs } {
+        three_files()
+        let e = again(false)
+        typing(mut e, " fi")
+        assert e.msg.starts_with("Save this file first") && e.pins.is_empty()
+        typing(mut e, ":e a.txt<Enter>9G fi:e b.txt<Enter> fi:e x/b.txt<Enter> f5")
+        assert e.pin_of("a.txt") == 1 && e.pin_of("b.txt") == 2 && e.pin_of("x/b.txt") == 5
+        let menu: Vec<str> = []
+        for x in e.menu_items("") { if x.key < "a" && x.key >= "1" { menu.push("${x.key} ${x.label}") } }
+        same("menu", std.text.join(menu, ", "), "1 a.txt, 2 b.txt, 5 x/b.txt")
+        typing(mut e, " 1")
+        assert e.bufs[e.at].path == "a.txt" && e.bufs[e.at].cur.r == 8
+        typing(mut e, " 3")
+        same("free", e.msg, "Nothing is pinned as 3. Space f 3 pins this file")
+        // They trade places.
+        typing(mut e, " f2")
+        assert e.pin_of("a.txt") == 2 && e.pin_of("b.txt") == 1
+        typing(mut e, " fi")
+        assert e.pin_of("a.txt") == 0
+        // A closed file opens where it was, also the next time.
+        typing(mut e, " f2 1jj:bd<Enter>")
+        assert !e.bufs.any({ b => b.path == "b.txt" })
+        typing(mut e, " 1")
+        assert e.bufs[e.at].path == "b.txt" && e.bufs[e.at].cur.r == 2
+        let e = again(true)
+        typing(mut e, " 2")
+        assert e.bufs.len() == 1 && e.bufs[0].path == "a.txt"
+        let _ = try std.sys.Fs.remove("b.txt")
+        typing(mut e, " 1")
+        same("gone", e.msg, "b.txt does not exist any more")
+    }
+}
+
+test "files and panes come back" {
+    provide { std.sys.MemFs } {
+        three_files()
+        let e = again(false)
+        assert e.bufs[0].path.is_empty()
+        typing(mut e, ":e a.txt<Enter>5G:vs b.txt<Enter>jl<C-w>s:e x/b.txt<Enter><C-w>l<C-w>s9G<C-w>10+")
+        let (names, sizes) = (pane_names(e), pane_sizes(e, 80, 22))
+        e.save_session()
+        let e = again(false)
+        same("panes", pane_names(e), names)
+        same("sizes", pane_sizes(e, 80, 22), sizes)
+        same("told", e.msg, "3 files from the last time")
+        assert e.bufs.len() == 3
+        let g = terminal.new_grid(80, 24)
+        draw(mut e, mut g)
+        // Panes and jumps go on as usual.
+        typing(mut e, "<C-w>k<C-w>v<C-w>o")
+        assert !e.is_split()
+        // One that was started with a file leaves all that alone.
+        let e = again(true)
+        assert e.open("x/b.txt")
+        e.save_session()
+        let e = again(false)
+        same("panes later", pane_names(e), names)
+        // A file that is gone takes its panes along.
+        let _ = try std.sys.Fs.remove("a.txt")
+        let e = again(false)
+        same("left", pane_names(e), "*x/b.txt:1 b.txt:2".replace("x/", ""))
+        typing(mut e, " fx fx")
+        e.save_session()
+        let e = again(false)
+        assert e.bufs.len() == 1 && e.bufs[0].path.is_empty()
+    }
+}
+
+test "a session by hand, broken files and long folder names" {
+    provide { std.sys.MemFs } {
+        three_files()
+        let e = again(false)
+        typing(mut e, ":e a.txt<Enter>:sp b.txt<Enter>:new<Enter>")
+        e.save_session()
+        let e = again(true)
+        assert e.open("x/b.txt")
+        typing(mut e, "x fr")
+        assert e.keeps && e.bufs.len() == 3 && e.bufs.any({ b => b.dirty() }) && e.pane_list().len() == 2
+        let file = session_file("/state", e.here())
+        assert std.sys.Fs.exists(file)?
+        for text in ["", "{", "[]", "{\"folder\":\"/\",\"files\":3}"] {
+            put_file(file, text)
+            let e = again(false)
+            assert e.bufs.len() == 1 && e.pins.is_empty()
+            typing(mut e, " fr")
+            same("none", e.msg, "Nothing is known from an earlier time in this folder")
+        }
+        assert session_file("/s", std.text.repeat("/abcdefgh", 60)).len() < 230
+        assert state_dir("", "/h") == "/h/.local/state/venule" && state_dir("/x", "/h") == "/x/venule" && state_dir("", "") == ""
+    }
+}

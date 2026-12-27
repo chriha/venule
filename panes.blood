@@ -425,9 +425,11 @@ fn draw_resting(mut g: terminal.Grid, mut e: Editor, id: u64, p: Box, hue: u32, 
     e.bufs[i].follow(area.w, area.h, false, e.set)
     e.bufs[i].know_states(e.langs, e.bufs[i].top + area.h)
     if i != home { e.bufs[i].check(false, false); e.git_compare() }
+    let pale = e.labelling(id)
     let b: view Buffer = e.bufs[i]
-    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, found: if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: Pos { r: FAR, c: 0 }, curly: e.curly }, t)
+    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, found: if pale { e.label_hits(id) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: Pos { r: FAR, c: 0 }, pale, curly: e.curly }, t)
     draw_marks(mut g, e, area, t)
+    draw_labels(mut g, e, b, id, area, t)
     draw_pane_name(mut g, e, i, p, false, hue, t)
     e.bufs[i].lull(was)
     e.git_turn(home)

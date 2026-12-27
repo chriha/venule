@@ -303,7 +303,7 @@ fn Editor.fill_alike(mut e: Editor, mut s: Snip, k: u64) {
         if j == k || s.gaps[j].n != s.gaps[k].n || s.holds(j, k) || s.holds(k, j) { continue }
         let g = s.gaps[j]
         if e.bufs[i].between(g.a, g.z) == text { continue }
-        e.bufs[i].replace(g.a, g.z, text)
+        e.swap(g.a, g.z, text)
         let new = place_in(text, text.len(), g.a)
         if j < k { let cur = pushed(e.bufs[i].cur, g.z, new); e.bufs[i].cur = cur }
         s.resized(j, new)
@@ -316,7 +316,7 @@ fn Editor.grow(mut e: Editor, text: str, a: Pos, z: Pos) {
     let l: view str = e.bufs[i].lines[a.r]
     let ind = l[0..std.num.min(indent_of(l), a.c)].clone()
     let body = read_body(fit_lines(text, ind, e.bufs[i].unit), e.bufs[i].path)
-    e.bufs[i].replace(a, z, body.text)
+    e.swap(a, z, body.text)
     let end = place_in(body.text, body.text.len(), a)
     e.go(end)
     e.names = .None
@@ -419,7 +419,7 @@ fn Editor.snip_key(mut e: Editor, k: str) -> bool {
     let cuts = k == "BS" || k == "Del" || k == "C-w" || k == "C-u"
     if !here || !(cuts || k == "Enter" || is_text(k)) { return false }
     let i = e.at
-    e.bufs[i].replace(g.a, g.z, "")
+    e.swap(g.a, g.z, "")
     e.go(g.a)
     e.set_want()
     if g.a.r != g.z.r { e.leaving = 0 }

@@ -511,7 +511,7 @@ fn Editor.edit_above(mut e: Editor, more: Vec<(Pos, Pos, str)>) {
         let cur = e.bufs[i].cur
         if z.r > cur.r || (z.r == cur.r && z.c > 0) { continue }
         let n = e.bufs[i].lines.len()
-        e.bufs[i].replace(a, z, text)
+        e.swap(a, z, text)
         e.go(Pos { r: cur.r + e.bufs[i].lines.len() - n, c: cur.c })
         e.lower_snip(e.bufs[i].lines.len() - n)
     }

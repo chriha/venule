@@ -1,0 +1,59 @@
+/// Jumping to labels.
+namespace venule
+
+/// The label of the match at `at` after typing `keys`, which end before a label.
+fn label_at(e: Editor, r: u64, c: u64) -> str {
+    if e.labels is .Some(x) { for l in x.list { if l.at == (Pos { r, c }) { return l.key.clone() } } }
+    "none"
+}
+
+test "a label leads to its match" {
+    expect("one two\nthree two\nfour", "gstwax", "one wo\nthree two\nfour")
+    expect("one two\nthree two\nfour", "gstwsx", "one two\nthree wo\nfour")
+    expect("one two\nthree two\nfour", "gstw<Enter>x", "one wo\nthree two\nfour")
+    // Backwards, and case only counts with a capital.
+    expect("Two\none two", "j$$gsTwax", "wo\none two")
+    expect("Two\none", "jgstwax", "wo\none")
+    // `r` goes on with "three", so it is no label. Letters without a match change nothing.
+    expect("a\nthree\ntx", "gsthzzax", "a\nhree\ntx")
+    expect("a\nthree\ntx", "gstxz<BS><BS>thax", "a\nhree\ntx")
+    expect("a b", "gsb<Esc>x", " b")
+    expect("a b", "gs<BS>x", " b")
+    expect("a b\nc", " jcax", "a b\n")
+}
+
+test "labels after an operator, in a selection, with u and ." {
+    expect("one two three", "dgstha", "three")
+    expect("one two three", "$$dgstwa", "one e")
+    expect("a, b, c, d", "dgs, <BS><Enter>.", ", c, d")
+    expect("one two three", "cgsthax <Esc>u", "one two three")
+    expect("one two three", "vgsthad", "hree")
+    expect("one two three", "ygsthaP", "one two one two three")
+    expect("one two three", "ysgstha)", "(one two) three")
+    // Nothing left to repeat on, and then the typed text is not run as commands.
+    expect("a-b", "cgsbax<Esc>.", "xb")
+    expect("a,b\nxx", "ct,ddd<Esc>j.", "ddd,b\nxx")
+}
+
+test "labels in other panes" {
+    provide { std.sys.MemFs } {
+        let e = with_panes()
+        typing(mut e, "5G:vs b.txt<Enter>")
+        typing(mut e, "gsth")
+        let g = terminal.new_grid(80, 24)
+        draw(mut e, mut g)
+        assert label_at(e, 2, 0) == "a"
+        std.test.assert_eq_str("drawn after the match", row_of(g, 2)[0..12], "   2  thaee ")
+        typing(mut e, "<Esc>gsaaa")
+        let to = if e.labels is .Some(x) { x.list[0].key.clone() } else { "" }
+        e.key(to)
+        assert name_of(e.bufs[e.at].path) == "a.txt" && e.labels is .None
+        typing(mut e, "<C-o>")
+        assert e.bufs[e.at].cur.r == 4
+        // An operator stays in its own text.
+        typing(mut e, "dgsth")
+        assert e.labels is .None && e.op == "d" && e.bufs[e.at].lines.len() == 50
+        typing(mut e, "<Esc>")
+        assert e.labels is .None
+    }
+}

@@ -1,0 +1,121 @@
+/// The undo history.
+namespace venule
+
+/// The states, the newest first: `*` for the one the text is in, `~` for one that `u` and
+/// `Ctrl r` do not reach, then the first line that changed.
+fn past_of(e: Editor, q: str) -> str {
+    let out: Vec<str> = []
+    let b: view Buffer = e.bufs[e.at]
+    for s in b.states(q) { out.push("${if s.ver == b.ver { "*" } else if s.off { "~" } else { "" }}${if s.when == 0 { "opened" } else { s.text }}+${s.add}-${s.del}") }
+    std.text.join(out, " ")
+}
+
+fn lines_of(e: Editor) -> str { std.text.join(e.bufs[e.at].lines, "|") }
+
+test "states that undoing and typing left behind stay reachable" {
+    provide { std.sys.MemFs } {
+        let e = after("a", "ob<Esc>oc<Esc>uod<Esc>")
+        std.test.assert_eq_str("text", lines_of(e), "a|b|d")
+        std.test.assert_eq_str("states", past_of(e, ""), "*d+1-0 ~c+1-0 b+1-0 opened+0-0")
+        let list = e.bufs[0].states("")
+        let (d, c, b, a) = (list[0].ver, list[1].ver, list[2].ver, list[3].ver)
+        for (ver, want) in [(c, "a|b|c"), (a, "a"), (d, "a|b|d"), (b, "a|b"), (c, "a|b|c"), (d, "a|b|d")] {
+            e.go_past(ver)
+            std.test.assert_eq_str("state $ver", lines_of(e), want)
+            assert e.bufs[0].states("").len() == 4
+        }
+        // A branch on a branch.
+        e.go_past(c)
+        for k in typed("uuox<Esc>oy<Esc>") { e.key(k) }
+        std.test.assert_eq_str("text", lines_of(e), "a|x|y")
+        e.go_past(d)
+        std.test.assert_eq_str("text", lines_of(e), "a|b|d")
+        std.test.assert_eq_str("states", past_of(e, ""), "~y+1-0 ~x+1-0 *d+1-0 ~c+1-0 b+1-0 opened+0-0")
+        for k in typed("uu") { e.key(k) }
+        std.test.assert_eq_str("u from there", lines_of(e), "a")
+        assert !e.bufs[0].go_state(999)
+    }
+}
+
+test "the panel with the undo history" {
+    provide { std.sys.MemFs } {
+        let e = after("one\ntwo", " u")
+        assert e.over is .None && e.msg == "Nothing has changed in this file yet"
+        e.now = 1_000_000
+        for k in typed("ddihello <Esc>x") { e.key(k) }
+        e.now += 300
+        for k in typed(" u") { e.key(k) }
+        assert e.over is .Some(_)
+        for w in [40u64, 120] { let g = terminal.new_grid(w, 30); draw(mut e, mut g) }
+        let g = terminal.new_grid(120, 30)
+        draw(mut e, mut g)
+        assert row_of(g, 27).contains("●   5 minutes ago") && row_of(g, 27).contains("now") && row_of(g, 24).contains("as it was opened")
+        for k in typed("one") { e.key(k) }
+        std.test.assert_eq_str("found", past_of(e, "one"), "one+0-1")
+        for k in typed("<Enter>") { e.key(k) }
+        std.test.assert_eq_str("text", lines_of(e), "two")
+        for k in typed(" u<Up><Enter>") { e.key(k) }
+        std.test.assert_eq_str("text", lines_of(e), "one|two")
+        assert e.msg == "The text as it was opened" && !e.bufs[0].dirty()
+    }
+}
+
+/// Any walk through the states gives each its own text again.
+test "every state keeps its text" (seed: u64) {
+    provide { std.sys.MemFs } {
+        let e = after("a\nb\nc", "")
+        let s = seed + 11
+        let seen: Vec<(u64, str)> = [(0, lines_of(e))]
+        for i in 0..120u64 {
+            s = (s * 1_103_515_245 + 12_345) & 0x7fff_ffff
+            let n = (s >> 8) % 8
+            if n < 3 { e.key("u") } else if n == 3 { e.key("C-r") } else if n == 4 { let to = seen[(s >> 12) % seen.len()].0; e.go_past(to) }
+            else { for k in typed(["ix$i<Esc>", "yyp", "dd"][n - 5]) { e.key(k) } }
+            let b: view Buffer = e.bufs[0]
+            let now = lines_of(e)
+            if seen.find_index({ x => x.0 == b.ver }) is .Some(j) { std.test.assert_eq_str("state ${b.ver}", now, seen[j].1) } else { seen.push((b.ver, now)) }
+        }
+        for (ver, text) in seen { e.go_past(ver); std.test.assert_eq_str("state $ver at the end", lines_of(e), text) }
+    }
+}
+
+test "the edits of a step come to one change" {
+    provide { std.sys.MemFs } {
+        for (text, keys, want) in [("a", "o{<Enter>y<Esc>", "{+3-0"), ("a\nb\nc", ":%s/$$/x/<Enter>", "ax+3-3"), ("a\nb\nc\nd\ne", "ix<Down><Down><Down>y<Esc>", "dy+1-1"),
+            ("a", "ox<Enter>y<BS><BS><BS><BS><Esc>", "+0-0")] {
+            let e = after(text, keys)
+            same("net of $keys", "${e.bufs[0].states("")[0].text}+${e.bufs[0].states("")[0].add}-${e.bufs[0].states("")[0].del}", want)
+        }
+    }
+}
+
+/// The text before a step, changed by what `net` says, is the text after it.
+test "what a step comes to is what it did" (seed: u64) {
+    provide { std.sys.MemFs } {
+        let s = seed + 5
+        for _ in 0..30u64 {
+            let e = after("a\nb\nc\nd\ne\nf\ng", "")
+            let b = e.bufs[0].clone()
+            let was = b.lines.clone()
+            b.begin()
+            for i in 0..12u64 {
+                s = (s * 1_103_515_245 + 12_345) & 0x7fff_ffff
+                let at = (s >> 8) % (b.lines.len() + 1)
+                let del = std.num.min((s >> 14) % 4, b.lines.len() - at)
+                let put: Vec<str> = []
+                for k in 0..(s >> 18) % 4 { put.push("$i.$k") }
+                b.splice(at, del, move put)
+            }
+            let list = b.undo[b.undo.len() - 1].net()
+            let k = list.len()
+            // From the bottom, so that the places of the others stay.
+            let now = b.lines.clone()
+            while k > 0 {
+                k -= 1
+                for i in 0..list[k].new.len() { same("new line", now[list[k].at + i], list[k].new[i]) }
+                let _ = swap_lines(mut now, list[k].at, list[k].new.len(), list[k].old)
+            }
+            same("before", std.text.join(now, "|"), std.text.join(was, "|"))
+        }
+    }
+}

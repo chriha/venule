@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Past }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -111,11 +111,18 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         Kind.Grep => e.grep_for(o.q),
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
         Kind.Branches => { o.total = e.git.branches.len(); o.items = e.find_branches(o.q) },
+        Kind.Past => {
+            let list = e.bufs[e.at].states(o.q)
+            o.total = if o.q.is_empty() { list.len() } else { o.total }
+            for s in list { o.items.push(Item { title: s.text.clone(), cmd: Cmd.State { ver: s.ver } }) }
+            e.states = move list
+        },
         Kind.Places => { o.total = e.places.len(); o.items = e.fit_places(o.q) },
         Kind.Commands => { o.total = COMMANDS.len + e.extra.len(); o.items = e.find_commands(o.q) },
     }
     // The first branch is the one that is checked out already.
     o.sel = if o.kind == Kind.Branches && o.q.is_empty() && o.items.len() > 1 { 1 } else { 0 }
+    if o.kind == Kind.Past && o.q.is_empty() { let ver = e.bufs[e.at].ver; o.sel = e.states.find_index({ s => s.ver == ver }) ?? 0 }
     o.top = 0
     e.over = .Some(move o)
     e.load_preview()
@@ -299,7 +306,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == (if b.title.is_empty() { "[no name]" } else { b.title })) }) is .Some(j) { e.leave_mark(); e.at = j }
         return
     }
-    if o.kind != Kind.Commands && o.kind != Kind.Branches { e.leave_mark() }
+    if o.kind != Kind.Commands && o.kind != Kind.Branches && o.kind != Kind.Past { e.leave_mark() }
     e.run(cmd)
     if e.quit { return }
     e.clamp()

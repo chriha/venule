@@ -16,6 +16,8 @@ pub struct Step {
     pub edits: Vec<Edit>, pub before: Pos, pub ver: u64,
     /// Steps in several files that belong together have the same number, others 0.
     pub group: u64 = 0,
+    /// Seconds since 1970, or 0 until `Editor.date_steps` has seen it.
+    pub when: u64 = 0,
 }
 
 pub struct Buffer {
@@ -34,6 +36,8 @@ pub struct Buffer {
     pub left: u64 = 0,
     pub undo: Vec<Step> = [],
     pub redo: Vec<Step> = [],
+    /// What was undone before something else was typed.
+    pub limbs: Vec<Limb> = [],
     /// Which state of the text this is; `saved` is the state on disk.
     pub ver: u64 = 0,
     pub saved: u64 = 0,
@@ -182,7 +186,7 @@ priv fn swap_lines(mut lines: Vec<str>, at: u64, del: u64, put: Vec<str>) -> Vec
 /// The only way the text changes: replaces `del` lines from `at` with `put`.
 pub fn Buffer.splice(mut b: Buffer, at: u64, del: u64, move put: Vec<str>) {
     if b.undo.is_empty() { b.begin() }
-    b.redo.clear()
+    b.keep_undone()
     // A file always has a line, and undo has to know about it.
     if put.is_empty() && del == b.lines.len() { put.push("") }
     b.touch(at, del)

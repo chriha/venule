@@ -157,3 +157,24 @@ test "random keys never break a snippet or undo" {
         }
     }
 }
+
+test "brackets close in and around a snippet" {
+    // The other gap changes the line after the bracket that was added.
+    grown("", "idup<Tab>f(x)<Tab>!<Esc>", "f(x) = \"f(x)\";!")
+    grown("", "idup<Tab>f([a<BS><BS>b)<Tab><Esc>", "f(b) = \"f(b)\";")
+    grown("", "iboth<Tab>a<Tab>(b)<STab>[c]<Esc>", "[c](b)-[c]")
+    // One around the snippet is still typed over behind it.
+    grown("", "i(dup<Tab>a<Tab>)<Esc>", "(a = \"a\";)")
+    grown("", "i(both<Tab>x<Tab>y<Tab>)<Esc>", "(xy-x)")
+    grown("", "imulti<Tab>f(<Enter>1<Esc>", "a(f(\n  1\n))\nb(f(\n  1\n))")
+}
+
+test "an import above keeps the bracket" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("x.json", "a\nb"))
+        for k in typed("ji(x") { e.key(k) }
+        e.edit_above([(Pos { r: 0, c: 0 }, Pos { r: 0, c: 0 }, "new\n")])
+        e.key(")")
+        assert e.bufs[0].to_text() == "new\na\n(x)b"
+    }
+}
