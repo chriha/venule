@@ -55,6 +55,7 @@ indent_start = ["@if"]
 [[language]]
 name = "page"
 files = ["*.page.code"]
+indent = 4
 [[server]]
 name = "one"
 program = "one-ls"
@@ -201,5 +202,15 @@ test "code blocks and indentation use a plugin's language" {
         assert e.open("/x.code")
         for k in typed("S@if (x)<Enter>y<Esc>") { e.key(k) }
         assert e.bufs[e.at].lines[1] == "  y"
+    }
+}
+
+test "a language says how far to indent a file without indentation" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("")
+        let _ = try std.sys.write_text("/y.page.code", "a\n  b\n")
+        assert e.open("/x.page.code") && e.bufs[e.at].unit == "    "
+        assert e.open("/y.page.code") && e.bufs[e.at].unit == "  "
+        assert e.open("/x.code") && e.bufs[e.at].unit == "  "
     }
 }

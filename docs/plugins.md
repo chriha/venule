@@ -73,7 +73,7 @@ root = ["composer.json"]
 
 | Table | Keys |
 | --- | --- |
-| `[[language]]` | `name`, `files` (`"*.php"` or a whole name), `syntax`, `ink` (its colour in the status line), `comment` (`"//"`, or `"<!-- -->"` for two sides), `indent_end` and `indent_start` (a line that ends or starts with one of these indents the next) |
+| `[[language]]` | `name`, `files` (`"*.php"` or a whole name), `syntax`, `ink` (its colour in the status line), `comment` (`"//"`, or `"<!-- -->"` for two sides), `indent_end` and `indent_start` (a line that ends or starts with one of these indents the next), `indent` (a number of spaces, or `"tab"`, for a file in which no line is indented yet; two spaces without it) |
 | `[[server]]` | `name`, `program`, `args`, `languages` (`{ php = "php" }`: Venule's name, then the server's), `root`, `options`, `settings`, `install` (shown if the program is missing) |
 | `[[formatter]]` | `program`, `args`, `languages`, `config`. It gets the text as input and prints it formatted. `{file}` in `args` is the path. It is used if the project has one of the files in `config` |
 | `[[command]]` | `title`, `run` (a function in `main.lua`), `name` (for `:name`), `menu` (the keys after `Space`, such as `"at"`), `hint` (the label there), `languages` (none means everywhere) |

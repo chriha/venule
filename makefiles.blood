@@ -25,11 +25,13 @@ fn is_makefile(name: str) -> bool {
     n == "makefile" || n == "gnumakefile" || n.starts_with("makefile.") || n.ends_with(".mk") || n.ends_with(".mak")
 }
 
-/// Changes the language. Makefiles need tabs, whatever their first lines look like.
-pub fn Buffer.speak(mut b: Buffer, lang: Lang) {
+/// Changes the language. Makefiles need tabs, whatever their first lines look like. In others the
+/// language only has a say while no line is indented.
+pub fn Buffer.speak(mut b: Buffer, x: Langs, lang: Lang) {
     b.lang = lang
     b.states.clear()
     if lang == MAKE { b.unit = "\t" }
+    else if x.def(lang) is .Some(d) { if !d.unit.is_empty() { b.unit = unit_in(b.lines) ?? d.unit.clone() } }
 }
 
 @derive(Copy, Eq)
