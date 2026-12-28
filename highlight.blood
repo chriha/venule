@@ -5,10 +5,10 @@ namespace venule
 
 @derive(Copy, Eq, Show)
 pub enum Lang { Text, Json, Toml, Yaml, Markdown,
-    /// Lua, Bash or a language from a plugin, by its place in `Langs`.
+    /// Lua, Bash, Makefiles or a language from a plugin, by its place in `Langs`.
     Plug { n: u32 } }
 
-/// Lua, Bash or a language that a plugin adds.
+/// Lua, Bash, Makefiles or a language that a plugin adds.
 pub struct LangDef {
     pub name: str,
     /// Endings (`.php`) or whole names (`artisan`).
@@ -45,7 +45,7 @@ pub fn Langs.of(x: Langs, path: str) -> Lang {
 /// `text` as a file in the language of `path`.
 pub fn Langs.buffer(x: Langs, path: str, text: str) -> Buffer {
     let b = Buffer.from_text(path, text)
-    b.lang = x.of_text(path, b.lines[0])
+    b.speak(x.of_text(path, b.lines[0]))
     b
 }
 
@@ -101,6 +101,7 @@ pub fn lang_of(path: str) -> Lang {
         ".luacheckrc" => return LUA,
         _ => (),
     }
+    if is_makefile(name) { return MAKE }
     let dot = name.rfind(".") ?? FAR
     if dot == FAR { return Lang.Text }
     lang_named(name[dot + 1..name.len()])
@@ -113,6 +114,7 @@ fn lang_named(name: str) -> Lang {
         "yaml" | "yml" => Lang.Yaml,
         "md" | "markdown" => Lang.Markdown,
         "lua" | "rockspec" => LUA,
+        "make" | "makefile" | "mk" => MAKE,
         "bash" | "sh" | "shell" | "zsh" | "ksh" | "bats" => BASH,
         _ => Lang.Text,
     }
@@ -138,7 +140,7 @@ fn colour(x: Langs, s: str, lang: Lang, state: u32, mut out: Vec<Seg>) -> u32 {
         .Toml => toml(s, state, mut out),
         .Yaml => yaml(s, state, mut out),
         .Markdown => markdown(x, s, state, mut out),
-        .Plug(n) => if n.to_u64() < x.list.len() && !x.list[n.to_u64()].syntax.contexts.is_empty() { x.list[n.to_u64()].syntax.colour(s, state, mut out) } else { rest(s, Ink.Text, mut out); 0 },
+        .Plug(n) => if n.to_u64() < x.list.len() && !x.list[n.to_u64()].syntax.contexts.is_empty() { if lang == MAKE { x.list[n.to_u64()].syntax.make(s, state, mut out) } else { x.list[n.to_u64()].syntax.colour(s, state, mut out) } } else { rest(s, Ink.Text, mut out); 0 },
     }
 }
 

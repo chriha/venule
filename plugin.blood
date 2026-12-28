@@ -73,8 +73,7 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     if wrong.is_empty() { wrong = move bad }
     for i in 0..e.bufs.len() {
         let lang = e.langs.of_text(e.bufs[i].path, e.bufs[i].lines[0])
-        if lang != e.bufs[i].lang { e.bufs[i].lang = lang }
-        e.bufs[i].states.clear()
+        e.bufs[i].speak(lang)
     }
     e.follow_specs()
     let bad_extra = e.fit_plugin_keys()

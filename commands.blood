@@ -179,8 +179,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             let old = e.bufs[i].path.clone()
             let stamp = e.bufs[i].stamp
             e.bufs[i].path = path.clone()
-            e.bufs[i].lang = e.langs.of_text(path, e.bufs[i].lines[0])
-            e.bufs[i].states.clear()
+            let lang = e.langs.of_text(path, e.bufs[i].lines[0])
+            e.bufs[i].speak(lang)
             e.bufs[i].stamp = .None
             if !e.save(i, false) { e.bufs[i].path = move old; e.bufs[i].stamp = stamp }
         },
@@ -372,7 +372,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     e.bufs[i].kept = .None
     e.bufs[i].saved = e.bufs[i].ver
     // A new script says only now what it is written in.
-    if e.bufs[i].lang == Lang.Text { e.bufs[i].lang = e.langs.of_text(path, e.bufs[i].lines[0]) }
+    if e.bufs[i].lang == Lang.Text { let lang = e.langs.of_text(path, e.bufs[i].lines[0]); e.bufs[i].speak(lang) }
     if !config {
         e.bufs[i].check(false, true)
         let (bad, _) = e.bufs[i].problem_count()

@@ -25,7 +25,7 @@ test "which files are Lua and Bash" {
 test "a plugin's language wins over a built-in one" {
     let x = Langs.new()
     x.list.push(LangDef { name: "bash", files: [".sh"] })
-    assert x.of("a.sh") == Lang.Plug { n: 2 } && x.of("a.bash") == BASH && x.named("bash") == Lang.Plug { n: 2 } && x.named("lua") == LUA
+    assert x.of("a.sh") == Lang.Plug { n: BUILT_IN.to_u32() } && x.of("a.bash") == BASH && x.named("bash") == Lang.Plug { n: BUILT_IN.to_u32() } && x.named("lua") == LUA
 }
 
 test "Lua colours" {

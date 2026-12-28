@@ -104,17 +104,19 @@ A click goes to a pane, and the wheel scrolls the one under the pointer. When th
 
 ## Languages
 
-Venule colours JSON, TOML, YAML, Markdown, Lua and Bash without a plugin, also in the code blocks of a Markdown file. In Lua and Bash a new line inside a block is a step further in, and `end`, `else`, `fi`, `done` and the like move out to where their block began. `g c` comments lines out.
+Venule colours JSON, TOML, YAML, Markdown, Lua, Bash and Makefiles without a plugin, also in the code blocks of a Markdown file. In Lua and Bash a new line inside a block is a step further in, and `end`, `else`, `fi`, `done` and the like move out to where their block began. `g c` comments lines out.
 
-Bash means every shell script: `.sh`, `.bash`, `.zsh`, `.bashrc` and similar files, and files without an ending that start with a line such as `#!/bin/sh`. Other languages come from plugins, and a plugin for Lua or Bash takes the place of the built-in one.
+Bash means every shell script: `.sh`, `.bash`, `.zsh`, `.bashrc` and similar files, and files without an ending that start with a line such as `#!/bin/sh`. Makefiles are `Makefile`, `GNUmakefile`, `Makefile.*`, `*.mk` and `*.mak`. They always get tabs, and the line after a rule starts with one.
+
+Other languages come from plugins, and a plugin for Lua, Bash or Makefiles takes the place of the built-in one.
 
 ## Problems
 
 ![A missing comma in a JSON file, with its message beside the line](assets/screenshots/problem.png)
 
-Venule checks JSON, TOML, YAML and Lua itself while you edit. A line with an error gets a red `●`, one with a warning a yellow `▲`, and the message shows when the cursor is on that line. A new problem waits until you leave insert mode.
+Venule checks JSON, TOML, YAML, Lua and Makefiles itself while you edit. A line with an error gets a red `●`, one with a warning a yellow `▲`, and the message shows when the cursor is on that line. A new problem waits until you leave insert mode.
 
-The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. In Lua it finds blocks, brackets, strings and comments that are not closed, in every version of the language. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
+The checks look at the format, not at which keys a program knows. After the first error the rest of the file is not checked. Comments and a comma after the last item are fine in `.jsonc` files, `tsconfig.json`, `.vscode` folders and a few others. In Lua it finds blocks, brackets, strings and comments that are not closed, in every version of the language. In a Makefile it finds commands that start with spaces instead of a tab, and `ifeq` or `define` without their ends. YAML templates such as Helm's and `.json5` files are not checked. Files over 200 KB are checked when you pause, and files over 32 MB not at all.
 
 ## Language servers
 
@@ -244,6 +246,7 @@ Macros.
 | `pickers.blood` | file and command search, the file tree |
 | `check.blood` | the checks for JSON, TOML and YAML, and the list of problems |
 | `languages.blood` | Lua and Bash: colours, indentation, and the check for Lua |
+| `makefiles.blood` | Makefiles: colours, tabs, and their check |
 | `servers.blood` | what language servers are told and what they say |
 | `snippets.blood` | snippets and the gaps in them |
 | `names.blood` | completion, documentation and the places a server finds |

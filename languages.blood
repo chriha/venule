@@ -1,4 +1,5 @@
-/// The programming languages Venule knows without a plugin: Lua and Bash. They have a syntax like
+/// The programming languages Venule knows without a plugin: Lua and Bash, and Makefiles, which
+/// have a file of their own. They have a syntax like
 /// the ones plugins bring (see `syntax.blood`), and stand first in `Langs`. What starts and ends
 /// their blocks indents the lines, and Lua gets a check of its own.
 namespace venule
@@ -6,7 +7,7 @@ namespace venule
 pub const LUA: Lang = Lang.Plug { n: 0 }
 pub const BASH: Lang = Lang.Plug { n: 1 }
 /// How many languages are in `Langs` before those of plugins.
-const BUILT_IN: u64 = 2
+const BUILT_IN: u64 = 3
 
 /// The built-in languages, for plugins to add theirs.
 pub fn Langs.new() -> Langs {
@@ -20,6 +21,7 @@ pub fn Langs.new() -> Langs {
             name: "bash", ink: Ink.Green, comment: "#", syntax: built_in(bash),
             opens: ["if", "for", "while", "until", "select", "case"], turns: ["then", "do", "else", "elif"], closes: ["fi", "done", "esac"],
         },
+        make_lang(),
     ] }
 }
 
@@ -33,6 +35,7 @@ fn lang_of_script(path: str, first: str) -> Lang {
     for w in rest.split(" ") {
         let name = name_of(w)
         if name.starts_with("lua") || name == "texlua" { return LUA }
+        if name == "make" || name == "gmake" { return MAKE }
         match name { "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh" | "bats" => return BASH, _ => () }
     }
     Lang.Text

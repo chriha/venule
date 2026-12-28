@@ -549,7 +549,7 @@ fn Editor.create_file(mut e: Editor, path: str, text: str) needs { std.sys.Fs } 
     let lines = split_lines(if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() })
     e.bufs[i].begin()
     e.bufs[i].splice(0, 1, move lines)
-    e.bufs[i].unit = guess_unit(e.bufs[i].lines)
+    e.bufs[i].unit = if e.bufs[i].lang == MAKE { "\t" } else { guess_unit(e.bufs[i].lines) }
 }
 
 // --- Programs ---

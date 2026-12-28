@@ -83,7 +83,7 @@ root = ["composer.json"]
 
 `languages` lists names of languages. Any other name is the ending of a file, so `"py"` or `".py"` means `*.py`, whether or not a plugin knows Python.
 
-`json`, `toml`, `yaml`, `markdown`, `lua` and `bash` are built in, so a plugin can add a server, a formatter or snippets for them without a `[[language]]` of its own. One with the same `name` and `files` takes the place of Venule's `lua` or `bash`.
+`json`, `toml`, `yaml`, `markdown`, `lua`, `bash` and `make` are built in, so a plugin can add a server, a formatter or snippets for them without a `[[language]]` of its own. One with the same `name` and `files` takes the place of Venule's `lua`, `bash` or `make`.
 
 The first `[[server]]` is used unless the settings name another one.
 
