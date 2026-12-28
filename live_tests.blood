@@ -1,0 +1,66 @@
+namespace venule
+
+const SHOW: str = "function show(ids, at)
+  local items = {}
+  for id in ids:gmatch('%a') do items[#items + 1] = { id = id, path = id:lower() .. '.txt', diff = '@@ -1 +1 @@\\n-old\\n+' .. id .. '\\n' } end
+  return { items = items, keys = { { 'a', 'take it' }, { 'r', 'drop it' } }, note = #items .. ' left', empty = 'Nothing yet', at = at }
+end
+"
+
+/// The ids in the list, the chosen one in brackets.
+fn in_live(e: Editor) -> str {
+    let .Some(v) = e.live else { return "closed" }
+    let out = ""
+    for i in 0..v.items.len() { out.push(if i == v.sel { "[${v.items[i].id}]" } else { v.items[i].id }) }
+    out
+}
+
+test "a list stays open, and its keys go to the plugin" {
+    provide { std.sys.MemFs } {
+        let e = ran("${SHOW}local l\nl = ven.live('Changes', show('ABC'), function(key, id)\n  if not key then return ven.say('closed') end\n  ven.say(key .. id)\n  if key == 'a' then l:show(show('AC')) else l:close() end\nend)")
+        assert in_live(e) == "[A]BC" && (if e.live is .Some(v) { v.note == "3 left" } else { false })
+        e.key("j")
+        e.key("x")
+        assert in_live(e) == "A[B]C"
+        e.key("a")
+        let _ = e.settle()
+        assert e.msg == "aB" && in_live(e) == "A[C]"
+        e.key("r")
+        let _ = e.settle()
+        assert in_live(e) == "closed" && e.msg == "closed" && e.backs.is_empty()
+    }
+}
+
+test "what is chosen stays chosen while the list changes, and a closed one stays closed" {
+    provide { std.sys.MemFs } {
+        let e = ran("${SHOW}local l = ven.live('Changes', show('BC'), function(key) if not key then ven.say('closed') end end)\nlocal n = 0\nlocal function more()\n  n = n + 1\n  l:show(show(({ 'ABCD', '', 'XY', 'XYZ' })[n] or 'Q', n == 4 and 'Z' or nil))\n  ven.later(1, more)\nend\nven.later(1, more)")
+        e.key("j")
+        let seen = in_live(e)
+        let now: u64 = 5
+        for _ in 0..4 {
+            // The time starts to count when it is first seen.
+            assert e.tick(now) == now + 1_000_000_000
+            let _ = e.settle()
+            now += 1_000_000_000
+            let _ = e.tick(now)
+            let _ = e.settle()
+            seen.push(" ${in_live(e)}")
+        }
+        assert seen == "B[C] AB[C]D  [X]Y XY[Z]"
+        e.key("Esc")
+        let _ = e.settle()
+        assert e.msg == "closed"
+        let _ = e.tick(now)
+        let _ = e.tick(now + 1_000_000_000)
+        let _ = e.settle()
+        assert in_live(e) == "closed"
+    }
+}
+
+test "a program gets an environment, and not together with output" {
+    provide { std.sys.MemFs } {
+        let e = ran("ven.run({ 'tool', env = { B = 2, A = 'x y' } })")
+        assert e.tasks.len() == 1 && e.tasks[0].env == ["A=x y", "B=2"]
+        assert said("ven.run({ 'tool', env = { A = 1 }, output = 'show' })") == "Plugin p: a program with env cannot have output"
+    }
+}

@@ -1,0 +1,174 @@
+/// A list that a plugin keeps open: changes, or anything else that comes and goes while you look at
+/// it. Venule moves through it and draws it. The plugin says what is in it and what its keys do.
+namespace venule
+
+/// One thing in the list. `id` is how it is found again when the plugin shows the list anew.
+pub struct LiveItem { pub id: str, pub path: str, pub note: str, pub diff: str }
+
+pub struct Live {
+    pub title: str,
+    pub note: str = "",
+    /// What to say while there is nothing in it.
+    pub empty: str = "",
+    pub items: Vec<LiveItem> = [],
+    /// The plugin's own keys and what they do.
+    pub keys: Vec<(str, str)> = [],
+    /// What is on screen, and the item each row belongs to.
+    pub rows: Vec<Row> = [],
+    pub of: Vec<u64> = [],
+    pub sel: u64 = 0,
+    pub top: u64 = 0,
+    /// Rows for the list when it was last drawn.
+    pub high: u64 = 16,
+    /// The function to call with a key.
+    pub plugin: str, pub dir: str, pub back: u64,
+}
+
+/// A function that a plugin wants called after a while. `due` is set when the time starts to count.
+pub struct Timer { pub plugin: str, pub id: u64, pub dir: str, pub wait: u64, pub due: u64 = 0 }
+
+/// Calls for the timers that are over. Answers when to look again, or 0 without any.
+pub fn Editor.tick(mut e: Editor, now: u64) -> u64 {
+    let next: u64 = 0
+    let left: Vec<Timer> = []
+    for x in e.timers {
+        let t = x.clone()
+        if t.due == 0 { t.due = now + t.wait }
+        if t.due <= now { e.backs.push(Back { plugin: t.plugin.clone(), id: t.id, dir: t.dir.clone(), value: .Nil }); continue }
+        if next == 0 || t.due < next { next = t.due }
+        left.push(move t)
+    }
+    e.timers = move left
+    next
+}
+
+pub fn Editor.live_on(e: Editor) -> bool { e.live is .Some(_) }
+
+/// Opens the list. One that was open before is closed.
+fn Editor.open_live(mut e: Editor, title: str, plugin: str, dir: str, back: u64) {
+    e.close_live()
+    e.tree.on = false
+    e.shell.on = false
+    e.market.on = false
+    e.detail = .None
+    e.about.clear()
+    if e.git_on() { e.git_close() }
+    e.mode = Mode.Normal
+    e.live = .Some(Live { title: title.clone(), plugin: plugin.clone(), dir: dir.clone(), back })
+}
+
+/// Closes the list and tells the plugin.
+pub fn Editor.close_live(mut e: Editor) {
+    let .Some(v) = e.live.take() else { return }
+    e.call_back(v.plugin, v.back, v.dir, .Nil)
+}
+
+/// Whether `plugin` still has the list open that calls `back`.
+fn Editor.has_live(e: Editor, plugin: str, back: u64) -> bool { if e.live is .Some(v) { v.plugin == plugin && v.back == back } else { false } }
+
+/// Puts `items` into the list. The chosen one stays chosen, or the one that takes its place is.
+/// `at` is the id of another one to choose, if it is not empty.
+fn Live.fill(mut v: Live, x: Langs, move items: Vec<LiveItem>, at: str) {
+    let was = if v.sel < v.items.len() { v.items[v.sel].id.clone() } else { "" }
+    let had = v.first(v.sel)
+    let off = if v.top > had { v.top - had } else { 0 }
+    v.items = move items
+    v.rows = []
+    v.of = []
+    for i in 0..v.items.len() {
+        let m = v.items[i].clone()
+        if !m.path.is_empty() && (i == 0 || v.items[i - 1].path != m.path) { v.rows.push(Row { side: .File, text: m.path.clone() }); v.of.push(i) }
+        if m.diff.is_empty() { v.rows.push(Row { side: .Note, text: m.note.clone(), b: 1 }); v.of.push(i); continue }
+        let rows = rows_from_patch(x, "diff --git a/${m.path} b/${m.path}\n${m.diff}")
+        for k in 1..rows.len() { v.rows.push(rows[k].clone()); v.of.push(i) }
+    }
+    let found = v.items.find_index({ m => m.id == was })
+    let to = v.items.find_index({ m => !at.is_empty() && m.id == at })
+    if to is .Some(i) { if v.sel == i && found is .Some(_) { v.top = v.first(i) + off } else { v.choose(i) }; v.hold(); return }
+    v.sel = found ?? std.num.min(v.sel, v.items.len() - std.num.min(v.items.len(), 1))
+    // What comes or goes above does not move what someone reads.
+    if found is .Some(i) { if off > 0 || v.top >= had { v.top = v.first(i) + off } else { v.show_whole() } } else { v.show_whole() }
+    v.hold()
+}
+
+/// The first row of item `i`.
+fn Live.first(v: Live, i: u64) -> u64 { v.of.find_index({ k => k == i }) ?? 0 }
+
+/// The row after the last of item `i`.
+fn Live.after(v: Live, i: u64) -> u64 { v.of.find_index({ k => k > i }) ?? v.of.len() }
+
+fn Live.hold(mut v: Live) { v.top = std.num.min(v.top, v.rows.len() - std.num.min(v.rows.len(), v.high)) }
+
+/// Scrolls until all of the chosen item is there, or its start if it is longer than the screen.
+fn Live.show_whole(mut v: Live) {
+    let from = v.first(v.sel)
+    let to = v.after(v.sel)
+    if from < v.top || to - from >= v.high { v.top = from } else if to > v.top + v.high { v.top = to - v.high }
+}
+
+fn Live.choose(mut v: Live, i: u64) {
+    v.sel = std.num.min(i, v.items.len() - std.num.min(v.items.len(), 1))
+    v.show_whole()
+}
+
+fn Editor.live_key(mut e: Editor, k: str) {
+    let .Some(v) = e.live.take() else { return }
+    let page = std.num.max(v.high / 2, 1)
+    if v.keys.any({ x => x.0 == k }) {
+        let id = if v.sel < v.items.len() { v.items[v.sel].id.clone() } else { "" }
+        e.backs.push(Back { plugin: v.plugin.clone(), id: v.back, dir: v.dir.clone(), value: table([("key", word(k)), ("id", word(id))]), stays: true })
+        e.live = .Some(move v)
+        return
+    }
+    match k {
+        "j" | "Down" | "C-n" => v.choose(v.sel + 1),
+        "k" | "Up" | "C-p" => v.choose(v.sel - std.num.min(v.sel, 1)),
+        "g" | "Home" => v.choose(0),
+        "G" | "End" => v.choose(v.items.len()),
+        "C-d" | " " => { v.top += page; v.hold(); v.sel = v.near() },
+        "C-u" => { v.top -= std.num.min(v.top, page); v.sel = v.near() },
+        _ => if is_escape(k) || k == "q" { e.live = .Some(move v); e.close_live(); return },
+    }
+    e.live = .Some(move v)
+}
+
+/// The chosen item after scrolling: the same as long as some of it is on screen.
+fn Live.near(v: Live) -> u64 {
+    if v.rows.is_empty() { return 0 }
+    let from = v.of[std.num.min(v.top, v.of.len() - 1)]
+    let to = v.of[std.num.min(v.top + v.high, v.of.len()) - 1]
+    std.num.max(from, std.num.min(v.sel, to))
+}
+
+/// A click on row `y` of the list, counted from 0.
+fn Editor.live_click(mut e: Editor, y: u64) {
+    let .Some(v) = e.live.take() else { return }
+    if v.top + y < v.of.len() { v.sel = v.of[v.top + y] }
+    e.live = .Some(move v)
+}
+
+fn Live.hints(v: Live) -> Hints {
+    let items: Vec<(str, str)> = []
+    for k in v.keys { if !k.1.is_empty() { items.push(k.clone()) } }
+    items.push(("j k", "move"))
+    items.push(("Esc", "close"))
+    Hints { items }
+}
+
+fn draw_live(mut g: terminal.Grid, x: Langs, mut v: Live, area: Box, hue: u32, t: Theme) {
+    if v.high != area.h { v.high = area.h; v.show_whole(); v.hold() }
+    if v.items.is_empty() { let _ = put(mut g, Line { y: area.y, end: area.x + area.w - 1, bg: t.mantle }, area.x + 2, shorten(v.empty, area.w - 3), t.of(Ink.Sub)); return }
+    let to = std.num.min(v.rows.len(), v.top + area.h)
+    let high: u64 = 1
+    for k in v.top..to { high = std.num.max(high, std.num.max(v.rows[k].a, v.rows[k].b) + 1) }
+    let digits = std.num.max(digits_of(high), 3)
+    for k in v.top..to {
+        let y = area.y + k - v.top
+        let here = v.of[k] == v.sel
+        draw_row(mut g, x, area, y, v.rows[k], digits, false, here, t)
+        let l = Line { y, end: area.x + area.w, bg: t.mantle }
+        let note = v.items[v.of[k]].note
+        if v.rows[k].side is .Head && !note.is_empty() && note.str_width() + 30 < area.w { let _ = put(mut g, l, area.x + area.w - note.str_width() - 2, note, t.of(Ink.Yellow)) }
+        if here && !(v.rows[k].side is .File) { let _ = put(mut g, l, area.x, "▌", hue) }
+    }
+}

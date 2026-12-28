@@ -191,7 +191,7 @@ fn Editor.git_take_clashes(mut e: Editor, text: str, err: str) needs { std.sys.F
 }
 
 /// Whether nobody is in the middle of something, so that a panel may open by itself.
-fn Editor.idle(e: Editor) -> bool { e.mode == Mode.Normal && e.keys.is_empty() && e.over is .None && !e.tree.on && !e.shell.on && e.review is .None && e.asking is .None && e.parting == Parting.No && !(e.git.view is .Commit) && !(e.git.view is .Trouble) }
+fn Editor.idle(e: Editor) -> bool { e.mode == Mode.Normal && e.keys.is_empty() && e.over is .None && !e.tree.on && !e.shell.on && e.review is .None && !e.live_on() && e.asking is .None && e.parting == Parting.No && !(e.git.view is .Commit) && !(e.git.view is .Trouble) }
 
 /// Looks which of the things that take several steps goes on. `ops` are the files git keeps for
 /// them, in the order they are asked for.

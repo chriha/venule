@@ -415,6 +415,7 @@ pub enum Parting { No, File, Quit, Reload }
 fn Editor.part(mut e: Editor, what: Parting) {
     if e.git_on() { e.git_close() }
     e.market.on = false
+    e.close_live()
     e.tree.on = false
     e.shell.on = false
     e.detail = .None

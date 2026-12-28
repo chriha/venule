@@ -237,6 +237,8 @@ Rows and columns count from 1, and columns count bytes. An `end_col` is the firs
 | `ven.open(path, row, col)` | show a file |
 | `ven.review(title, { [path] = changes }, done)` | show what the changes would do, as lines that go and lines that come. `Enter` makes them, `Esc` does not. `done`, which you can leave out, gets `true` or `false` |
 | `ven.run({ program, ... }, done)` | run a program; `done` gets `{ code, out, err }`. Answers a number for `ven.stop` |
+| `ven.later(seconds, done)` | call `done` once after this time |
+| `ven.live(title, what, done)` | open a list that stays open while things change, see below |
 | `ven.stop(number)` | end a program that `ven.run` started. Its `done` is called as if it had failed |
 | `ven.problems(source, list)` | mark lines; replaces what `source` reported before |
 | `ven.ask(title, done, text)` | ask for a line of text |
@@ -261,7 +263,28 @@ All of them count from the text as it was. They are applied after the function r
 
 **Programs** get no input unless the first table has `input = "..."`. With `output = "show"` in it the output goes to the panel while the program runs, and with `output = "keep"` it waits there for `Space o`. `code` is -1 if a program could not start or was stopped.
 
+`env = { NAME = "value" }` in the first table adds to the environment of the program. It does not go together with `output`.
+
 Programs run one after the other. One that may take long gets `beside = true`, so that a formatter does not have to wait for it. Up to four of those run at once. `ven.stop` does not end a program with `output`; `Ctrl c` in the panel does.
+
+**A live list** shows changes or other things that come and go:
+
+```lua
+local list
+list = ven.live("Changes", {
+  items = { { id = "1", path = "a.txt", note = "new", diff = "@@ -1 +1 @@\n-old\n+new\n" } },
+  keys = { { "a", "accept" }, { "r", "reject" } },    -- the keys and what the hints say
+  note = "1 change",                                  -- at the right of the title
+  empty = "Nothing yet",                              -- instead of an empty list
+}, function(key, id)
+  if not key then return end                          -- it was closed
+  list:show({ keys = {}, empty = "Done" })            -- replaces all of it
+end)
+```
+
+Venule draws the items and moves between them. `done` is called with each of your keys and the `id` of the chosen item, which is `nil` in an empty list. What is chosen stays chosen as long as its `id` is in the list, and `at = "id"` in `list:show` chooses another one. An item without `diff` shows its `note`. Your keys win over those of the list. `list:close()` closes it, and a list that was closed ignores `show`.
+
+Only one list is open at a time. While it is, Venule does not ask about files that change on disk.
 
 ## Rules
 
@@ -295,6 +318,8 @@ config = ""                     # a config.toml, if the test needs one
 message = "a.txt has 2 words"
 ```
 
+`<Later>` among the keys is no key. It lets the time of every `ven.later` pass.
+
 If the keys run programs, the test names each of them in order and says what it prints:
 
 ```toml
@@ -304,4 +329,6 @@ code = 1
 out = "1 test failed"
 ```
 
-`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `review` (the lines of `ven.review`, with `- ` or `+ ` in front), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).
+What a program gets in `env` stands in front of its `command`, as in `NAME=value git status`.
+
+`expect` can have `file`, `text`, `message`, `cursor` (`"3:1"`), `output` (the panel), `live` (the note of `ven.live`, then the files and lines, with `> ` in front of those of the chosen item), `review` (the lines of `ven.review`, with `- ` or `+ ` in front), `list` (what there is to pick) and `problems` (`["a.txt:3: message"]`).

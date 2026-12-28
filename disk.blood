@@ -6,7 +6,7 @@ namespace venule
 const SETTLED_NS: i64 = 1_000_000_000
 
 /// Whether nothing is open or going on that the question would interrupt.
-fn Editor.can_ask_reload(e: Editor) -> bool { e.idle() && !e.git_on() && !e.market.on && !e.has_details() && !e.git.busy && !e.git.far_busy }
+fn Editor.can_ask_reload(e: Editor) -> bool { e.idle() && !e.git_on() && !e.market.on && !e.live_on() && !e.has_details() && !e.git.busy && !e.git.far_busy }
 
 /// Compares the open files with the disk and asks about those that another program changed.
 /// `now` is the time in nanoseconds since 1970. Answers whether there is something new to draw.

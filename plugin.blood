@@ -57,6 +57,8 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     e.specs = []
     e.tasks = []
     e.backs = []
+    e.timers = []
+    e.live = .None
     e.events = []
     let bad_keys = e.fit_keys()
     let dir = plugins_dir(e.config)
