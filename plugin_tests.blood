@@ -55,6 +55,7 @@ indent_start = ["@if"]
 [[language]]
 name = "page"
 files = ["*.page.code"]
+indent = 4
 [[server]]
 name = "one"
 program = "one-ls"
@@ -209,5 +210,58 @@ test "code blocks and indentation use a plugin's language" {
         assert e.open("/x.code")
         for k in typed("S@if (x)<Enter>y<Esc>") { e.key(k) }
         assert e.bufs[e.at].lines[1] == "  y"
+    }
+}
+
+test "a language says how far to indent a file without indentation" {
+    provide { std.sys.MemFs } {
+        let e = with_plugin("")
+        let _ = try std.sys.write_text("/y.page.code", "a\n  b\n")
+        assert e.open("/x.page.code") && e.bufs[e.at].unit == "    "
+        assert e.open("/y.page.code") && e.bufs[e.at].unit == "  "
+        assert e.open("/x.code") && e.bufs[e.at].unit == "  "
+    }
+}
+
+test "a server for another plugin's server, and one that two plugins describe" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/c/plugins/a")
+        let _ = try std.sys.Fs.make_dir_all("/c/plugins/b")
+        let _ = try std.sys.write_text("/c/plugins/a/plugin.toml", r#"
+name = "a"
+api = 1
+[[server]]
+name = "ts"
+program = "ts-ls"
+languages = { ts = "typescript" }
+options = { plugins = [{ name = "x" }], deep = { a = 1 } }
+"#)
+        let _ = try std.sys.write_text("/c/plugins/b/plugin.toml", r#"
+name = "b"
+api = 1
+[[server]]
+name = "vue"
+program = "vue-ls"
+languages = { vue = "vue" }
+[[server]]
+name = "other"
+program = "other-ls"
+languages = { vue = "vue" }
+[[server]]
+name = "ts"
+with = "vue"
+program = "ts-ls"
+languages = { vue = "vue", ts = "typescript" }
+options = { plugins = [{ name = "y" }], deep = { a = 2, b = 3 } }
+"#)
+        let e = with_plugin("")
+        assert e.specs.len() == 3 && e.specs[0].name == "ts" && e.specs[1].name == "vue"
+        assert e.specs[0].id_for("vue") == "vue" && e.specs[0].leads == ["ts"] && e.specs[1].leads == ["vue"]
+        std.test.assert_eq_str("options of both", e.specs[0].options, r#"{"plugins":[{"name":"x"},{"name":"y"}],"deep":{"a":1,"b":3}}"#)
+        // With another choice, or none, it is not needed.
+        let e = with_plugin("[plugins.b]\nserver = \"other\"\n")
+        assert e.specs.len() == 3 && e.specs[0].id_for("vue").is_empty() && e.specs[1].name == "other"
+        let e = with_plugin("[plugins.b]\nserver = \"off\"\n")
+        assert e.specs.len() == 2
     }
 }

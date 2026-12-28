@@ -1,0 +1,107 @@
+/// Tags, for languages whose plugin says `tags = true`. Which text is a tag comes from the syntax:
+/// a context with `tag = true` is one, so the `<` and `>` in code beside them are not.
+namespace venule
+
+const EMPTY_TAGS: str = " area base br col embed hr img input link meta param source track wbr "
+
+/// How many lines a tag may have.
+const TAG_LINES: u64 = 200
+
+/// The name in the tag that starts at byte `at`: `li` in `<li class="a">` and in `</li>`.
+fn tag_name(s: str, at: u64) -> str {
+    let a = at + 1
+    if a < s.len() && s.byte(a) == '/' { a += 1 }
+    s[a..name_end(s, a, "-.:")].clone()
+}
+
+fn is_empty_tag(name: str) -> bool { EMPTY_TAGS.contains(" $name ") }
+
+/// Whether line `r` leaves a tag open that began in it, so that the next one is further in.
+fn Buffer.opens_tag(b: Buffer, d: LangDef, r: u64) -> bool {
+    let s: view str = b.lines[r]
+    // The end of a tag on several lines, on a line of its own.
+    if s.trim() == ">" && d.syntax.contexts[d.syntax.context_in(b.state_at(r))].tag { return true }
+    let segs: Vec<Seg> = []
+    let edges: Vec<Edge> = []
+    let _ = d.syntax.walk(s, b.state_at(r), mut segs, mut edges)
+    let open: u64 = 0
+    let last = false
+    for x in edges {
+        if !x.opens {
+            if last && x.at > 1 && s.byte(x.at - 2) == '/' { open -= 1 }
+            last = false
+            continue
+        }
+        if x.at + 1 < s.len() && s.byte(x.at + 1) == '/' { open -= std.num.min(open, 1); last = false; continue }
+        last = !is_empty_tag(tag_name(s, x.at))
+        if last { open += 1 }
+    }
+    open > 0
+}
+
+/// Where the tag starts that ends right before `p`.
+fn Buffer.tag_start(b: Buffer, d: LangDef, p: Pos) -> Option<Pos> {
+    let r = p.r
+    let first = true
+    loop {
+        let segs: Vec<Seg> = []
+        let edges: Vec<Edge> = []
+        let _ = d.syntax.walk(b.lines[r], b.state_at(r), mut segs, mut edges)
+        let start: Option<Pos> = .None
+        let ends = false
+        for x in edges {
+            if first && x.at > p.c { break }
+            if x.opens { start = .Some(Pos { r, c: x.at }) } else if first && x.at == p.c { ends = true } else { start = .None }
+        }
+        if first && !ends { return .None }
+        if start is .Some(s) { return .Some(s) }
+        if r == 0 || p.r - r > TAG_LINES { return .None }
+        first = false
+        r -= 1
+    }
+}
+
+/// After a typed `>`: adds `</name>` if it ended a tag that nothing closes yet.
+fn Editor.close_tag(mut e: Editor) {
+    let i = e.at
+    let cur = e.bufs[i].cur
+    match e.langs.def(e.bufs[i].lang) { .Some(d) => if !d.tags { return }, .None => return }
+    e.know_block()
+    let .Some(d) = e.langs.def(e.bufs[i].lang) else { return }
+    let b: view Buffer = e.bufs[i]
+    let l: view str = b.line()
+    if class_at(l, cur.c) != 0 && !l[cur.c..l.len()].starts_with("</") { return }
+    if cur.c > 1 && l.byte(cur.c - 2) == '/' { return }
+    let .Some(from) = b.tag_start(d, cur) else { return }
+    let name = tag_name(b.lines[from.r], from.c)
+    if b.lines[from.r][from.c..b.lines[from.r].len()].starts_with("</") || is_empty_tag(name) { return }
+    // A new `>` in an old tag has its closing one already.
+    let open: u64 = 0
+    let shut: u64 = 0
+    for x in b.lines { open += tags_in(x, "<$name"); shut += tags_in(x, "</$name") }
+    if shut >= open { return }
+    let close = "</$name>"
+    e.type_in(close)
+    e.bufs[i].cur = cur
+    let tail = e.bufs[i].line()[cur.c..e.bufs[i].line().len()].clone()
+    e.closers.push(Closer { r: cur.r, tail, more: close.len() - 1 })
+}
+
+fn tags_in(s: str, start: str) -> u64 {
+    let n: u64 = 0
+    let i = s.find(start) ?? FAR
+    while i != FAR {
+        let z = i + start.len()
+        if !in_word(s, z, "-.:") { n += 1 }
+        i = s.find_from(start, z) ?? FAR
+    }
+    n
+}
+
+/// How to comment out the cursor's line, if the syntax has a way of its own for where it starts.
+fn Editor.comment_here(e: Editor) -> str {
+    let b: view Buffer = e.bufs[e.at]
+    let r = if e.selecting() { e.selected().a.r } else { b.cur.r }
+    if e.langs.def(b.lang) is .Some(d) { return d.syntax.comment_in(b.state_at(r)) }
+    ""
+}

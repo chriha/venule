@@ -3,8 +3,9 @@
 namespace venule
 
 /// A closing character Venule added: its line, and the text from it to the end of the line, which
-/// stays the same while something is typed before it.
-pub struct Closer { pub r: u64, pub tail: str }
+/// stays the same while something is typed before it. `more` is how much of a closing tag follows
+/// its first character.
+pub struct Closer { pub r: u64, pub tail: str, pub more: u64 = 0 }
 
 fn closer_of(k: str) -> str { match k { "(" => ")", "[" => "]", "{" => "}", "\"" | "'" | "`" => k.clone(), _ => "" } }
 
@@ -27,14 +28,18 @@ fn Editor.type_char(mut e: Editor, k: str) {
         let c = e.bufs[i].cur.c
         let escaped = !is_bracket(k) && c > 0 && e.bufs[i].line().byte(c - 1) == '\\'
         if e.closers[n].tail.starts_with(k) && !escaped {
+            let more = e.closers[n].more
+            let tail = e.closers[n].tail[k.len()..e.closers[n].tail.len()].clone()
             e.closers.truncate(n)
             e.bufs[i].cur.c += k.len()
+            if more >= k.len() && more > 0 { e.closers.push(Closer { r: e.bufs[i].cur.r, tail, more: more - k.len() }) }
             return
         }
     }
     let close = if e.set.pairs { closer_of(k) } else { "" }
     let wanted = !close.is_empty() && e.may_close(k, close, here is .Some(_))
     e.type_in(k)
+    if k == ">" && e.set.pairs { e.close_tag() }
     if !wanted { return }
     let cur = e.bufs[i].cur
     e.type_in(close)
@@ -99,7 +104,8 @@ fn Editor.open_up(mut e: Editor) -> bool {
     let l: view str = e.bufs[i].line()
     if cur.c == 0 || cur.c == l.len() { return false }
     let k = l[prev_char(l, cur.c)..cur.c].clone()
-    if !is_bracket(k) || !l[cur.c..l.len()].starts_with(closer_of(k)) { return false }
+    let tags = k == ">" && l[cur.c..l.len()].starts_with("</") && e.langs.def(e.bufs[i].lang) is .Some(d) && d.tags
+    if !tags && (!is_bracket(k) || !l[cur.c..l.len()].starts_with(closer_of(k))) { return false }
     let ind = l[0..indent_of(l)].clone()
     let mid = "$ind${e.bufs[i].unit}"
     let c = mid.len()
@@ -113,17 +119,17 @@ fn Editor.open_up(mut e: Editor) -> bool {
 /// still knows the closing characters around it afterwards.
 fn Editor.swap(mut e: Editor, a: Pos, z: Pos, text: str) {
     let i = e.at
-    let spots: Vec<Pos> = []
+    let spots: Vec<(Pos, u64)> = []
     for x in e.closers {
         if x.r >= e.bufs[i].lines.len() || !e.bufs[i].lines[x.r].ends_with(x.tail) { continue }
         let p = Pos { r: x.r, c: e.bufs[i].lines[x.r].len() - x.tail.len() }
-        if before(p, a) || !before(p, z) { spots.push(p) }
+        if before(p, a) || !before(p, z) { spots.push((p, x.more)) }
     }
     e.bufs[i].replace(a, z, text)
     e.closers.clear()
     let end = place_in(text, text.len(), a)
-    for x in spots {
+    for (x, more) in spots {
         let p = pushed(x, z, end)
-        e.closers.push(Closer { r: p.r, tail: e.bufs[i].lines[p.r][p.c..e.bufs[i].lines[p.r].len()].clone() })
+        e.closers.push(Closer { r: p.r, tail: e.bufs[i].lines[p.r][p.c..e.bufs[i].lines[p.r].len()].clone(), more })
     }
 }

@@ -124,11 +124,11 @@ A plugin can name a language server for its language. With one, Venule also show
 
 A server runs on your computer and may run code from your project, so Venule asks once per folder before it starts one. `n` means never here, and `Esc` means not now. The answers are in `folders.toml` beside the settings file. `Space l s` starts or restarts the server, also after a no, `Space l x` stops it, and `Space l g` shows what it logged.
 
-In the list of names `Tab` takes the marked one, and the arrows or `Ctrl n` and `Ctrl p` move. `Enter` is a new line unless you moved. A name that needs an import brings it along, and one `u` takes back both.
+In the list of names `Tab` takes the marked one, and the arrows or `Ctrl n` and `Ctrl p` move. `Enter` is a new line unless you moved. If a name comes with gaps, such as the arguments of a call, `Tab` goes from one to the next as in a [snippet](#snippets). A name that needs an import brings it along, and one `u` takes back both.
 
 `Space l n` renames what is under the cursor in all files, and `Space l f` lists the quick fixes for the problem there. Both change every file or none. The files stay unsaved until `:wa`, and one `u` takes the change back in all of them. Venule refuses fixes that ask it to create, rename or delete files.
 
-`Space l o` lists what is in the file, `Space l i` finds implementations, and `Space a f` formats through the server if no plugin does it. What works depends on the server.
+`Space l o` lists what is in the file, `Space l i` finds implementations, and `Space a f` formats through the server if no plugin does it. What works depends on the server. A file can have several servers: Venule shows the problems and names of all of them, and asks the next one if the first has no answer.
 
 ## Git
 
@@ -237,6 +237,7 @@ Macros.
 | `sessions.blood` | what stays from one time to the next |
 | `past.blood` | the undo history |
 | `pairs.blood` | closing brackets and quotes |
+| `tags.blood` | closing and indenting tags, and comments that depend on the place |
 | `block.blood` | block selection |
 | `surround.blood` | quotes, brackets and tags around text |
 | `clipboard.blood` | the system clipboard |

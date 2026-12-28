@@ -1,0 +1,93 @@
+/// Tags that close themselves, and what goes with them.
+namespace venule
+
+const MARKUP: str = r#"
+[[context]]
+name = "page"
+letters = "-"
+rules = [
+  { at = "<script>", enter = "script", ink = "blue" },
+  { at = "</", word = true, enter = "tag", ink = "blue" },
+  { at = "<", word = true, enter = "tag", ink = "blue" },
+]
+[[context]]
+name = "tag"
+tag = true
+letters = "-"
+ink = "yellow"
+end = ">"
+rules = [{ at = '"', enter = "value", ink = "green" }]
+[[context]]
+name = "value"
+ink = "green"
+end = '"'
+[[context]]
+name = "script"
+comment = "//"
+marks = "sub"
+numbers = "peach"
+end = "</script>"
+rules = [{ at = "/", after = "=(,", enter = "regex", ink = "pink" }]
+[[context]]
+name = "regex"
+ink = "pink"
+end = "/"
+line = true
+"#
+
+fn page(text: str) -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("/c/plugins/m")
+    let _ = try std.sys.write_text("/c/plugins/m/plugin.toml", "name = \"m\"\napi = 1\n[[language]]\nname = \"page\"\nfiles = [\"*.page\"]\nsyntax = \"s.toml\"\ncomment = \"<!-- -->\"\ntags = true\n")
+    let _ = try std.sys.write_text("/c/plugins/m/s.toml", MARKUP)
+    let _ = try std.sys.write_text("/c/config.toml", "")
+    let e = Editor.new(Buffer.from_text("a.page", text))
+    e.config = "/c/config.toml"
+    let _ = e.load_settings()
+    e.load_plugins()
+    e
+}
+
+fn tags(text: str, keys: str, want: str) needs { std.test.Asserts } {
+    provide { std.sys.MemFs } {
+        let e = page(text)
+        for k in typed(keys) { e.key(k) }
+        let cur = e.bufs[0].cur
+        let l = e.bufs[0].lines[cur.r].clone()
+        e.bufs[0].lines[cur.r] = "${l[0..cur.c]}|${l[cur.c..l.len()]}"
+        std.test.assert_eq_str(keys, std.text.join(e.bufs[0].lines, "\n"), want)
+    }
+}
+
+test "tags close themselves" {
+    tags("", "i<lt>p>", "<p>|</p>")
+    tags("", "i<lt>my-list a=\"b > c\">x", "<my-list a=\"b > c\">x|</my-list>")
+    // The closing one may be typed as well, and ends the same way.
+    tags("", "i<lt>p>x<lt>/p>y", "<p>x</p>y|")
+    tags("", "i<lt>br><lt>p/>", "<br><p/>|")
+    tags("<ul\n  a=\"b\"", "GA>", "<ul\n  a=\"b\">|</ul>")
+    // One that is there already stays the only one, and code has no tags.
+    tags("<p\n</p>", "A>", "<p>|\n</p>")
+    tags("<script>\na", "GA <lt> b>", "<script>\na < b>|")
+    tags("<p>a", "A > 1", "<p>a > 1|")
+}
+
+test "what is in a tag is a step further in" {
+    tags("", "i<lt>ul><Enter><lt>li>a", "<ul>\n  <li>a|</li>\n</ul>")
+    tags("<ul>", "A<Enter>a", "<ul>\n  a|")
+    tags("<p>a</p>", "A<Enter>b", "<p>a</p>\nb|")
+    tags("<img>", "A<Enter>b", "<img>\nb|")
+    tags("<p><b/>", "A<Enter>b", "<p><b/>\n  b|")
+    tags("<ul\n  a\n>", "GA<Enter>b", "<ul\n  a\n>\n  b|")
+    tags("<script>\n  a < b", "GA<Enter>c", "<script>\n  a < b\n  c|")
+}
+
+test "comments go by where the line is" {
+    tags("<p>\n<script>\na", "gcc", "|<!-- <p> -->\n<script>\na")
+    tags("<p>\n<script>\na", "Ggcc", "<p>\n<script>\n|// a")
+}
+
+test "words with a hyphen, and what comes before a rule" {
+    let .Ok(x) = read_syntax([MARKUP]) else { assert false; return }
+    assert shown(x, "<my-tag a-b>") == "<my-tag:blue a-b>:yellow"
+    assert shown(x, "<script>\n1 / 2 / 3\nx = /a b/\n/c/") == "<script>:blue 1:peach /:sub 2:peach /:sub 3:peach x:text =:sub /a b/:pink /c/:pink"
+}

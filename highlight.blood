@@ -18,11 +18,15 @@ pub struct LangDef {
     /// A line that ends or starts with one of these has the next one a step further in.
     pub indent_end: Vec<str> = [],
     pub indent_start: Vec<str> = [],
+    /// One step of indentation in a file that has none yet. Empty for Venule's own.
+    pub unit: str = "",
     /// Words that begin a block, go on with it after a new start, and end it (see `LangDef.depth`).
     pub opens: Vec<str> = [],
     pub turns: Vec<str> = [],
     pub closes: Vec<str> = [],
     pub syntax: Syntax = Syntax {},
+    /// Its tags close themselves, and what is in one is a step further in.
+    pub tags: bool = false,
 }
 
 /// The languages with a syntax, which everything that draws text needs: the built-in ones, then
@@ -45,7 +49,8 @@ pub fn Langs.of(x: Langs, path: str) -> Lang {
 /// `text` as a file in the language of `path`.
 pub fn Langs.buffer(x: Langs, path: str, text: str) -> Buffer {
     let b = Buffer.from_text(path, text)
-    b.speak(x.of_text(path, b.lines[0]))
+    let lang = x.of_text(path, b.lines[0])
+    b.speak(x, lang)
     b
 }
 

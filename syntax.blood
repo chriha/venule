@@ -32,6 +32,12 @@ pub struct Context {
     any_case: bool = false,
     /// Next to one of these, as in `read-only`, a word is not in `words`.
     joins: str = "",
+    /// What belongs to a word besides letters, digits and `_`, such as the `-` in CSS.
+    letters: str = "",
+    /// It is a tag, from its `<` to its `>`: see `tags.blood`.
+    tag: bool = false,
+    /// How to comment out lines that start in here, if not like the rest of the file.
+    comment: str = "",
     words: Map<str, Ink>,
     rules: Vec<Rule> = [],
     /// Whether a rule, `end` or `escape` starts with this byte.
@@ -55,6 +61,8 @@ struct Rule {
     alone: bool = false,
     /// It counts only as the first text of a line, or after a space or one of `;&|()`.
     apart: bool = false,
+    /// It counts only as the first text of a line, or if one of these comes before it, spaces aside.
+    after: str = "",
     /// It takes the rest of the line along, up to `stop`.
     line: bool = false,
     stop: str = "",
@@ -127,6 +135,9 @@ fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
     c.any_case = v.get_bool("any_case") ?? false
     c.big_calls = v.get_bool("big_calls") ?? false
     c.joins = v.get_str("joins") ?? ""
+    c.letters = v.get_str("letters") ?? ""
+    c.tag = v.get_bool("tag") ?? false
+    c.comment = v.get_str("comment") ?? ""
     c.numbers = read_ink(v, "numbers", ink, mut wrong)
     c.calls = read_ink(v, "calls", ink, mut wrong)
     c.types = read_ink(v, "types", ink, mut wrong)
@@ -150,7 +161,7 @@ fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
         c.rules.push(Rule {
             at, ink: read_ink(r, "ink", ink, mut wrong), face: read_face(r), enter, args, text, raw,
             leave: r.get_bool("leave") ?? false, word: r.get_bool("word") ?? false, alone: r.get_bool("alone") ?? false, apart: r.get_bool("apart") ?? false, line: r.get_bool("line") ?? false,
-            stop: r.get_str("stop") ?? "", first: r.get_bool("first") ?? false,
+            after: r.get_str("after") ?? "", stop: r.get_str("stop") ?? "", first: r.get_bool("first") ?? false,
         })
     }
     if !c.end.is_empty() { c.first[c.end.byte(0).to_u64()] = true }
@@ -194,6 +205,27 @@ fn word_stop(s: str, from: u64) -> u64 {
     j
 }
 
+/// Whether the byte at `i` belongs to a word in a context with these `letters`.
+fn in_word(s: str, i: u64, letters: str) -> bool { class_at(s, i) == 1 || (!letters.is_empty() && stands_after(letters, s, i + 1)) }
+
+fn name_end(s: str, from: u64, letters: str) -> u64 {
+    if letters.is_empty() { return word_stop(s, from) }
+    let j = from
+    while j < s.len() && in_word(s, j, letters) { j += 1 }
+    j
+}
+
+/// Whether one of `marks` is the last thing before `i`, or nothing is.
+fn follows(marks: str, s: str, i: u64) -> bool {
+    let j = i
+    while j > 0 && class_at(s, j - 1) == 0 { j -= 1 }
+    j == 0 || stands_after(marks, s, j)
+}
+
+/// Where a tag starts in a line, or right after where it ends.
+@derive(Copy, Eq, Show)
+pub struct Edge { pub at: u64, pub opens: bool }
+
 fn paint(to: u64, ink: Ink, face: Face, start: u64, mut out: Vec<Seg>) {
     let n = out.len()
     if n > start && out[n - 1].ink == ink && out[n - 1].face == face { out[n - 1].to = to; return }
@@ -203,6 +235,27 @@ fn paint(to: u64, ink: Ink, face: Face, start: u64, mut out: Vec<Seg>) {
 /// Colours one line. The state is up to three contexts below the first, and in the upper half
 /// the mark of the word that ends the innermost one.
 pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    let edges: Vec<Edge> = []
+    x.walk(s, state, mut out, mut edges)
+}
+
+/// How to comment out a line that starts in `state`: what the innermost context with a way of its
+/// own says. Empty in the first context, where the whole file's way counts.
+fn Syntax.comment_in(x: Syntax, state: u32) -> str {
+    let out = ""
+    for shift in [0u32, 5, 10] { let k = ((state >> shift) & 31).to_u64(); if k != 0 && k < x.contexts.len() && !x.contexts[k].comment.is_empty() { out = x.contexts[k].comment.clone() } }
+    out
+}
+
+/// The innermost context in a state.
+fn Syntax.context_in(x: Syntax, state: u32) -> u64 {
+    let out: u64 = 0
+    for shift in [0u32, 5, 10] { let k = ((state >> shift) & 31).to_u64(); if k != 0 && k < x.contexts.len() { out = k } }
+    out
+}
+
+/// Colours one line, and adds to `edges` where tags start and end in it.
+fn Syntax.walk(x: Syntax, s: str, state: u32, mut out: Vec<Seg>, mut edges: Vec<Edge>) -> u32 {
     let start = out.len()
     let label = state >> 16
     let stack: Vec<u64> = [0]
@@ -228,6 +281,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
             if !c.end.is_empty() && s[i..s.len()].starts_with(c.end) {
                 i += c.end.len()
                 paint(i, c.end_ink, c.face, start, mut out)
+                if c.tag { edges.push(Edge { at: i, opens: false }) }
                 if stack.len() > 1 { stack.truncate(stack.len() - 1) }
                 continue
             }
@@ -240,11 +294,11 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
             let next = FAR
             let leave = false
             for r in c.rules {
-                if !s[i..s.len()].starts_with(r.at) || (r.first && i != edge) || (r.alone && i > 0 && class_at(s, i - 1) == 1) || (r.apart && i > 0 && !stands_after(" \t;&|()", s, i)) { continue }
+                if !s[i..s.len()].starts_with(r.at) || (r.first && i != edge) || (r.alone && i > 0 && class_at(s, i - 1) == 1) || (r.apart && i > 0 && !stands_after(" \t;&|()", s, i)) || (!r.after.is_empty() && !follows(r.after, s, i)) { continue }
                 let z = i + r.at.len()
                 // `@if` is not the start of `@iffy`.
-                if !r.word && class_at(r.at, r.at.len() - 1) == 1 && class_at(s, z) == 1 { continue }
-                if r.word { let w = word_stop(s, z); if w == z { continue }; z = w }
+                if !r.word && class_at(r.at, r.at.len() - 1) == 1 && in_word(s, z, c.letters) { continue }
+                if r.word { let w = name_end(s, z, c.letters); if w == z { continue }; z = w }
                 if r.line { z = if r.stop.is_empty() { s.len() } else { s.find_from(r.stop, z) ?? s.len() } }
                 if r.text != FAR {
                     let a = z
@@ -267,6 +321,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
                 break
             }
             if to != FAR {
+                if next != FAR && x.contexts[next].tag && !(leave && c.tag) { edges.push(Edge { at: i, opens: true }) }
                 i = to
                 if leave && stack.len() > 1 { stack.truncate(stack.len() - 1) }
                 if next != FAR && stack.len() < 40 { stack.push(next) }
@@ -275,7 +330,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
         }
         let kind = class_at(s, i)
         if kind == 1 && c.code {
-            let z = word_stop(s, i)
+            let z = name_end(s, i, c.letters)
             let w = s[i..z].clone()
             let ink = c.ink
             if is_digit(s, i) {
@@ -286,7 +341,7 @@ pub fn Syntax.colour(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
             else if z < s.len() && s.byte(z) == '(' { ink = c.calls }
             i = z
             paint(i, ink, c.face, start, mut out)
-        } else if kind == 1 { i = word_stop(s, i); paint(i, c.ink, c.face, start, mut out) }
+        } else if kind == 1 { i = name_end(s, i, c.letters); paint(i, c.ink, c.face, start, mut out) }
         else { i = next_char(s, i); paint(i, if kind == 0 { c.ink } else { c.marks }, c.face, start, mut out) }
     }
     while stack.len() > 1 && x.contexts[stack[stack.len() - 1]].line { stack.truncate(stack.len() - 1) }
