@@ -176,7 +176,7 @@ fn Editor.answer(mut e: Editor, k: u64, q: Asked, r: std.json.Value, failed: boo
         .Problems { path } => {
             if failed || text_at(r, "kind") == "unchanged" { return }
             let here = e.here()
-            if r.get_view("items") is .Some(list) { e.hear_problems(k, full_path(here, path), list) }
+            if r.get_view("items") is .Some(list) { e.hear_problems(k, full_path(here, path), list, true) }
         },
         .Names { r: row, c } => if e.mode == Mode.Insert && e.bufs[e.at].path == q.path && e.bufs[e.at].cur.r == row && e.bufs[e.at].cur.c >= c { e.hear_names(k, row, c, r) },
         .Extra { r: row, lines } => {
