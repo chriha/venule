@@ -104,8 +104,10 @@ pub struct Editor {
     /// The open question whether a program may start in a folder, more of them, and the folders
     /// for which the answer was "not now".
     pub asking: Option<Question> = .None,
-    /// The open question whether to save before closing something.
+    /// The open question whether to save before closing something, or to load files again.
     pub parting: Parting = Parting.No,
+    /// Someone came back to the terminal, and the files were not compared with the disk since.
+    pub back: bool = false,
     pub to_ask: Vec<Question> = [],
     pub not_now: Vec<str> = [],
     /// Documentation from a server, shown under `detail` in the same panel, and how far it is scrolled.

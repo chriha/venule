@@ -19,6 +19,8 @@ pub enum Cmd {
     Reopen,
     Rename, Fixes, Outline,
     ServerStart, ServerStop, ServerLog,
+    /// Reads the file on screen again.
+    Reread,
     Files, Grep, GrepHere, Commands, Buffers, Problems, Tree, Edit { path: str },
     /// The next or the previous open file.
     Turn { next: bool },
@@ -52,7 +54,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 112] = [
+pub const COMMANDS: [Command; 113] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -130,6 +132,7 @@ pub const COMMANDS: [Command; 112] = [
     Command { name: "save_and_quit_pane", title: "Save, then close pane or quit", cmd: Cmd.SaveQuit, ex: "wq" },
     Command { name: "quit_pane_without_saving", title: "Close pane, or quit without saving", cmd: Cmd.LeaveForce, ex: "q!" },
     Command { name: "save_anyway", title: "Save over changes on disk", cmd: Cmd.SaveForce, ex: "w!" },
+    Command { name: "load_again", title: "Load file again from disk", cmd: Cmd.Reread, ex: "e!" },
     Command { name: "close_file_without_saving", title: "Close file without saving", cmd: Cmd.CloseForce, ex: "bd!" },
     Command { name: "quit", title: "Quit", cmd: Cmd.Quit, ex: "qa" },
     Command { name: "quit_without_saving", title: "Quit without saving", cmd: Cmd.QuitForce, ex: "qa!" },
@@ -200,6 +203,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
             if e.bufs.any({ b => b.dirty() }) { e.part(Parting.Quit) } else { e.quit = true }
         },
         .QuitForce => e.quit = true,
+        .Reread => e.load_again(),
         .Files => e.open_over(Kind.Files),
         .Grep => e.open_over(Kind.Grep),
         .GrepHere => e.grep_here(),
@@ -347,7 +351,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     if path.is_empty() { e.say("This file has no name yet. Save it with :w name", Tone.Bad); return false }
     let there = stamp_of(path)
     if !force && there != e.bufs[i].stamp && there is .Some(_) {
-        e.say("$path changed on disk since you opened it. :w! saves over it", Tone.Bad)
+        e.say("$path changed on disk. :w! saves over it, :e! loads it", Tone.Bad)
         return false
     }
     let text = e.bufs[i].to_text()
@@ -365,6 +369,7 @@ pub fn Editor.save(mut e: Editor, i: u64, force: bool) -> bool needs { std.sys.F
     } catch { std.sys.IoError { kind, .. } => { e.say("Cannot save $path: $kind", Tone.Bad); false } }
     if !done { return false }
     e.bufs[i].stamp = stamp_of(path)
+    e.bufs[i].kept = .None
     e.bufs[i].saved = e.bufs[i].ver
     if !config {
         e.bufs[i].check(false, true)
@@ -401,8 +406,9 @@ fn Editor.close(mut e: Editor, force: bool) {
 // --- Unsaved changes ---
 
 /// What waits for the answer whether to save first: closing the file on screen, or the editor.
+/// `Reload` is the question whether to load files again that changed on disk (`disk.blood`).
 @derive(Copy, Eq, Show)
-pub enum Parting { No, File, Quit }
+pub enum Parting { No, File, Quit, Reload }
 
 fn Editor.part(mut e: Editor, what: Parting) {
     if e.git_on() { e.git_close() }
@@ -419,11 +425,12 @@ fn Editor.part(mut e: Editor, what: Parting) {
 fn Editor.unsaved(e: Editor) -> Vec<u64> {
     if e.parting == Parting.File { return [e.at] }
     let out: Vec<u64> = []
-    for j in 0..e.bufs.len() { if e.bufs[j].dirty() { out.push(j) } }
+    for j in 0..e.bufs.len() { if if e.parting == Parting.Reload { e.bufs[j].turned } else { e.bufs[j].dirty() } { out.push(j) } }
     out
 }
 
 fn Editor.parting_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    if e.parting == Parting.Reload { e.reload_key(k); return }
     let what = e.parting
     let save = k == "Enter" || k == "y"
     if !save && k != "n" { if is_escape(k) || k == "q" { e.parting = Parting.No }; return }
@@ -439,13 +446,15 @@ fn Editor.parting_rows(e: Editor, w: u64) -> Vec<(str, Ink)> {
     let list = e.unsaved()
     for j in list {
         if out.len() == 9 && list.len() > 10 { out.push(("and ${list.len() - 9} more", Ink.Sub)); break }
-        out.push((shorten_front(e.bufs[j].name(), w - 4), Ink.Text))
+        let note = if e.parting == Parting.Reload && e.bufs[j].dirty() { ", with your unsaved changes" } else { "" }
+        out.push(("${shorten_front(e.bufs[j].name(), w - std.num.min(w, 4 + note.len()))}$note", if note.is_empty() { Ink.Text } else { Ink.Yellow }))
     }
     out
 }
 
 fn Editor.parting_title(e: Editor) -> str {
     let n = e.unsaved().len()
+    if e.parting == Parting.Reload { return if n == 1 { "This file changed on disk. Load it again?" } else { "These $n files changed on disk. Load them again?" } }
     "Save ${if n == 1 { "this file" } else { "these $n files" }} before ${if e.parting == Parting.File { "closing it" } else { "quitting" }}?"
 }
 

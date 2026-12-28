@@ -1,0 +1,127 @@
+/// Files that another program changed while they are open: noticing it, and asking whether to
+/// load them again.
+namespace venule
+
+/// A file that changed less than this ago may still be being written.
+const SETTLED_NS: i64 = 1_000_000_000
+
+/// Whether nothing is open or going on that the question would interrupt.
+fn Editor.can_ask_reload(e: Editor) -> bool { e.idle() && !e.git_on() && !e.market.on && !e.has_details() && !e.git.busy && !e.git.far_busy }
+
+/// Compares the open files with the disk and asks about those that another program changed.
+/// `now` is the time in nanoseconds since 1970. Answers whether there is something new to draw.
+pub fn Editor.look_at_disk(mut e: Editor, now: i64) -> bool needs { std.sys.Fs } {
+    if !e.can_ask_reload() { return false }
+    let back = e.back
+    e.back = false
+    let news = false
+    let ask = false
+    for i in 0..e.bufs.len() {
+        e.bufs[i].turned = false
+        if e.bufs[i].path.is_empty() || e.bufs[i].temp { continue }
+        let path = e.bufs[i].path.clone()
+        let there = stamp_of(path)
+        if there == e.bufs[i].stamp { e.bufs[i].kept = .None; e.bufs[i].seen = .None; e.bufs[i].gone = 0; continue }
+        let .Some(at) = there else {
+            // Some programs take a file away for a moment to write it, so look twice.
+            if e.bufs[i].gone < 2 { e.bufs[i].gone += 1; if e.bufs[i].gone == 2 { e.say("$path is not on disk any more. :w writes it again", Tone.Bad); news = true } }
+            continue
+        }
+        e.bufs[i].gone = 0
+        // After a no, ask again only when someone comes back to a file that changed once more.
+        if e.bufs[i].kept is .Some(k) { if !back || k == at { continue } }
+        // One that grows all the time, such as a log, is not worth a question every time.
+        if at + SETTLED_NS > now && e.bufs[i].seen != there { e.bufs[i].seen = there; e.back = e.back || back; continue }
+        let read: Option<str> = try std.sys.Fs.read_text(path)
+        if read is .Some(text) { if text == e.bufs[i].to_text() {
+            e.bufs[i].stamp = there
+            news = news || e.bufs[i].dirty()
+            e.bufs[i].saved = e.bufs[i].ver
+            continue
+        } }
+        e.bufs[i].turned = true
+        ask = true
+    }
+    if ask { e.parting = Parting.Reload; e.say("", Tone.Plain) }
+    news || ask
+}
+
+/// Reads file `i` again. What was there before is one `u` away. False if it cannot be read.
+fn Editor.reread(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
+    let path = e.bufs[i].path.clone()
+    let now = stamp_of(path)
+    if now is .None { return false }
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = move read else { return false }
+    let new = Buffer.from_text(path, text)
+    let cur = e.bufs[i].cur
+    let n = e.bufs[i].lines.len()
+    if new.lines.len() != n || e.bufs[i].to_text() != text {
+        e.bufs[i].begin()
+        e.bufs[i].splice(0, n, new.lines.clone())
+    }
+    e.bufs[i].crlf = new.crlf
+    e.bufs[i].final_newline = new.final_newline
+    e.bufs[i].empty = new.empty
+    e.bufs[i].cur = cur
+    e.bufs[i].clamp(false)
+    e.bufs[i].stamp = now
+    e.bufs[i].saved = e.bufs[i].ver
+    true
+}
+
+/// Reads the files again that changed on disk and have no changes of their own, after a program
+/// that was started from here.
+fn Editor.reload(mut e: Editor) needs { std.sys.Fs } {
+    for i in 0..e.bufs.len() {
+        if e.bufs[i].dirty() || e.bufs[i].path.is_empty() { continue }
+        let now = stamp_of(e.bufs[i].path)
+        if now is .None || now == e.bufs[i].stamp { continue }
+        let _ = e.reread(i)
+    }
+}
+
+/// `:e!`
+fn Editor.load_again(mut e: Editor) needs { std.sys.Fs } {
+    let i = e.at
+    if e.bufs[i].path.is_empty() { e.say("This text is not from a file", Tone.Plain); return }
+    let lost = e.bufs[i].dirty()
+    let name = e.bufs[i].name()
+    if !e.reread(i) { e.say("Cannot read $name", Tone.Bad); return }
+    e.say("Loaded $name${if lost { ". u brings your changes back" } else { "" }}", Tone.Good)
+}
+
+// --- The question ---
+
+/// Whether some of the files have unsaved changes and others do not.
+fn Editor.reload_mixed(e: Editor) -> bool {
+    e.bufs.any({ b => b.turned && b.dirty() }) && e.bufs.any({ b => b.turned && !b.dirty() })
+}
+
+fn Editor.reload_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let all = k == "Enter" || k == "y"
+    let some = k == "s" && e.reload_mixed()
+    if !all && !some { if k == "n" || k == "q" || is_escape(k) { e.keep_texts() }; return }
+    let done: Vec<str> = []
+    let lost = false
+    let bad = ""
+    for i in 0..e.bufs.len() {
+        if !e.bufs[i].turned || (some && e.bufs[i].dirty()) { continue }
+        let mine = e.bufs[i].dirty()
+        let name = e.bufs[i].name()
+        if e.reread(i) { e.bufs[i].turned = false; done.push(name); lost = lost || mine } else { bad = name }
+    }
+    e.keep_texts()
+    if !bad.is_empty() { e.say("Cannot read $bad", Tone.Bad); return }
+    e.say("Loaded ${if done.len() == 1 { done[0].clone() } else { "${done.len()} files" }}${if lost { ". u brings your changes back" } else { "" }}", Tone.Good)
+}
+
+/// The answer no: the files that are still in question stay as they are here.
+fn Editor.keep_texts(mut e: Editor) needs { std.sys.Fs } {
+    e.parting = Parting.No
+    for i in 0..e.bufs.len() {
+        if !e.bufs[i].turned { continue }
+        e.bufs[i].turned = false
+        e.bufs[i].kept = stamp_of(e.bufs[i].path)
+    }
+}

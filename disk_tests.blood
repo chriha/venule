@@ -1,0 +1,102 @@
+namespace venule
+
+const LATER: i64 = 9_000_000_000_000_000_000
+
+/// Another program writes `path`, at the time `at` as far as the editor knows.
+fn outside(mut e: Editor, i: u64, text: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(e.bufs[i].path, std.bytes.of_str(text).view_of())
+    e.bufs[i].stamp = .Some(1)
+}
+
+fn two_open() -> Editor needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic("a.txt", std.bytes.of_str("one\n").view_of())
+    let _ = try std.sys.Fs.write_atomic("b.txt", std.bytes.of_str("two\n").view_of())
+    let e = Editor.new(Buffer.from_text("", ""))
+    let _ = e.open("a.txt")
+    let _ = e.open("b.txt")
+    e
+}
+
+test "asks to load a file that changed" {
+    provide { std.sys.MemFs } {
+        let e = two_open()
+        assert !e.look_at_disk(LATER) && e.parting == Parting.No
+        outside(mut e, 1, "new\nlines\n")
+        assert e.look_at_disk(LATER) && e.parting == Parting.Reload
+        std.test.assert_eq_str("title", "${e.parting_title()} ${e.parting_rows(80)[0].0}", "This file changed on disk. Load it again? b.txt")
+        let g = terminal.new_grid(70, 14)
+        draw(mut e, mut g)
+        // Other keys are no answer.
+        e.key("x")
+        assert e.parting == Parting.Reload && e.bufs[1].line().to_owned() == "two"
+        e.key("Enter")
+        assert e.parting == Parting.No && e.bufs[1].to_text() == "new\nlines\n" && !e.bufs[1].dirty()
+        assert !e.look_at_disk(LATER)
+        e.key("u")
+        assert e.bufs[1].to_text() == "two\n" && e.bufs[1].dirty()
+    }
+}
+
+test "a no keeps the text, and saving over the file still takes a w!" {
+    provide { std.sys.MemFs } {
+        let e = two_open()
+        e.key("x")
+        outside(mut e, 1, "new\n")
+        assert e.look_at_disk(LATER)
+        e.key("n")
+        assert e.parting == Parting.No && e.bufs[1].to_text() == "wo\n" && e.bufs[1].dirty()
+        // The same change is not asked about twice, also not after coming back.
+        assert !e.look_at_disk(LATER)
+        e.back = true
+        assert !e.look_at_disk(LATER)
+        // Another one is, but only after coming back.
+        e.bufs[1].kept = .Some(2)
+        assert !e.look_at_disk(LATER)
+        e.back = true
+        assert e.look_at_disk(LATER) && e.parting == Parting.Reload
+        e.key("Esc")
+        for k in typed(":w<Enter>") { e.key(k) }
+        assert std.sys.Fs.read_text("b.txt")? == "new\n" && e.bufs[1].dirty()
+        for k in typed(":e!<Enter>") { e.key(k) }
+        assert e.bufs[1].to_text() == "new\n" && !e.bufs[1].dirty()
+        e.key("u")
+        assert e.bufs[1].to_text() == "wo\n" && e.bufs[1].dirty()
+    }
+}
+
+test "several changed files" {
+    provide { std.sys.MemFs } {
+        let e = two_open()
+        e.key("x")
+        outside(mut e, 0, "1\n")
+        outside(mut e, 1, "2\n")
+        assert e.look_at_disk(LATER)
+        std.test.assert_eq_str("title", e.parting_title(), "These 2 files changed on disk. Load them again?")
+        std.test.assert_eq_str("row", e.parting_rows(80)[1].0, "b.txt, with your unsaved changes")
+        e.key("s")
+        assert e.parting == Parting.No && e.bufs[0].to_text() == "1\n" && e.bufs[1].to_text() == "wo\n" && e.bufs[1].dirty()
+    }
+}
+
+test "when not to ask to load again" {
+    provide { std.sys.MemFs } {
+        let e = two_open()
+        // Only the time is new.
+        outside(mut e, 1, "two\n")
+        assert !e.look_at_disk(LATER) && e.bufs[1].stamp != .Some(1)
+        // Someone types.
+        outside(mut e, 1, "new\n")
+        e.key("i")
+        e.back = true
+        assert !e.look_at_disk(LATER) && e.back
+        e.key("Esc")
+        // It may not be complete yet.
+        assert !e.look_at_disk(0) && e.parting == Parting.No && e.back
+        assert e.look_at_disk(0) && e.parting == Parting.Reload
+        e.key("Enter")
+        // It is gone, which is said once.
+        std.sys.Fs.remove("b.txt")?
+        assert !e.look_at_disk(LATER) && e.look_at_disk(LATER) && e.msg.contains("not on disk any more") && !e.look_at_disk(LATER)
+        assert e.parting == Parting.No && e.bufs[1].to_text() == "new\n"
+    }
+}
