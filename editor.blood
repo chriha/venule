@@ -936,6 +936,7 @@ fn Editor.indent_after(e: Editor, r: u64) -> str {
         || (if e.langs.def(b.lang) is .Some(d) { d.indent_end.any({ x => t.ends_with(x) }) || d.indent_start.any({ x => starts_word(t[indent_of(t)..t.len()], x) }) } else { false })
     if b.lang == MAKE && b.recipe_after(r) { return "\t" }
     if deeper { return "$ind${b.unit}" }
+    if e.langs.def(b.lang) is .Some(d) { if d.tags && b.opens_tag(d, r) { return "$ind${b.unit}" } }
     let step = if e.langs.def(b.lang) is .Some(d) { b.step_after(d, r) } else { 0 }
     if step > 0 { "$ind${b.unit}" } else if step < 0 && ind.ends_with(b.unit) { ind[0..ind.len() - b.unit.len()].clone() } else { ind }
 }

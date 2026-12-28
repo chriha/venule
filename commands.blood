@@ -557,6 +557,8 @@ fn Editor.toggle_comment(mut e: Editor) {
     let i = e.at
     let lang = e.block().lang
     let mark = match lang { .Toml | .Yaml => "#", .Markdown => "<!-- -->", .Plug(_) => if e.langs.def(lang) is .Some(d) { d.comment.clone() } else { "" }, _ => "" }
+    let own = e.comment_here()
+    if !own.is_empty() { mark = own }
     if mark.is_empty() { e.say("No comments are known for ${e.langs.name(lang)}", Tone.Plain); return }
     let cut = mark.find(" ") ?? mark.len()
     let (open, close) = (mark[0..cut].clone(), mark[cut..mark.len()].trim())

@@ -222,6 +222,23 @@ test "names: choosing, replacing, importing, undoing and repeating" {
         answers(mut e, told(mut e), "completionItem/resolve", r#"{"label":"xylo","additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use X\n"}]}"#)
         std.test.assert_eq_str("import after", std.text.join(e.bufs[0].lines, "|"), "use X|X.ylo|foo|foo")
         keys(mut e, "<Esc>")
+        // Gaps are filled in like those of a snippet, and a name may ask for what follows it.
+        let _ = told(mut e)
+        keys(mut e, "Gccv")
+        answers(mut e, told(mut e), "textDocument/completion", r#"[{"label":"value","textEdit":{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":1}},"newText":"value(${1:a}, ${2:b})$0;"},"insertTextFormat":2,"command":{"title":"","command":"editor.action.triggerSuggest"}}]"#)
+        let _ = told(mut e)
+        keys(mut e, "<Tab>")
+        assert e.servers[0].asked.any({ x => x.want is .Names { .. } })
+        keys(mut e, "1<Tab>2<Tab>!<Esc>")
+        std.test.assert_eq_str("gaps", e.bufs[0].lines[3], "value(1, 2)!;")
+        let _ = told(mut e)
+        keys(mut e, "cct")
+        answers(mut e, told(mut e), "textDocument/completion", r#"[{"label":"type","insertText":"type=\"$1\"","insertTextFormat":2,"command":{"title":"","command":"editor.action.triggerSuggest"}}]"#)
+        let _ = told(mut e)
+        keys(mut e, "<Tab>")
+        answers(mut e, told(mut e), "textDocument/completion", r#"[{"label":"date"}]"#)
+        keys(mut e, "<Tab><Esc>")
+        std.test.assert_eq_str("value", e.bufs[0].lines[3], "type=\"date\"")
     }
 }
 
@@ -231,8 +248,8 @@ test "documentation, places and the way back" {
         greet(mut e, CAN)
         let _ = told(mut e)
         keys(mut e, "K")
-        answers(mut e, told(mut e), "textDocument/hover", r#"{"contents":{"kind":"markdown","value":"```php\n<?php\nfn a_b()\n```\n\n**Does** `x` with my_own_name\n\n_@param_ [y](z)\n"}}"#)
-        std.test.assert_eq_str("doc", std.text.join(e.about, "|"), "fn a_b()||Does x with my_own_name||@param y")
+        answers(mut e, told(mut e), "textDocument/hover", r#"{"contents":{"kind":"markdown","value":"```php\n<?php\nfn a_b()\n```\n\n**Does** `x` with my_own_name\n\n![pic](data:x) _@param_ [y](z) &lt;p&gt;\n"}}"#)
+        std.test.assert_eq_str("doc", std.text.join(e.about, "|"), "fn a_b()||Does x with my_own_name||@param y <p>")
         keys(mut e, "<Esc>jgd")
         let list = told(mut e)
         // An answer that comes after the cursor moved is too late.
@@ -445,5 +462,111 @@ test "the queue for two servers rests once everything is read" {
         }
         for p in [a, b] { close_fd(p.read); close_fd(p.write) }
         close_fd(q)
+    }
+}
+
+/// Two servers with `/p/a.json` open, of which `two` is asked first.
+fn with_two(text: str) -> Editor needs { std.sys.Fs } {
+    let e = with_server(text)
+    e.specs.push(ServerSpec { name: "two", program: "two-ls", langs: [("json", "json")], leads: ["json"], root: ["a.json"] })
+    for i in 0..e.bufs.len() { e.bufs[i].served = "" }
+    e.serve(false)
+    e.key("Enter")
+    for k in 0..e.servers.len() {
+        e.servers[k].hello()
+        let _ = sent_to(mut e, k)
+        let able = if e.servers[k].spec.name == "one" { ONE_CAN } else { CAN }
+        tells(mut e, k, "{\"id\":${e.servers[k].next - 1},\"result\":{\"capabilities\":$able}}")
+    }
+    e
+}
+
+const ONE_CAN: str = r#"{"textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"completionProvider":{},"renameProvider":true,"executeCommandProvider":{"commands":["typescript.tsserverRequest"]}}"#
+
+fn tells(mut e: Editor, k: u64, body: str) needs { std.sys.Fs } { e.heard(k, std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body").view_of()) }
+
+/// The last question of each kind that server `k` got since the last look, as `method id`.
+fn sent_to(mut e: Editor, k: u64) -> Vec<(str, u64, str)> {
+    let out: Vec<(str, u64, str)> = []
+    let at: u64 = 0
+    while frame_at(e.servers[k].out.view_of(), at) is .Some((from, to)) {
+        let v = std.json.Value.parse(std.text.from_utf8_lossy(e.servers[k].out.view_range(from, to))) ?? std.json.Value.Null
+        out.push((text_at(v, "method"), num_at(v, "id"), if v.get_view("params") is .Some(p) { p.encode() } else { "" }))
+        at = to
+    }
+    e.servers[k].out.clear()
+    out
+}
+
+/// Answers the question `method` to server `k`, which has to be there.
+fn gives(mut e: Editor, k: u64, method: str, result: str) needs { std.sys.Fs, std.test.Asserts } {
+    let id = FAR
+    for (m, n, _) in sent_to(mut e, k) { if m == method { id = n } }
+    std.test.assert_eq_str("${e.servers[k].spec.name} is asked for $method", if id == FAR { "no" } else { "yes" }, "yes")
+    tells(mut e, k, "{\"id\":$id,\"result\":$result}")
+}
+
+test "what one server does not know another one is asked" {
+    provide { std.sys.MemFs } {
+        let e = with_two("[foo, 2]\n[3]\n")
+        let all = e.servers_for(e.at)
+        assert all.len() == 2
+        let (two, one) = (all[0], all[1])
+        assert e.servers[two].spec.name == "two" && e.servers[one].spec.name == "one"
+        let _ = sent_to(mut e, one)
+        keys(mut e, "lK")
+        gives(mut e, two, "textDocument/hover", "null")
+        gives(mut e, one, "textDocument/hover", r#"{"contents":"from one"}"#)
+        std.test.assert_eq_str("doc", std.text.join(e.about, "|"), "from one")
+        keys(mut e, "<Esc>gd")
+        gives(mut e, two, "textDocument/definition", "[]")
+        gives(mut e, one, "textDocument/definition", r#"{"uri":"file:///p/a.json","range":{"start":{"line":1,"character":1},"end":{"line":1,"character":2}}}"#)
+        assert e.bufs[e.at].cur == Pos { r: 1, c: 1 }
+        keys(mut e, "k")
+        e.rename_to("bar")
+        gives(mut e, two, "textDocument/rename", "null")
+        gives(mut e, one, "textDocument/rename", r#"{"changes":{"file:///p/a.json":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":4}},"newText":"bar"}]}}"#)
+        assert e.bufs[e.at].lines[0] == "[bar, 2]"
+    }
+}
+
+test "names of two servers make one list" {
+    provide { std.sys.MemFs } {
+        let e = with_two("\n")
+        let all = e.servers_for(e.at)
+        let _ = sent_to(mut e, all[0])
+        let _ = sent_to(mut e, all[1])
+        keys(mut e, "ia")
+        gives(mut e, all[1], "textDocument/completion", r#"[{"label":"ab"}]"#)
+        gives(mut e, all[0], "textDocument/completion", r#"[{"label":"ac"}]"#)
+        if e.names is .Some(n) { assert n.fit.len() == 2 } else { assert false }
+        keys(mut e, "c")
+        // The second one has nothing, which does not close the list.
+        gives(mut e, all[1], "textDocument/completion", r#"[{"label":"ac2"}]"#)
+        gives(mut e, all[0], "textDocument/completion", "[]")
+        if e.names is .Some(n) { assert n.fit.len() == 1 && n.all[n.fit[0]].label == "ac2" } else { assert false }
+    }
+}
+
+test "questions of one server to TypeScript's" {
+    provide { std.sys.MemFs } {
+        let e = with_two("\n")
+        let all = e.servers_for(e.at)
+        let (vue, ts) = (all[0], all[1])
+        let _ = sent_to(mut e, vue)
+        let _ = sent_to(mut e, ts)
+        tells(mut e, vue, r#"{"method":"tsserver/request","params":[[7,"_vue:projectInfo",{"file":"/p/a.json"}]]}"#)
+        let sent = sent_to(mut e, ts)
+        assert sent.len() == 1 && sent[0].0 == "workspace/executeCommand"
+        std.test.assert_eq_str("what is passed on", sent[0].2, r#"{"command":"typescript.tsserverRequest","arguments":["_vue:projectInfo",{"file":"/p/a.json"}]}"#)
+        tells(mut e, ts, "{\"id\":${sent[0].1},\"result\":{\"body\":{\"x\":1}}}")
+        let back = sent_to(mut e, vue)
+        assert back.len() == 1 && back[0].0 == "tsserver/response" && back[0].2 == r#"[[7,{"x":1}]]"#
+        // Without an answer to come it gets an empty one, now and when the other one ends.
+        tells(mut e, vue, r#"{"method":"tsserver/request","params":[8,"a",null]}"#)
+        e.server_gone(ts, "ended", false)
+        tells(mut e, vue, r#"{"method":"tsserver/request","params":[9,"a",null]}"#)
+        let back = sent_to(mut e, vue)
+        assert back.len() == 2 && back[0].2 == "[[8,null]]" && back[1].2 == "[[9,null]]"
     }
 }

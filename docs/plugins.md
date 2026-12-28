@@ -73,8 +73,8 @@ root = ["composer.json"]
 
 | Table | Keys |
 | --- | --- |
-| `[[language]]` | `name`, `files` (`"*.php"` or a whole name), `syntax`, `ink` (its colour in the status line), `comment` (`"//"`, or `"<!-- -->"` for two sides), `indent_end` and `indent_start` (a line that ends or starts with one of these indents the next), `indent` (a number of spaces, or `"tab"`, for a file in which no line is indented yet; two spaces without it) |
-| `[[server]]` | `name`, `program`, `args`, `languages` (`{ php = "php" }`: Venule's name, then the server's), `root`, `options`, `settings`, `install` (shown if the program is missing) |
+| `[[language]]` | `name`, `files` (`"*.php"` or a whole name), `syntax`, `ink` (its colour in the status line), `comment` (`"//"`, or `"<!-- -->"` for two sides), `indent_end` and `indent_start` (a line that ends or starts with one of these indents the next), `indent` (a number of spaces, or `"tab"`, for a file in which no line is indented yet; two spaces without it), `tags = true` (it has tags like HTML, see [Tags](#tags)) |
+| `[[server]]` | `name`, `program`, `args`, `languages` (`{ php = "php" }`: Venule's name, then the server's), `root`, `options`, `settings`, `install` (shown if the program is missing), `with` (see [Several servers](#several-servers)) |
 | `[[formatter]]` | `program`, `args`, `languages`, `config`. It gets the text as input and prints it formatted. `{file}` in `args` is the path. It is used if the project has one of the files in `config` |
 | `[[command]]` | `title`, `run` (a function in `main.lua`), `name` (for `:name`), `menu` (the keys after `Space`, such as `"at"`), `hint` (the label there), `languages` (none means everywhere) |
 | `[[on]]` | `event` (`open`, `save` or `create`), `languages`, `run` |
@@ -86,6 +86,38 @@ root = ["composer.json"]
 `json`, `toml`, `yaml`, `markdown`, `lua`, `bash` and `make` are built in, so a plugin can add a server, a formatter or snippets for them without a `[[language]]` of its own. One with the same `name` and `files` takes the place of Venule's `lua`, `bash` or `make`.
 
 The first `[[server]]` is used unless the settings name another one.
+
+### Several servers
+
+A file can have more than one language server, for instance because two plugins have one for it. Venule shows the problems and the names to complete of all of them. For anything else it asks one after the other until one has an answer, and starts with a server from the plugin that also has the language.
+
+- `with = "vue"` starts a server together with the one called `vue` from the same plugin, and only if that one is in use.
+- Two plugins can describe a server with the same `name`. It runs once, with the `program` of the first and the `languages`, `root`, `options` and `settings` of both. Lists are put together, and where both have a value the first one counts.
+- `{package of NAME}` in `options` becomes the folder of the npm package the program `NAME` belongs to.
+
+This is how Vue gets TypeScript's server in its files:
+
+```toml
+[[server]]
+name = "vue"
+program = "vue-language-server"
+args = ["--stdio"]
+languages = { vue = "vue" }
+
+[[server]]
+name = "typescript"
+with = "vue"
+program = "typescript-language-server"
+args = ["--stdio"]
+languages = { vue = "vue", typescript = "typescript" }
+
+[[server.options.plugins]]
+name = "@vue/typescript-plugin"
+location = "{package of vue-language-server}"
+languages = ["vue"]
+```
+
+Vue's server asks TypeScript's through the editor, with `tsserver/request`. Venule passes that on to the server of the same file that can run `typescript.tsserverRequest`, and brings the answer back.
 
 ## Syntax files
 
@@ -111,7 +143,7 @@ escape = '\'
 rules = [{ at = "$", word = true, ink = "text" }]
 ```
 
-A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with), `any_case = true` (for its words) and `joins` (next to one of these characters a word is not one of `words`: with `"-/"` the `test` in `my-test` and `test/a` is plain).
+A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with), `any_case = true` (for its words) and `joins` (next to one of these characters a word is not one of `words`: with `"-/"` the `test` in `my-test` and `test/a` is plain). `letters = "-"` makes these characters part of a word, `comment` is the way to comment out lines that start in this context, and `tag = true` is for [tags](#tags).
 
 A rule starts with the text in `at`. The first rule that fits counts.
 
@@ -124,10 +156,29 @@ A rule starts with the text in `at`. The first rule that fits counts.
 | `args` | go into this context if a `(` follows |
 | `text`, `raw` | go into this context for `<<<NAME`, or for `<<<'NAME'` |
 | `first` | only as the first text of a line |
+| `after` | only as the first text of a line, or if one of these characters comes before it, spaces aside |
 | `alone` | not right after a letter, a digit or `_` |
 | `apart` | only as the first text of a line, or after a space or one of `;&\|()` |
 
 Colours are the names of Catppuccin: `text sub dim red peach yellow green teal sky blue mauve pink`. A file can build on another one with `base = "php.toml"`: contexts with the same name replace its own.
+
+### Tags
+
+In a language with `tags = true`, Venule closes a tag when you type its `>`, indents what is in it, and `Enter` between the two tags opens them up. It knows a tag by its context, which goes from the `<` to the `>` and has `tag = true`:
+
+```toml
+[[context]]
+name = "page"
+rules = [{ at = "</", word = true, enter = "tag", ink = "blue" }, { at = "<", word = true, enter = "tag", ink = "blue" }]
+
+[[context]]
+name = "tag"
+tag = true
+end = ">"
+rules = [{ at = '"', enter = "value", ink = "green" }]
+```
+
+A tag that ends with `/>` stays alone, and so do those that never have an end in HTML, such as `<br>`.
 
 ## Snippets
 

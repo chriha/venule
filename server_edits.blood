@@ -121,11 +121,15 @@ fn Editor.rename_to(mut e: Editor, name: str) needs { std.sys.Fs } {
     if name.is_empty() || name == e.bufs[e.at].word_here() { return }
     e.flush_all()
     let .Some(k) = e.server_that({ s => s.rename }) else { e.no_server("rename"); return }
+    e.ask_name(k, name)
+}
+
+fn Editor.ask_name(mut e: Editor, k: u64, name: str) {
     let p = e.spot(k, ",\"newName\":${js(name)}")
     if p.is_empty() { return }
     let then = e.states_now()
     let b: view Buffer = e.bufs[e.at]
-    e.servers[k].ask("textDocument/rename", p, .Some(b), Want.Change { then, done: "Renamed to $name" })
+    e.servers[k].ask("textDocument/rename", p, .Some(b), Want.Rename { then, name: name.clone() })
     e.say("Renaming…", Tone.Plain)
 }
 
@@ -137,6 +141,14 @@ fn Editor.flush_all(mut e: Editor) needs { std.sys.Fs } { for i in 0..e.bufs.len
 pub fn Editor.ask_fixes(mut e: Editor) needs { std.sys.Fs } {
     e.flush_all()
     let .Some(k) = e.server_that({ s => s.fixes }) else { e.no_server("fix anything"); return }
+    // The one that found the problem knows best what to do about it.
+    let r = e.bufs[e.at].cur.r
+    let from = FAR
+    for p in e.bufs[e.at].heard { if from == FAR && p.a.r == r && e.servers[p.by - 1].phase == Phase.Ready && e.servers[p.by - 1].fixes { from = p.by - 1 } }
+    e.ask_fixes_of(if from == FAR { k } else { from })
+}
+
+fn Editor.ask_fixes_of(mut e: Editor, k: u64) {
     let b: view Buffer = e.bufs[e.at]
     let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
     if i == FAR { return }
@@ -172,6 +184,7 @@ fn Editor.hear_fixes(mut e: Editor, k: u64, v: std.json.Value, then: Vec<(str, u
     }
     first.append_move(std.mem.take(mut e.fixes))
     e.fixes = move first
+    if e.fixes.is_empty() { if e.server_after(k, { s => s.fixes }) is .Some(j) { e.ask_fixes_of(j); return } }
     if e.fixes.is_empty() { e.say("${e.servers[k].spec.name} has no fixes for this", Tone.Plain); return }
     for f in e.fixes { picks.push((f.title.clone(), "")) }
     e.fixes_then = then.clone()
@@ -254,6 +267,10 @@ fn Editor.hear_format(mut e: Editor, k: u64, path: str, seen: str, v: std.json.V
 pub fn Editor.ask_outline(mut e: Editor) needs { std.sys.Fs } {
     e.flush(e.at, true)
     let .Some(k) = e.server_that({ s => s.symbols }) else { e.no_server("list what is in a file"); return }
+    e.ask_outline_of(k)
+}
+
+fn Editor.ask_outline_of(mut e: Editor, k: u64) {
     let b: view Buffer = e.bufs[e.at]
     let i = e.servers[k].docs.find_index({ d => d.path == b.path }) ?? FAR
     if i == FAR { return }
@@ -292,6 +309,7 @@ fn item_pos(x: Item) -> Pos { if x.cmd is .Jump { path: _, r, c } { Pos { r, c }
 fn Editor.hear_outline(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
     let found: Vec<Item> = []
     e.add_symbols(k, v, 0, mut found)
+    if found.is_empty() { if e.server_after(k, { s => s.symbols }) is .Some(j) { e.ask_outline_of(j); return } }
     if found.is_empty() { e.say("Nothing in this file has a name", Tone.Plain); return }
     // Servers send any order. Lists grow upwards from the prompt, so the end of the file comes first.
     found.reverse()

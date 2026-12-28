@@ -12,6 +12,9 @@ pub struct ServerSpec {
     pub program: str,
     pub args: Vec<str> = [],
     pub langs: Vec<(str, str)> = [],
+    /// Those of its languages for which it is the plugin's own choice. A server that only helps
+    /// another one out is asked after it.
+    pub leads: Vec<str> = [],
     pub root: Vec<str> = [],
     pub options: str = "{}",
     pub settings: str = "{}",
@@ -36,18 +39,20 @@ pub enum Phase {
 pub enum Want {
     Hello,
     Hover,
-    Places { title: str },
+    Places { find: Find },
     Problems { path: str },
     Names { r: u64, c: u64 },
     /// More about a name that was put in when the cursor was on line `r` of `lines`.
     Extra { r: u64, lines: u64 },
     Signature,
-    /// A change to files, which were in the state `then`. `done` is what to say about it.
-    Change { then: Vec<(str, u64)>, done: str },
+    /// The changes to files, which were in the state `then`.
+    Rename { then: Vec<(str, u64)>, name: str },
     Fixes { then: Vec<(str, u64)> },
     /// The rest of a fix that was chosen, and the end of one that the server carries out itself.
     Fix { then: Vec<(str, u64)>, title: str },
     Run { title: str },
+    /// The answer goes on to server `to`, which knows the question as `id`.
+    Passed { to: u64, id: u64 },
     Format { seen: str },
     Outline,
     Nothing,
@@ -60,6 +65,8 @@ pub struct Doc { pub path: str, pub uri: str, pub ver: u64, pub saved: u64, pub 
 
 pub struct Server {
     pub spec: ServerSpec,
+    /// The options of `spec`, as they are sent.
+    pub options: str,
     /// The project's folder.
     pub root: str,
     pub phase: Phase,
@@ -74,6 +81,8 @@ pub struct Server {
     /// What it is busy with, for the status line.
     pub busy: Vec<(str, str)> = [],
     pub leaving: bool = false,
+    /// Questions to TypeScript that wait for its server.
+    pub waiting: Vec<Passing> = [],
     // What it can do.
     pub utf8: bool = false,
     pub sync: u64 = 0,
@@ -92,9 +101,14 @@ pub struct Server {
     pub fill_fixes: bool = false,
     pub format: bool = false,
     pub symbols: bool = false,
+    /// It hands questions on to `tsserver`.
+    pub typescript: bool = false,
     pub triggers: Vec<str> = [],
     pub sign_triggers: Vec<str> = [],
 }
+
+/// A question that one server has for TypeScript's, see `Editor.pass_on`.
+pub struct Passing { pub id: u64, pub command: str, pub args: str }
 
 /// Files bigger than this stay out of it.
 const MOST_SERVED: u64 = 4_000_000
@@ -102,7 +116,7 @@ const MOST_SERVED: u64 = 4_000_000
 const MOST_HEARD: u64 = 500
 
 fn Server.new(spec: ServerSpec, root: str, phase: Phase) -> Server {
-    Server { spec: spec.clone(), root: root.clone(), phase, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new() }
+    Server { spec: spec.clone(), options: spec.options.clone(), root: root.clone(), phase, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new() }
 }
 
 // --- JSON ---
@@ -216,7 +230,7 @@ fn Server.forget(mut s: Server, old: Asked -> bool) {
     for id in gone { s.tell("$$/cancelRequest", "{\"id\":$id}") }
 }
 
-const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"applyEdit\":true,\"executeCommand\":{},\"workspaceEdit\":{\"documentChanges\":true},\"didChangeConfiguration\":{},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false,\"dataSupport\":true},\"diagnostic\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"implementation\":{\"linkSupport\":true},\"rename\":{},\"formatting\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"source\"]}},\"isPreferredSupport\":true,\"disabledSupport\":true,\"dataSupport\":true,\"resolveSupport\":{\"properties\":[\"edit\"]}},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"labelDetailsSupport\":true,\"insertReplaceSupport\":true,\"documentationFormat\":[\"plaintext\"],\"resolveSupport\":{\"properties\":[\"additionalTextEdits\",\"detail\"]}},\"contextSupport\":true}}}"
+const ABLE: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"applyEdit\":true,\"executeCommand\":{},\"workspaceEdit\":{\"documentChanges\":true},\"didChangeConfiguration\":{},\"diagnostics\":{\"refreshSupport\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false,\"dataSupport\":true},\"diagnostic\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"implementation\":{\"linkSupport\":true},\"rename\":{},\"formatting\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"source\"]}},\"isPreferredSupport\":true,\"disabledSupport\":true,\"dataSupport\":true,\"resolveSupport\":{\"properties\":[\"edit\"]}},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"completionItem\":{\"snippetSupport\":true,\"labelDetailsSupport\":true,\"insertReplaceSupport\":true,\"documentationFormat\":[\"plaintext\"],\"resolveSupport\":{\"properties\":[\"additionalTextEdits\",\"detail\"]}},\"contextSupport\":true}}}"
 
 /// The first words to a server that was just started.
 pub fn Server.hello(mut s: Server) {
@@ -228,8 +242,9 @@ pub fn Server.hello(mut s: Server) {
     s.asked.clear()
     s.docs.clear()
     s.busy.clear()
+    s.waiting.clear()
     let uri = js(uri_of(s.root))
-    let params = "{\"processId\":null,\"clientInfo\":{\"name\":\"Venule\"},\"rootPath\":${js(s.root)},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":${js(name_of(s.root))}}],\"initializationOptions\":${s.spec.options},\"capabilities\":$ABLE}"
+    let params = "{\"processId\":null,\"clientInfo\":{\"name\":\"Venule\"},\"rootPath\":${js(s.root)},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":${js(name_of(s.root))}}],\"initializationOptions\":${s.options},\"capabilities\":$ABLE}"
     s.ask("initialize", params, .None, Want.Hello)
 }
 
@@ -262,6 +277,7 @@ fn Server.learn(mut s: Server, caps: std.json.Value) {
     if caps.get_view("codeActionProvider") is .Some(x) { s.fill_fixes = can(x, "resolveProvider") }
     s.format = can(caps, "documentFormattingProvider")
     s.symbols = can(caps, "documentSymbolProvider")
+    if caps.get_view("executeCommandProvider") is .Some(x) { s.typescript = texts_at(x, "commands").contains(TSSERVER) }
     if caps.get_view("completionProvider") is .Some(x) {
         s.names = !x.is_null()
         s.triggers = texts_at(x, "triggerCharacters")
@@ -272,6 +288,52 @@ fn Server.learn(mut s: Server, caps: std.json.Value) {
         s.sign_triggers = texts_at(x, "triggerCharacters")
         for t in texts_at(x, "retriggerCharacters") { s.sign_triggers.push(t.clone()) }
     }
+}
+
+// --- Servers that need TypeScript's ---
+
+/// The command with which TypeScript's servers pass a question on to `tsserver`.
+const TSSERVER: str = "typescript.tsserverRequest"
+
+/// Vue's server knows nothing about types by itself. It sends its questions to the editor, which
+/// has to ask the TypeScript server that has the same files.
+fn Editor.pass_on(mut e: Editor, k: u64, p: std.json.Value) {
+    // Some put the three parts into a list of their own.
+    let none = std.json.Value.Null
+    let v: view std.json.Value = if p.at_view(0) is .Some(x) { if x.is_array() { x } else { p } } else { none }
+    let .Some(id) = v.at_view(0) else { return }
+    let command = if v.at_view(1) is .Some(x) { x.as_str() ?? "" } else { "" }
+    let args = if v.at_view(2) is .Some(x) { x.encode() } else { "null" }
+    e.servers[k].waiting.push(Passing { id: id.as_u64() ?? 0, command, args })
+    e.pass_waiting()
+}
+
+fn Editor.pass_waiting(mut e: Editor) {
+    for k in 0..e.servers.len() {
+        if e.servers[k].waiting.is_empty() || e.servers[k].phase != Phase.Ready { continue }
+        // The one to ask, or whether it may still come.
+        let to = FAR
+        let later = false
+        for b in e.bufs {
+            if !b.serves.contains(k) { continue }
+            for j in b.serves {
+                if j == k || j >= e.servers.len() { continue }
+                match e.servers[j].phase { .Ready => if e.servers[j].typescript && to == FAR { to = j }, .Off => (), _ => later = true }
+            }
+        }
+        if to == FAR && later { continue }
+        for x in std.mem.take(mut e.servers[k].waiting) {
+            if to == FAR { e.servers[k].passed(x.id, "null"); continue }
+            e.servers[to].ask("workspace/executeCommand", "{\"command\":${js(TSSERVER)},\"arguments\":[${js(x.command)},${x.args}]}", .None, Want.Passed { to: k, id: x.id })
+        }
+    }
+}
+
+fn Server.passed(mut s: Server, id: u64, body: str) { if s.phase == Phase.Ready { s.tell("tsserver/response", "[[$id,$body]]") } }
+
+/// Server `k` answers nothing any more, so whoever waits for it gets an empty answer.
+fn Editor.free_passed(mut e: Editor, k: u64) {
+    for x in e.servers[k].asked.clone() { if x.want is .Passed { to, id } { if to < e.servers.len() { e.servers[to].passed(id, "null") } } }
 }
 
 // --- Which file needs which server ---
@@ -313,8 +375,9 @@ fn Editor.find_servers(mut e: Editor) needs { std.sys.Fs } {
         if e.bufs[i].path.is_empty() { continue }
         let lang = e.lang_name(i)
         let path = full_path(e.here(), e.bufs[i].path)
-        for j in 0..e.specs.len() {
-            if e.specs[j].id_for(lang).is_empty() { continue }
+        let order: Vec<u64> = []
+        for leads in [true, false] { for j in 0..e.specs.len() { if !e.specs[j].id_for(lang).is_empty() && e.specs[j].leads.contains(lang) == leads { order.push(j) } } }
+        for j in order {
             let root = find_root(path, e.specs[j].root)
             let k = e.servers.find_index({ s => s.spec.name == e.specs[j].name && s.root == root }) ?? FAR
             if k == FAR {
@@ -355,6 +418,7 @@ pub fn Editor.serve(mut e: Editor, idle: bool) needs { std.sys.Fs } {
         }
     }
     for i in 0..e.bufs.len() { e.flush(i, idle) }
+    e.pass_waiting()
     e.next_question()
 }
 
@@ -523,6 +587,7 @@ fn Editor.hear(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
         // Only errors are worth the line. The rest is in the log.
         "window/showMessage" => if num_at(p, "type") == 1 { e.say("${e.servers[k].spec.name}: ${text_at(p, "message").split("\n")[0]}", Tone.Bad) },
         "$$/progress" => e.servers[k].progress(p),
+        "tsserver/request" => e.pass_on(k, p),
         _ => (),
     }
 }
@@ -613,6 +678,7 @@ fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value, 
 pub fn Editor.server_gone(mut e: Editor, k: u64, why: str, again: bool) {
     let name = e.servers[k].spec.name.clone()
     let planned = e.servers[k].leaving
+    e.free_passed(k)
     e.servers[k].leaving = false
     e.servers[k].busy.clear()
     e.servers[k].asked.clear()
