@@ -143,7 +143,7 @@ escape = '\'
 rules = [{ at = "$", word = true, ink = "text" }]
 ```
 
-A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with), `any_case = true` (for its words) and `joins` (next to one of these characters a word is not one of `words`: with `"-/"` the `test` in `my-test` and `test/a` is plain). `letters = "-"` makes these characters part of a word, `comment` is the way to comment out lines that start in this context, and `tag = true` is for [tags](#tags).
+A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with), `any_case = true` (for its words), `big_calls = true` (a word with a capital is one of `calls`, not of `types`, if a `(` follows) and `joins` (next to one of these characters a word is not one of `words`: with `"-/"` the `test` in `my-test` and `test/a` is plain). `letters = "-"` makes these characters part of a word, `comment` is the way to comment out lines that start in this context, and `tag = true` is for [tags](#tags).
 
 A rule starts with the text in `at`. The first rule that fits counts.
 

@@ -27,6 +27,8 @@ pub struct Context {
     calls: Ink = Ink.Text,
     types: Ink = Ink.Text,
     marks: Ink = Ink.Text,
+    /// Whether a word with a capital is a call if a `(` follows, as in Go.
+    big_calls: bool = false,
     any_case: bool = false,
     /// Next to one of these, as in `read-only`, a word is not in `words`.
     joins: str = "",
@@ -131,6 +133,7 @@ fn read_context(v: toml.Value, names: Vec<str>, mut wrong: str) -> Context {
     c.line = v.get_bool("line") ?? false
     c.label = v.get_bool("label") ?? false
     c.any_case = v.get_bool("any_case") ?? false
+    c.big_calls = v.get_bool("big_calls") ?? false
     c.joins = v.get_str("joins") ?? ""
     c.letters = v.get_str("letters") ?? ""
     c.tag = v.get_bool("tag") ?? false
@@ -334,7 +337,7 @@ fn Syntax.walk(x: Syntax, s: str, state: u32, mut out: Vec<Seg>, mut edges: Vec<
                 while z < s.len() && ((s.byte(z) == '.' && is_digit(s, z + 1)) || class_at(s, z) == 1) { z += 1 }
                 ink = c.numbers
             } else if c.words.lookup(if c.any_case { w.lower() } else { w }) is .Some(k) && (c.joins.is_empty() || !(stands_after(c.joins, s, i) || stands_after(c.joins, s, z + 1))) { ink = k }
-            else if b >= 'A' && b <= 'Z' { ink = c.types }
+            else if b >= 'A' && b <= 'Z' && !(c.big_calls && z < s.len() && s.byte(z) == '(') { ink = c.types }
             else if z < s.len() && s.byte(z) == '(' { ink = c.calls }
             i = z
             paint(i, ink, c.face, start, mut out)
