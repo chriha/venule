@@ -1,0 +1,466 @@
+/// The programming languages Venule knows without a plugin: Lua and Bash, and Makefiles, which
+/// have a file of their own. They have a syntax like
+/// the ones plugins bring (see `syntax.blood`), and stand first in `Langs`. What starts and ends
+/// their blocks indents the lines, and Lua gets a check of its own.
+namespace venule
+
+pub const LUA: Lang = Lang.Plug { n: 0 }
+pub const BASH: Lang = Lang.Plug { n: 1 }
+/// How many languages are in `Langs` before those of plugins.
+const BUILT_IN: u64 = 3
+
+/// The built-in languages, for plugins to add theirs.
+pub fn Langs.new() -> Langs {
+    let bash = BASH_SYNTAX.replace("WORDS", BASH_WORDS).replace("RULES", BASH_RULES)
+    Langs { list: [
+        LangDef {
+            name: "lua", ink: Ink.Blue, comment: "--", syntax: built_in(LUA_SYNTAX),
+            opens: ["function", "if", "do", "repeat"], turns: ["else", "elseif"], closes: ["end", "until"],
+        },
+        LangDef {
+            name: "bash", ink: Ink.Green, comment: "#", syntax: built_in(bash),
+            opens: ["if", "for", "while", "until", "select", "case"], turns: ["then", "do", "else", "elif"], closes: ["fi", "done", "esac"],
+        },
+        make_lang(),
+    ] }
+}
+
+fn built_in(text: str) -> Syntax { match read_syntax([text.clone()]) { .Ok(x) => x, .Err(_) => Syntax {} } }
+
+/// The language of a file without an ending that says so in its first line, such as `#!/bin/sh`.
+fn lang_of_script(path: str, first: str) -> Lang {
+    if !first.starts_with("#!") || name_of(path).contains(".") { return Lang.Text }
+    // `/usr/bin/env -S bash -e` is Bash too.
+    let rest = first[2..first.len()].clone()
+    for w in rest.split(" ") {
+        let name = name_of(w)
+        if name.starts_with("lua") || name == "texlua" { return LUA }
+        if name == "make" || name == "gmake" { return MAKE }
+        match name { "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh" | "bats" => return BASH, _ => () }
+    }
+    Lang.Text
+}
+
+// --- Indentation ---
+
+/// How deep the line `s` goes: its lowest point and its end, counted in blocks from its start.
+fn LangDef.depth(d: LangDef, s: str, state: u32) -> (i64, i64) {
+    let segs: Vec<Seg> = []
+    let _ = d.syntax.colour(s, state, mut segs)
+    let low: i64 = 0
+    let now: i64 = 0
+    let from: u64 = 0
+    for x in segs {
+        // Keywords only, not the same words in a comment or a string.
+        if x.ink == Ink.Mauve {
+            let w = s[from..x.to].clone()
+            if d.closes.contains(w) || d.turns.contains(w) { now -= 1 }
+            low = std.num.min(low, now)
+            if d.opens.contains(w) || d.turns.contains(w) { now += 1 }
+        }
+        from = x.to
+    }
+    (low, now)
+}
+
+/// Whether the line after `r` is a step further in (1), further out (-1) or neither, going by the
+/// words in line `r`.
+fn Buffer.step_after(b: Buffer, d: LangDef, r: u64) -> i64 {
+    if d.opens.is_empty() { return 0 }
+    let state = b.state_at(r)
+    let (low, end) = d.depth(b.lines[r], state)
+    if end > low { return 1 }
+    if b.lang != BASH || state != 0 { return 0 }
+    let t = b.lines[r].trim()
+    if t.starts_with("#") { return 0 }
+    // In a `case`: `a | b)` alone, and the `;;` after what it does.
+    let open: u64 = 0
+    let shut: u64 = 0
+    for i in 0..t.len() { if t.byte(i) == '(' { open += 1 } else if t.byte(i) == ')' { shut += 1 } }
+    if t.len() > 1 && t.ends_with(")") && open == 0 && shut == 1 && !t.replace(" | ", "|").contains(" ") { return 1 }
+    if t.ends_with(";;") && shut <= open && indent_of(b.lines[r]) > 0 { return -1 }
+    0
+}
+
+/// Moves the cursor's line out to where its block began, once a word such as `end` or `else` is
+/// all it has. This waits for the key after the word, as `end` may become `endpoint`.
+fn Editor.pull_out(mut e: Editor) {
+    let i = e.at
+    if !(e.rows is .None) || !(e.snip is .None) { return }
+    let .Some(d) = e.langs.def(e.bufs[i].lang) else { return }
+    let cur = e.bufs[i].cur
+    let l: view str = e.bufs[i].line()
+    let ind = indent_of(l)
+    if d.closes.is_empty() || cur.r == 0 || ind == 0 || ind >= cur.c || class_at(l, cur.c) == 1 { return }
+    let word = l[ind..cur.c].clone()
+    if !d.closes.contains(word) && !d.turns.contains(word) { return }
+    e.know_block()
+    let .Some(d) = e.langs.def(e.bufs[i].lang) else { return }
+    let b: view Buffer = e.bufs[i]
+    let (low, _) = d.depth(b.lines[cur.r], b.state_at(cur.r))
+    if low == 0 { return }
+    let need: i64 = 1
+    let r = cur.r
+    while r > 0 && cur.r - r < 5000 {
+        r -= 1
+        let (low, end) = d.depth(b.lines[r], b.state_at(r))
+        if end - low >= need {
+            let to = b.lines[r][0..indent_of(b.lines[r])].clone()
+            if to.len() >= ind { return }
+            let line = "$to${b.lines[cur.r][ind..b.lines[cur.r].len()]}"
+            let c = cur.c - ind + to.len()
+            e.bufs[i].set_line(cur.r, move line)
+            e.bufs[i].cur.c = c
+            return
+        }
+        need -= end
+    }
+}
+
+// --- The check for Lua ---
+
+struct Opened { at: u64, word: str, ind: u64 }
+
+/// Blocks, brackets, strings and comments that are not closed, or closed without being open. It
+/// says nothing about the rest, so it is right about every version of Lua. Only the first
+/// mistake counts, as it makes the rest unreadable.
+pub fn check_lua(s: str) -> Vec<Found> {
+    // A template only becomes Lua once it is filled in.
+    if s.contains("{% ") { return [] }
+    let open: Vec<Opened> = []
+    // A block that ended further out than it began probably misses its own `end`.
+    let odd: Option<Found> = .None
+    let ind: u64 = 0
+    let fresh = true
+    let i: u64 = if s.starts_with("#") { s.find("\n") ?? s.len() } else { 0 }
+    while i < s.len() {
+        let x = s.byte(i)
+        if x == 10 { fresh = true; ind = 0; i += 1; continue }
+        if is_gap(x) { if fresh { ind += 1 }; i += 1; continue }
+        let first = fresh
+        fresh = false
+        let note = s[i..s.len()].starts_with("--")
+        let at = if note { i + 2 } else { i }
+        let level = long_level(s, at)
+        if level is .Some(n) {
+            let close = "]${std.text.repeat("=", n)}]"
+            let end = s.find_from(close, at + n + 2) ?? FAR
+            if end == FAR { return [Found { at: i, end: at + n + 2, msg: if note { "this comment is never closed" } else { "this string is never closed" } }] }
+            i = end + close.len()
+            continue
+        }
+        if note { i = s.find_from("\n", i) ?? s.len(); continue }
+        if x == '"' || x == '\'' {
+            let end = lua_string_end(s, i)
+            if end == FAR { return [Found { at: i, end: s.find_from("\n", i) ?? s.len(), msg: "this string is never closed" }] }
+            i = end
+            continue
+        }
+        let z = if class_at(s, i) == 1 { word_stop(s, i) } else { next_char(s, i) }
+        let w = s[i..z].clone()
+        let from = i
+        i = z
+        match w {
+            "function" | "if" | "do" | "repeat" | "(" | "[" | "{" => open.push(Opened { at: from, word: w, ind }),
+            "end" | "until" | "else" | "elseif" | ")" | "]" | "}" => {
+                if open.is_empty() { return [odd ?? Found { at: from, end: z, msg: "this `$w` closes nothing" }] }
+                let o: view Opened = open[open.len() - 1]
+                let fits = match w {
+                    "end" => o.word == "function" || o.word == "if" || o.word == "do",
+                    "until" => o.word == "repeat",
+                    "else" | "elseif" => o.word == "if",
+                    _ => o.word == lua_opener(w),
+                }
+                if !fits { return [odd ?? Found { at: from, end: z, msg: "expected `${lua_closer(o.word)}` for the `${o.word}` in line ${line_at(s, o.at)}" }] }
+                if w == "else" || w == "elseif" { continue }
+                if first && ind < o.ind && odd is .None { odd = .Some(never_closed(o)) }
+                let _ = try open.pop()
+            },
+            _ => (),
+        }
+    }
+    if open.is_empty() { return [] }
+    [odd ?? never_closed(open[open.len() - 1])]
+}
+
+fn never_closed(o: Opened) -> Found {
+    Found { at: o.at, end: o.at + o.word.len(), msg: if class_at(o.word, 0) == 1 { "this `${o.word}` has no `${lua_closer(o.word)}`" } else { "this `${o.word}` is never closed" } }
+}
+
+fn lua_closer(w: str) -> str { match w { "(" => ")", "[" => "]", "{" => "}", "repeat" => "until", _ => "end" } }
+fn lua_opener(w: str) -> str { match w { ")" => "(", "]" => "[", _ => "{" } }
+
+fn line_at(s: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..at { if s.byte(i) == 10 { n += 1 } }
+    n
+}
+
+/// How many `=` are in the `[==[` at `i`, if there is one.
+fn long_level(s: str, i: u64) -> Option<u64> {
+    if i >= s.len() || s.byte(i) != '[' { return .None }
+    let j = i + 1
+    while j < s.len() && s.byte(j) == '=' { j += 1 }
+    if j < s.len() && s.byte(j) == '[' { .Some(j - i - 1) } else { .None }
+}
+
+/// Past the end of the string that opens at `i`, or `FAR`. It goes on in the next line after a
+/// `\`, and after `\z` as far as there is only space.
+fn lua_string_end(s: str, i: u64) -> u64 {
+    let q = s.byte(i)
+    let j = i + 1
+    while j < s.len() {
+        let x = s.byte(j)
+        if x == q { return j + 1 }
+        if x == 10 { return FAR }
+        if x != '\\' { j += 1; continue }
+        let y: u8 = if j + 1 < s.len() { s.byte(j + 1) } else { 0 }
+        j += 2
+        if y == 'z' { while j < s.len() && is_gap(s.byte(j)) { j += 1 } }
+        if y == 13 && j < s.len() && s.byte(j) == 10 { j += 1 }
+    }
+    FAR
+}
+
+// --- Colours ---
+
+const LUA_SYNTAX: str = r#"
+[[context]]
+name = "code"
+numbers = "peach"
+calls = "blue"
+types = "yellow"
+marks = "sub"
+rules = [
+  { at = '#!', line = true, first = true, ink = "dim", face = "italic" },
+  { at = "--[[", enter = "note0", ink = "dim", face = "italic" },
+  { at = "--[=[", enter = "note1", ink = "dim", face = "italic" },
+  { at = "--[==[", enter = "note2", ink = "dim", face = "italic" },
+  { at = "--[===[", enter = "note3", ink = "dim", face = "italic" },
+  { at = "--", line = true, ink = "dim", face = "italic" },
+  { at = "[[", enter = "long0", ink = "green" },
+  { at = "[=[", enter = "long1", ink = "green" },
+  { at = "[==[", enter = "long2", ink = "green" },
+  { at = "[===[", enter = "long3", ink = "green" },
+  { at = '"', enter = "double", ink = "green" },
+  { at = "'", enter = "single", ink = "green" },
+]
+[context.words]
+mauve = "and break do else elseif end for function goto if in local not or repeat return then until while"
+peach = "true false nil"
+red = "self _G _ENV"
+blue = "require"
+
+[[context]]
+name = "double"
+ink = "green"
+end = '"'
+escape = '\'
+line = true
+[[context]]
+name = "single"
+ink = "green"
+end = "'"
+escape = '\'
+line = true
+
+[[context]]
+name = "long0"
+ink = "green"
+end = "]]"
+[[context]]
+name = "long1"
+ink = "green"
+end = "]=]"
+[[context]]
+name = "long2"
+ink = "green"
+end = "]==]"
+[[context]]
+name = "long3"
+ink = "green"
+end = "]===]"
+
+[[context]]
+name = "note0"
+ink = "dim"
+face = "italic"
+end = "]]"
+[[context]]
+name = "note1"
+ink = "dim"
+face = "italic"
+end = "]=]"
+[[context]]
+name = "note2"
+ink = "dim"
+face = "italic"
+end = "]==]"
+[[context]]
+name = "note3"
+ink = "dim"
+face = "italic"
+end = "]===]"
+"#
+
+const BASH_WORDS: str = r#"
+numbers = "peach"
+calls = "blue"
+marks = "sub"
+joins = "-./=:@%+~"
+[context.words]
+mauve = "if then elif else fi for while until do done case esac in select function time return break continue exit"
+yellow = "local export declare typeset readonly unset"
+blue = """alias bg bind builtin caller cd command compgen complete dirs disown echo enable eval exec fc fg getopts hash
+  help history jobs kill let logout mapfile popd printf pushd pwd read readarray set shift shopt source suspend test
+  times trap type ulimit umask unalias wait"""
+peach = "true false"
+"#
+
+/// What code has everywhere, also in `$(…)` and between backticks.
+const BASH_RULES: str = r#"
+  { at = '#!', line = true, first = true, ink = "dim", face = "italic" },
+  { at = '$#', ink = "red" },
+  { at = '#', line = true, apart = true, ink = "dim", face = "italic" },
+  { at = "$((", enter = "sum", ink = "teal" },
+  { at = "((", enter = "sum", ink = "teal" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = "<(", enter = "sub", ink = "teal" },
+  { at = ">(", enter = "sub", ink = "teal" },
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$'", enter = "ansi", ink = "green" },
+  { at = "$", word = true, ink = "red" },
+  { at = "$@", ink = "red" }, { at = "$*", ink = "red" }, { at = "$?", ink = "red" }, { at = "$!", ink = "red" }, { at = "$$", ink = "red" }, { at = "$-", ink = "red" },
+  { at = '"', enter = "text", ink = "green" },
+  { at = "'", enter = "raw", ink = "green" },
+  { at = "<<<", ink = "sub" },
+  { at = "<<-'", text = "plain", ink = "mauve" },
+  { at = "<<'", text = "plain", ink = "mauve" },
+  { at = '<<-"', text = "plain", ink = "mauve" },
+  { at = '<<"', text = "plain", ink = "mauve" },
+  { at = '<<-\', text = "plain", ink = "mauve" },
+  { at = '<<\', text = "plain", ink = "mauve" },
+  { at = "<<-", text = "long", raw = "plain", ink = "mauve" },
+  { at = "<<", text = "long", raw = "plain", ink = "mauve" },
+"#
+
+const BASH_SYNTAX: str = r#"
+[[context]]
+name = "code"
+escape = '\'
+rules = [
+  { at = '`', enter = "tick", ink = "teal" },
+RULES
+]
+WORDS
+
+[[context]]
+name = "sub"
+end = ")"
+end_ink = "teal"
+escape = '\'
+rules = [
+  { at = '`', enter = "tick", ink = "teal" },
+RULES
+  { at = "(", enter = "group", ink = "sub" },
+]
+WORDS
+
+[[context]]
+name = "group"
+end = ")"
+end_ink = "sub"
+escape = '\'
+rules = [
+  { at = '`', enter = "tick", ink = "teal" },
+RULES
+  { at = "(", enter = "group", ink = "sub" },
+]
+WORDS
+
+[[context]]
+name = "tick"
+end = "`"
+end_ink = "teal"
+escape = '\'
+rules = [
+RULES
+]
+WORDS
+
+[[context]]
+name = "sum"
+end = "))"
+end_ink = "teal"
+numbers = "peach"
+marks = "sub"
+rules = [
+  { at = "(", enter = "round", ink = "sub" },
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = "$", word = true, ink = "red" },
+]
+[[context]]
+name = "round"
+end = ")"
+end_ink = "sub"
+numbers = "peach"
+marks = "sub"
+rules = [
+  { at = "(", enter = "round", ink = "sub" },
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = "$", word = true, ink = "red" },
+]
+
+[[context]]
+name = "name"
+ink = "red"
+end = "}"
+escape = '\'
+rules = [
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = '"', enter = "text", ink = "green" },
+]
+
+[[context]]
+name = "raw"
+ink = "green"
+end = "'"
+[[context]]
+name = "ansi"
+ink = "green"
+end = "'"
+escape = '\'
+[[context]]
+name = "text"
+ink = "green"
+end = '"'
+escape = '\'
+rules = [
+  { at = "$((", enter = "sum", ink = "teal" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$", word = true, ink = "red" },
+  { at = "$@", ink = "red" }, { at = "$*", ink = "red" }, { at = "$?", ink = "red" }, { at = "$!", ink = "red" }, { at = "$$", ink = "red" }, { at = '$#', ink = "red" },
+  { at = '`', enter = "tick", ink = "teal" },
+]
+
+[[context]]
+name = "long"
+ink = "green"
+label = true
+escape = '\'
+rules = [
+  { at = "$((", enter = "sum", ink = "teal" },
+  { at = "$(", enter = "sub", ink = "teal" },
+  { at = "${", enter = "name", ink = "red" },
+  { at = "$", word = true, ink = "red" },
+  { at = '`', enter = "tick", ink = "teal" },
+]
+[[context]]
+name = "plain"
+ink = "green"
+label = true
+"#

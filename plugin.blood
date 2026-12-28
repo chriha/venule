@@ -50,7 +50,7 @@ pub fn plugins_dir(config: str) -> str { if config.is_empty() { "" } else { "${d
 /// Reads the manifest of every plugin again. What is wrong with one is reported and does not keep
 /// the others from working.
 pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
-    e.langs = Langs {}
+    e.langs = Langs.new()
     e.plugins = []
     e.extra = []
     e.snippets = []
@@ -72,9 +72,8 @@ pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
     let bad = e.load_own_snippets()
     if wrong.is_empty() { wrong = move bad }
     for i in 0..e.bufs.len() {
-        let lang = e.langs.of(e.bufs[i].path)
-        if lang != e.bufs[i].lang { e.bufs[i].lang = lang }
-        e.bufs[i].states.clear()
+        let lang = e.langs.of_text(e.bufs[i].path, e.bufs[i].lines[0])
+        e.bufs[i].speak(lang)
     }
     e.follow_specs()
     let bad_extra = e.fit_plugin_keys()

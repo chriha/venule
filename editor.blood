@@ -678,6 +678,7 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         "I" => { e.start_insert(); e.bufs[i].cur.c = std.num.min(indent_of(e.bufs[i].lines[cur.r]), len) },
         "A" => { e.start_insert(); e.bufs[i].cur.c = len },
         "o" => {
+            e.know_block()
             let ind = e.indent_after(cur.r)
             e.start_insert()
             e.go(Pos { r: cur.r + 1, c: ind.len() })
@@ -933,7 +934,10 @@ fn Editor.indent_after(e: Editor, r: u64) -> str {
     let deeper = t.ends_with("{") || t.ends_with("[") || t.ends_with("(")
         || (b.lang is .Yaml && (t.ends_with(":") || t.ends_with(": |") || t.ends_with(": >")))
         || (if e.langs.def(b.lang) is .Some(d) { d.indent_end.any({ x => t.ends_with(x) }) || d.indent_start.any({ x => starts_word(t[indent_of(t)..t.len()], x) }) } else { false })
-    if deeper { "$ind${b.unit}" } else { ind }
+    if b.lang == MAKE && b.recipe_after(r) { return "\t" }
+    if deeper { return "$ind${b.unit}" }
+    let step = if e.langs.def(b.lang) is .Some(d) { b.step_after(d, r) } else { 0 }
+    if step > 0 { "$ind${b.unit}" } else if step < 0 && ind.ends_with(b.unit) { ind[0..ind.len() - b.unit.len()].clone() } else { ind }
 }
 
 /// `@if` starts `@if (x)` but not `@iffy`.
@@ -978,6 +982,7 @@ fn Editor.insert_key(mut e: Editor, k: str) {
 
 fn Editor.type_key(mut e: Editor, k: str) {
     let i = e.at
+    if k == "Enter" || is_escape(k) || (is_text(k) && class_at(k, 0) != 1) { e.pull_out() }
     let cur = e.bufs[i].cur
     let len = e.bufs[i].line().len()
     if is_escape(k) {
@@ -1011,6 +1016,7 @@ fn Editor.type_key(mut e: Editor, k: str) {
         },
         "Enter" => {
             if e.open_up() { e.set_want(); return }
+            e.know_block()
             let ind = e.indent_after(cur.r)
             let l: view str = e.bufs[i].line()
             if ind.len() > cur.c && indent_of(l) >= cur.c { ind = l[0..cur.c].clone() }

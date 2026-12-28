@@ -83,6 +83,8 @@ root = ["composer.json"]
 
 `languages` lists names of languages. Any other name is the ending of a file, so `"py"` or `".py"` means `*.py`, whether or not a plugin knows Python.
 
+`json`, `toml`, `yaml`, `markdown`, `lua`, `bash` and `make` are built in, so a plugin can add a server, a formatter or snippets for them without a `[[language]]` of its own. One with the same `name` and `files` takes the place of Venule's `lua`, `bash` or `make`.
+
 The first `[[server]]` is used unless the settings name another one.
 
 ## Syntax files
@@ -109,7 +111,7 @@ escape = '\'
 rules = [{ at = "$", word = true, ink = "text" }]
 ```
 
-A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with) and `any_case = true` (for its words).
+A context can have `ink`, `face` (`bold`, `italic`), `end`, `end_ink`, `escape`, `line = true` (it ends with the line), `label = true` (it ends at the word it was opened with), `any_case = true` (for its words) and `joins` (next to one of these characters a word is not one of `words`: with `"-/"` the `test` in `my-test` and `test/a` is plain).
 
 A rule starts with the text in `at`. The first rule that fits counts.
 
@@ -123,6 +125,7 @@ A rule starts with the text in `at`. The first rule that fits counts.
 | `text`, `raw` | go into this context for `<<<NAME`, or for `<<<'NAME'` |
 | `first` | only as the first text of a line |
 | `alone` | not right after a letter, a digit or `_` |
+| `apart` | only as the first text of a line, or after a space or one of `;&\|()` |
 
 Colours are the names of Catppuccin: `text sub dim red peach yellow green teal sky blue mauve pink`. A file can build on another one with `base = "php.toml"`: contexts with the same name replace its own.
 

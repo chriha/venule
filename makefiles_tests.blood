@@ -1,0 +1,60 @@
+/// Makefiles: their colours, their tabs, and what is wrong in them.
+namespace venule
+
+fn make_colours(text: str) -> str {
+    let x = Langs.new()
+    let out: Vec<str> = []
+    let state: u32 = 0
+    for l in text.split("\n") {
+        let segs: Vec<Seg> = []
+        state = highlight(x, l, MAKE, state, mut segs)
+        let from: u64 = 0
+        for s in segs { let part = l[from..s.to].trim(); if !part.is_empty() { out.push("$part:${ink_name(s.ink)}") }; from = s.to }
+        assert from == l.len()
+    }
+    std.text.join(out, " ")
+}
+
+test "which files are Makefiles" {
+    let x = Langs.new()
+    assert x.list.len() == BUILT_IN && !x.list[2].syntax.contexts.is_empty()
+    for p in ["Makefile", "a/makefile", "GNUmakefile", "Makefile.local", "rules.mk"] { assert x.of(p) == MAKE && x.buffer(p, "ifdef A\n  B = 1\nendif\n").unit == "\t" }
+    assert x.of("make.txt") == Lang.Text && x.of_text("rules", "#!/usr/bin/make -f") == MAKE && x.named("makefile") == MAKE
+}
+
+test "Makefile colours" {
+    std.test.assert_eq_str("variables", make_colours(r#"A ?= $(wildcard *.c) $(B) # c"#), r#"A:yellow ?=:sub $(wildcard:blue *.:sub c:text ):blue $(B):red # c:dim"#)
+    std.test.assert_eq_str("a rule", make_colours("%.o: %.c | $$(D)\n\t@echo \"$$< $$$$HOME\" # x"), "%.o:blue ::sub %.:sub c:text |:sub $$(D):red @:mauve echo:blue \":green $$<:red $$$$HOME:red \":green # x:dim")
+    std.test.assert_eq_str("words", make_colours("ifeq ($$(A),b)\nexport C := if\nendif\n-include x"), "ifeq:mauve (:sub $$(A):red ,:sub b:text ):sub export:mauve C:yellow :=:sub if:text endif:mauve -include:mauve x:text")
+    std.test.assert_eq_str("names", make_colours("export = 1\ninclude: a"), "export:yellow =:sub 1:text include:blue ::sub a:text")
+    std.test.assert_eq_str("lines that go on", make_colours("A = b \\\n  c: d\nE: f"), "A:yellow =:sub b:text \\:pink c:text ::sub d:text E:blue ::sub f:text")
+    std.test.assert_eq_str("define", make_colours("define A\nif x; then\nendef\nB = 1"), "define:mauve A:text if:mauve x:text ;:sub then:mauve endef:mauve B:yellow =:sub 1:text")
+}
+
+test "Makefile lines get tabs" {
+    provide { std.sys.MemFs } {
+        std.test.assert_eq_str("rule", typed_in("Makefile", "", "iall: a b<Enter>echo<Enter>ls<Esc>"), "all: a b\n\techo\n\tls")
+        std.test.assert_eq_str("no commands", typed_in("Makefile", "", "i.PHONY: a<Enter>A := b<Enter>c: D = 1<Enter>e<Esc>"), ".PHONY: a\nA := b\nc: D = 1\ne")
+        std.test.assert_eq_str("comment", typed_in("Makefile", "a:\n\tb\n", "jgcc"), "a:\n\t# b")
+    }
+}
+
+test "what is wrong in a Makefile" {
+    let x = Langs.new()
+    for (text, want) in [
+        ("A = 1\nall: b\n\techo\n\nifdef A\n  B = 2\n  c: d\n\techo\nelse ifdef B\nendif\ndefine X\n  echo\nendef\n", ""),
+        ("ifdef A\n\tifdef B\n\t\tC = 1\n\tendif\nendif\n", ""),
+        ("all: a \\\n  b\n\tc \\\n  d\n  $$(info x)\n", ""),
+        ("all:\n    echo a\n    x a=b\n", "2:1-5 A command has to start with a tab, not with spaces; 3:1-5 A command has to start with a tab, not with spaces"),
+        ("ifeq (a,b)\nA = 1\n", "1:1-5 This `ifeq` has no `endif`"),
+        ("endif\n", "1:1-6 This `endif` closes nothing"),
+        ("define A\nb\n", "1:1-7 This `define` has no `endef`"),
+    ] {
+        let b = x.buffer("Makefile", text)
+        b.check(false, true)
+        std.test.assert_eq_str(text, listed(b), want)
+    }
+    let b = x.buffer("Makefile.am", "if A\nendif\n")
+    b.check(false, true)
+    assert b.problems.is_empty()
+}

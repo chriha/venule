@@ -1,0 +1,304 @@
+/// Makefiles, the third language Venule knows without a plugin. What a line is (a rule, a
+/// variable, a command) depends on its start and on what comes first in it, `:` or `=`, so this
+/// looks at whole lines and leaves the parts to `syntax.blood`.
+namespace venule
+
+pub const MAKE: Lang = Lang.Plug { n: 2 }
+
+// The parts, by their place in the syntax.
+const RECIPE: u64 = 1
+const VALUE: u64 = 2
+const TARGET: u64 = 3
+/// Set in the state of a line inside `define`.
+const DEFINED: u32 = 0x8000
+
+/// The language for `Langs`, or an empty one if its syntax cannot be read, which the tests rule out.
+fn make_lang() -> LangDef {
+    let calls: Vec<str> = []
+    for w in MAKE_FUNCTIONS.split(" ") { calls.push("{ at = \"$$($w\", enter = \"call\", ink = \"blue\" }, { at = \"$${$w\", enter = \"brace\", ink = \"blue\" },") }
+    let refs = MAKE_REFS.replace("CALLS", std.text.join(calls, "\n"))
+    LangDef { name: "make", ink: Ink.Peach, comment: "#", syntax: built_in(MAKE_SYNTAX.replace("REFS", refs).replace("WORDS", BASH_WORDS)) }
+}
+
+fn is_makefile(name: str) -> bool {
+    let n = name.lower()
+    n == "makefile" || n == "gnumakefile" || n.starts_with("makefile.") || n.ends_with(".mk") || n.ends_with(".mak")
+}
+
+/// Changes the language. Makefiles need tabs, whatever their first lines look like.
+pub fn Buffer.speak(mut b: Buffer, lang: Lang) {
+    b.lang = lang
+    b.states.clear()
+    if lang == MAKE { b.unit = "\t" }
+}
+
+@derive(Copy, Eq)
+enum MakeLine { Rule, Set, Other }
+
+/// Whether the text from `from` on is a rule or sets a variable, and the bytes of its `:` or `=`.
+fn make_kind(s: str, from: u64) -> (MakeLine, u64, u64) {
+    let deep: u64 = 0
+    let i = from
+    while i < s.len() {
+        let x = s.byte(i)
+        let y: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if x == '\\' { i += 2; continue }
+        if (x == '$' && (y == '(' || y == '{')) { deep += 1; i += 2; continue }
+        if deep > 0 { if x == '(' || x == '{' { deep += 1 } else if x == ')' || x == '}' { deep -= 1 }; i += 1; continue }
+        if x == '#' { break }
+        if x == '=' { return (.Set, i, i + 1) }
+        if (x == '?' || x == '+' || x == '!') && y == '=' { return (.Set, i, i + 2) }
+        if x == ':' || (x == '&' && y == ':') {
+            let z = i + 1
+            while z < s.len() && s.byte(z) == ':' { z += 1 }
+            if x == ':' && z < s.len() && s.byte(z) == '=' { return (.Set, i, z + 1) }
+            return (.Rule, i, z)
+        }
+        i += 1
+    }
+    (.Other, s.len(), s.len())
+}
+
+/// Where the word at `i` ends if it is one of `words`, or `i`.
+fn make_word(s: str, i: u64, words: [str]) -> u64 {
+    let z = i
+    while z < s.len() && (class_at(s, z) == 1 || s.byte(z) == '-') { z += 1 }
+    if z == i || (z < s.len() && !at_space(s, z) && s.byte(z) != '(' && s.byte(z) != '#') { return i }
+    // `export = 1` is a variable, and `include: x` a rule.
+    let (kind, at, _) = make_kind(s, z)
+    if kind != MakeLine.Other && is_blank(s[z..at]) { return i }
+    for w in words { if s[i..z] == w { return z } }
+    i
+}
+
+fn goes_on(s: str) -> bool {
+    let n: u64 = 0
+    while n < s.len() && s.byte(s.len() - 1 - n) == '\\' { n += 1 }
+    n % 2 == 1
+}
+
+fn skip_space(s: str, from: u64) -> u64 { let i = from; while i < s.len() && at_space(s, i) { i += 1 }; i }
+
+/// Colours bytes `a..z` as the part `ctx`, and answers the state after them.
+fn Syntax.part(x: Syntax, s: str, a: u64, z: u64, ctx: u64, mut out: Vec<Seg>) -> u32 {
+    if z <= a { return ctx.to_u32() }
+    let segs: Vec<Seg> = []
+    let next = x.colour(s[a..z].clone(), ctx.to_u32(), mut segs)
+    for g in segs { out.push(Seg { to: a + g.to, ink: g.ink, face: g.face }) }
+    next
+}
+
+/// Colours one line. The state is not 0 inside `define`, and after a line that ends with `\`.
+fn Syntax.make(x: Syntax, s: str, state: u32, mut out: Vec<Seg>) -> u32 {
+    let defined = state & DEFINED
+    let stack = state & 0x7fff
+    let i = indent_of(s)
+    if stack != 0 {
+        let next = x.colour(s, stack, mut out)
+        return defined | (if goes_on(s) { next & 0x7fff } else { 0 })
+    }
+    if i == s.len() { return defined }
+    if defined != 0 && make_word(s, i, ["endef"]) > i { out.push(Seg { to: i, ink: Ink.Text }); out.push(Seg { to: i + 5, ink: Ink.Mauve }); let _ = x.part(s, i + 5, s.len(), VALUE, mut out); return 0 }
+    // No command is called `ifeq`, so with a tab it is still one for make.
+    let for_make = defined == 0 && make_word(s, i, ["ifeq", "ifneq", "ifdef", "ifndef", "endif"]) > i
+    if (s.byte(0) == 9 && !for_make) || defined != 0 {
+        // Not shown, not stopped by an error, and run even with `make -n`.
+        let a = i
+        while a < s.len() && (s.byte(a) == '@' || s.byte(a) == '-' || s.byte(a) == '+') { a += 1 }
+        if i > 0 { out.push(Seg { to: i, ink: Ink.Text }) }
+        if a > i { out.push(Seg { to: a, ink: Ink.Mauve }) }
+        let next = x.part(s, a, s.len(), RECIPE, mut out)
+        return defined | (if goes_on(s) { next & 0x7fff } else { 0 })
+    }
+    if i > 0 { out.push(Seg { to: i, ink: Ink.Text }) }
+    if s.byte(i) == '#' { out.push(Seg { to: s.len(), ink: Ink.Dim, face: Face.Italic }); return 0 }
+    let opens = make_word(s, i, ["define"]) > i
+    let at = i
+    loop {
+        let z = make_word(s, at, ["export", "unexport", "override", "private", "define", "undefine", "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "-include", "sinclude", "vpath", "endef", "load", "-load"])
+        if z == at { break }
+        out.push(Seg { to: z, ink: Ink.Mauve })
+        at = skip_space(s, z)
+        if at > z { out.push(Seg { to: at, ink: Ink.Text }) }
+    }
+    if opens {
+        let (kind, _, _) = make_kind(s, at)
+        if kind == MakeLine.Other { let _ = x.part(s, at, s.len(), VALUE, mut out); return DEFINED }
+    }
+    let (kind, a, z) = make_kind(s, at)
+    if kind == MakeLine.Other || (at > i && !s[i..at].contains("export") && !s[i..at].contains("override") && !s[i..at].contains("private") && !opens) {
+        let next = x.part(s, at, s.len(), VALUE, mut out)
+        return if goes_on(s) { next & 0x7fff } else { 0 }
+    }
+    if kind == MakeLine.Rule { let _ = x.part(s, at, a, TARGET, mut out) }
+    else if a > at { out.push(Seg { to: a, ink: Ink.Yellow }) }
+    out.push(Seg { to: z, ink: Ink.Sub })
+    let next = x.part(s, z, s.len(), VALUE, mut out)
+    if opens { return DEFINED }
+    if goes_on(s) { next & 0x7fff } else { 0 }
+}
+
+/// Whether the commands of a rule follow line `r`, so that the next one starts with a tab.
+fn Buffer.recipe_after(b: Buffer, r: u64) -> bool {
+    let l: view str = b.lines[r]
+    if b.state_at(r) != 0 || l.is_empty() || at_space(l, 0) || l.byte(0) == '#' || l.byte(0) == '.' && l.len() > 1 && l.byte(1) >= 'A' && l.byte(1) <= 'Z' { return false }
+    let (kind, _, z) = make_kind(l, 0)
+    if kind != MakeLine.Rule { return false }
+    // `all: FLAGS = -O2` is a variable for one target.
+    let (more, _, _) = make_kind(l, z)
+    more != MakeLine.Set
+}
+
+// --- The check ---
+
+/// Commands after a rule that start with spaces instead of a tab, and `ifeq` and `define` without
+/// their ends. The files that automake and configure read are not Makefiles yet.
+pub fn check_make(path: str, s: str) -> Vec<Found> {
+    if path.ends_with(".am") || path.ends_with(".in") || s.contains(".RECIPEPREFIX") { return [] }
+    let out: Vec<Found> = []
+    let open: Vec<(u64, u64)> = []
+    let define: Option<u64> = .None
+    let recipe = false
+    let on = false
+    let at: u64 = 0
+    while at < s.len() {
+        let end = s.find_from("\n", at) ?? s.len()
+        let stop = if end > at && s.byte(end - 1) == 13 { end - 1 } else { end }
+        let l = s[at..stop].clone()
+        let from = at
+        at = end + 1
+        if on { on = goes_on(l); continue }
+        on = goes_on(l)
+        let i = indent_of(l)
+        if i == l.len() { continue }
+        if !(define is .None) { if make_word(l, i, ["endef"]) > i { define = .None }; continue }
+        // Without a rule above, a tab is only space.
+        if (l.byte(0) == 9 && recipe) || l.byte(i) == '#' { continue }
+        let z = make_word(l, i, ["ifeq", "ifneq", "ifdef", "ifndef"])
+        if z > i { open.push((from + i, from + z)); continue }
+        if make_word(l, i, ["endif"]) > i {
+            if open.is_empty() { if out.len() < MAX_FOUND { out.push(Found { at: from + i, end: from + i + 5, msg: "this `endif` closes nothing" }) } } else { let _ = try open.pop() }
+            continue
+        }
+        if make_word(l, i, ["else"]) > i { continue }
+        let a = skip_space(l, make_word(l, i, ["override", "export"]))
+        if make_word(l, a, ["define"]) > a { define = .Some(from + a); continue }
+        if a > i || make_word(l, i, ["unexport", "undefine", "private", "include", "-include", "sinclude", "vpath", "endef", "load", "-load"]) > i { recipe = false; continue }
+        let (kind, k, _) = make_kind(l, i)
+        // `echo a=b` names no variable, and `echo` is no rule.
+        let odd = kind == MakeLine.Other || (kind == MakeLine.Set && l[i..k].trim().contains(" "))
+        if recipe && i > 0 && odd && l.byte(i) != '$' {
+            if out.len() < MAX_FOUND { out.push(Found { at: from, end: from + i, msg: "a command has to start with a tab, not with spaces" }) }
+            continue
+        }
+        recipe = kind == MakeLine.Rule
+    }
+    if define is .Some(d) { out.push(Found { at: d, end: d + 6, msg: "this `define` has no `endef`" }) }
+    if !open.is_empty() { let (a, z) = open[open.len() - 1]; out.push(Found { at: a, end: z, msg: "this `${s[a..z]}` has no `endif`" }) }
+    out
+}
+
+// --- Colours ---
+
+const MAKE_FUNCTIONS: str = "subst patsubst strip findstring filter filter-out sort word words wordlist firstword lastword dir notdir suffix basename addsuffix addprefix join wildcard realpath abspath if or and intcmp foreach file call value eval origin flavor error warning info shell guile let"
+
+/// Variables and functions, which stand everywhere.
+const MAKE_REFS: str = r#"
+  CALLS
+  { at = "$$", word = true, ink = "red" }, { at = "$$", ink = "red" },
+  { at = "$(", enter = "ref", ink = "red" }, { at = "${", enter = "braced", ink = "red" },
+  { at = "$@", ink = "red" }, { at = "$<", ink = "red" }, { at = "$^", ink = "red" }, { at = "$+", ink = "red" },
+  { at = "$*", ink = "red" }, { at = "$?", ink = "red" }, { at = "$|", ink = "red" }, { at = "$%", ink = "red" },
+  { at = "$", word = true, ink = "red" },
+"#
+
+const MAKE_SYNTAX: str = r#"
+[[context]]
+name = "line"
+
+[[context]]
+name = "recipe"
+escape = '\'
+rules = [
+REFS
+  { at = '#', line = true, apart = true, ink = "dim", face = "italic" },
+  { at = '"', enter = "double", ink = "green" },
+  { at = "'", enter = "single", ink = "green" },
+]
+WORDS
+
+[[context]]
+name = "value"
+marks = "sub"
+escape = '\'
+rules = [
+REFS
+  { at = '#', line = true, ink = "dim", face = "italic" },
+]
+
+[[context]]
+name = "target"
+ink = "blue"
+face = "bold"
+rules = [
+REFS
+]
+
+[[context]]
+name = "ref"
+ink = "red"
+end = ")"
+rules = [
+REFS
+]
+[[context]]
+name = "braced"
+ink = "red"
+end = "}"
+rules = [
+REFS
+]
+
+[[context]]
+name = "call"
+end = ")"
+end_ink = "blue"
+marks = "sub"
+rules = [
+REFS
+  { at = "(", enter = "round", ink = "sub" },
+]
+[[context]]
+name = "brace"
+end = "}"
+end_ink = "blue"
+marks = "sub"
+rules = [
+REFS
+]
+[[context]]
+name = "round"
+end = ")"
+end_ink = "sub"
+marks = "sub"
+rules = [
+REFS
+  { at = "(", enter = "round", ink = "sub" },
+]
+
+[[context]]
+name = "double"
+ink = "green"
+end = '"'
+escape = '\'
+rules = [
+REFS
+]
+[[context]]
+name = "single"
+ink = "green"
+end = "'"
+rules = [
+REFS
+]
+"#

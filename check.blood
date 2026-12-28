@@ -1,4 +1,4 @@
-/// Finds what is wrong with JSON, TOML and YAML. Each check only looks at a text, so there is
+/// Finds what is wrong with JSON, TOML, YAML, Lua and Makefiles. Each check only looks at a text, so there is
 /// nothing to install and nothing runs beside the editor.
 namespace venule
 
@@ -27,7 +27,9 @@ pub fn Level.mark(l: Level) -> str { match l { .Bad => "●", .Warn => "▲", .H
 pub fn Level.ink(l: Level) -> Ink { match l { .Bad => Ink.Red, .Warn => Ink.Yellow, .Hint => Ink.Sky } }
 pub fn Level.name(l: Level) -> str { match l { .Bad => "Error", .Warn => "Warning", .Hint => "Hint" } }
 
-pub fn check_text(path: str, text: str) -> Vec<Found> {
+pub fn check_text(path: str, lang: Lang, text: str) -> Vec<Found> {
+    if lang == LUA { return check_lua(text) }
+    if lang == MAKE { return check_make(path, text) }
     match lang_of(path) {
         .Json => if path.ends_with(".json5") { [] } else { check_json(text, takes_comments(path)) },
         .Toml => try { toml.check(text)?; [] } catch { toml.Error { offset, msg, .. } => [Found { at: offset, msg }] },
@@ -233,7 +235,7 @@ fn Buffer.check_own(mut b: Buffer, typing: bool, idle: bool) {
     b.waits = false
     let lang = b.lang
     let size: u64 = 0
-    if lang == Lang.Json || lang == Lang.Toml || lang == Lang.Yaml { for l in b.lines { size += l.len() + 1 } }
+    if lang == Lang.Json || lang == Lang.Toml || lang == Lang.Yaml || lang == LUA || lang == MAKE { for l in b.lines { size += l.len() + 1 } }
     b.big = size > QUICK && size <= MOST
     if b.big && !idle {
         b.own.clear()
@@ -242,7 +244,7 @@ fn Buffer.check_own(mut b: Buffer, typing: bool, idle: bool) {
     }
     let new: Vec<Problem> = []
     if size > 0 && size <= MOST {
-        for f in check_text(b.path, b.to_text()) { new.push(b.place(f, lang)) }
+        for f in check_text(b.path, lang, b.to_text()) { new.push(b.place(f, lang)) }
     }
     b.held = false
     if typing {
@@ -294,7 +296,7 @@ fn Buffer.place(b: Buffer, f: Found, lang: Lang) -> Problem {
     let msg = f.msg.clone()
     if msg == "duplicate key" || msg == "duplicate mapping key" { msg = "duplicate key `${l[a..z]}`" }
     if !msg.is_empty() && msg.is_char_boundary(1) { msg = "${msg[0..1].upper()}${msg[1..msg.len()]}" }
-    Problem { level: f.level, a: Pos { r, c: a }, z: Pos { r, c: z }, msg, from: "the built-in ${lang.name().upper()} check" }
+    Problem { level: f.level, a: Pos { r, c: a }, z: Pos { r, c: z }, msg, from: "the built-in ${if lang == LUA { "Lua" } else if lang == MAKE { "Makefile" } else { lang.name().upper() }} check" }
 }
 
 /// The end of the word or the quoted text at `a`.
