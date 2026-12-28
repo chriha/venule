@@ -287,6 +287,16 @@ test "messages in pieces, and a server that counts in bytes" {
         answers(mut e, list, "textDocument/diagnostic", r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":4}},"message":"m"}]}"#)
         e.check(true)
         assert e.bufs[0].problems.any({ p => p.msg == "m" && p.a.c == 2 })
+        // What it sends on its own stays when it answers, and the other way round.
+        server_says(mut e, r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/a.json","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"sent"}]}}"#)
+        keys(mut e, "x")
+        e.serve(true)
+        answers(mut e, told(mut e), "textDocument/diagnostic", r#"{"kind":"full","items":[]}"#)
+        e.check(true)
+        assert e.bufs[0].problems.any({ p => p.msg == "sent" }) && !e.bufs[0].problems.any({ p => p.msg == "m" })
+        server_says(mut e, r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/a.json","diagnostics":[]}}"#)
+        e.check(true)
+        assert !e.bufs[0].problems.any({ p => p.msg == "sent" })
     }
 }
 

@@ -9,6 +9,8 @@ pub struct Problem {
     pub level: Level, pub a: Pos, pub z: Pos, pub msg: str, pub from: str,
     /// The language server that said so, counted from 1, or 0 for the built-in check.
     pub by: u64 = 0,
+    /// The server gave it as an answer, and did not send it on its own.
+    pub asked: bool = false,
     /// The server's own words, which it wants back when it is asked for a fix.
     pub raw: str = "",
 }

@@ -519,7 +519,7 @@ fn Editor.hear(mut e: Editor, k: u64, v: std.json.Value) needs { std.sys.Fs } {
         return
     }
     match method {
-        "textDocument/publishDiagnostics" => { let path = path_of(text_at(p, "uri")); if p.get_view("diagnostics") is .Some(list) { e.hear_problems(k, path, list) } },
+        "textDocument/publishDiagnostics" => { let path = path_of(text_at(p, "uri")); if p.get_view("diagnostics") is .Some(list) { e.hear_problems(k, path, list, false) } },
         // Only errors are worth the line. The rest is in the log.
         "window/showMessage" => if num_at(p, "type") == 1 { e.say("${e.servers[k].spec.name}: ${text_at(p, "message").split("\n")[0]}", Tone.Bad) },
         "$$/progress" => e.servers[k].progress(p),
@@ -573,15 +573,16 @@ fn Server.progress(mut s: Server, p: std.json.Value) {
     }
 }
 
-/// Problems a server found in `path`, all of them at once.
-fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value) needs { std.sys.Fs } {
+/// Problems a server found in `path`, all of them at once. What it sends on its own and what it
+/// answers when `asked` are two lists: rust-analyzer sends the compiler's and answers with its own.
+fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value, asked: bool) needs { std.sys.Fs } {
     let here = e.here()
     let i = e.bufs.find_index({ b => !b.path.is_empty() && full_path(here, b.path) == path }) ?? FAR
     if i == FAR || !e.bufs[i].serves.contains(k) { return }
     let from = e.servers[k].spec.name.clone()
-    // The ones of the other servers stay.
+    // The ones of the other servers stay, and so does this one's other list.
     let all: Vec<Problem> = []
-    for p in e.bufs[i].heard { if p.by != k + 1 { all.push(p.clone()) } }
+    for p in e.bufs[i].heard { if p.by != k + 1 || p.asked != asked { all.push(p.clone()) } }
     for j in 0..std.num.min(list.len(), MOST_HEARD) {
         let .Some(x) = list.at_view(j) else { break }
         let .Some(range) = x.get_view("range") else { continue }
@@ -600,7 +601,7 @@ fn Editor.hear_problems(mut e: Editor, k: u64, path: str, list: std.json.Value) 
         all.push(Problem {
             level: match num_at(x, "severity") { 2 => Level.Warn, 3 | 4 => Level.Hint, _ => Level.Bad },
             a, z, msg: text_at(x, "message").trim().replace("\r", "").replace("\n", " "),
-            from: if code.is_empty() || code == "null" { source } else { "$source ($code)" }, by: k + 1, raw: x.encode(),
+            from: if code.is_empty() || code == "null" { source } else { "$source ($code)" }, by: k + 1, asked, raw: x.encode(),
         })
     }
     e.bufs[i].heard = move all
