@@ -104,6 +104,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         dirty = e.grep_more() || dirty
         if !e.market.trips.is_empty() { dirty = start_trips(mut away, mut e) || dirty }
         dirty = e.settle_market() || dirty
+        let _ = e.tick(std.perf.now_ns())
         // A program that cannot start is over at once, and nothing else would wake its plugin.
         for _ in 0..8 {
             dirty = e.settle() || dirty
@@ -173,6 +174,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             let soon = std.perf.now_ns() + 15_000_000
             if until == 0 || soon < until { until = soon }
         }
+        // Also the ones that plugins started just now.
+        let timer = e.tick(std.perf.now_ns())
+        if timer != 0 && (until == 0 || timer < until) { until = timer }
+        if !e.backs.is_empty() && e.at_rest() { until = 1 }
         let looks = here && e.bufs.any({ b => !b.path.is_empty() })
         if looks && (until == 0 || look < until) { until = look }
         // The search goes on right after a look at the keys.
@@ -482,6 +487,12 @@ fn start_work(mut work: Vec<Work>, mut e: Editor) -> bool needs { std.sys.Proces
     let cmd = std.sys.command(t.program())
     for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }
     cmd.cwd = t.dir.clone()
+    if !t.env.is_empty() {
+        // Without what it asked for, it might do its work in the wrong place.
+        let env = env_with(t.env.clone())
+        if env is .None { e.task_done(t, .None, "", "could not start ${t.args[0]}: the environment is not all text"); return true }
+        cmd.env = move env
+    }
     let input = std.bytes.Bytes.from_vec(std.bytes.of_str(t.input))
     let how = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, how)? } catch {

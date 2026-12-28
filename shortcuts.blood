@@ -346,7 +346,7 @@ fn label_of(c: Command) -> str { if c.hint.is_empty() { "${c.title[0..1].lower()
 /// The hints with the shortcuts from the settings in them.
 fn Editor.refit(e: Editor, move h: Hints) -> Hints {
     if e.binds.is_empty() && e.gone.is_empty() { return h }
-    if e.over is .Some(_) || e.tree.on || e.shell.on || e.git_on() || e.market.on || e.review is .Some(_) || e.parting != Parting.No || e.mode == Mode.Insert || e.ask == Ask.Menu { return h }
+    if e.over is .Some(_) || e.tree.on || e.shell.on || e.git_on() || e.market.on || e.live_on() || e.review is .Some(_) || e.parting != Parting.No || e.mode == Mode.Insert || e.ask == Ask.Menu { return h }
     let items: Vec<(str, str)> = []
     if e.ask == Ask.Nothing || e.ask == Ask.Count {
         for (k, label) in h.items {

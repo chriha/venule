@@ -9,6 +9,7 @@ fn Editor.git_open(mut e: Editor, view: View) {
     e.tree.on = false
     e.shell.on = false
     e.market.on = false
+    e.close_live()
     e.git.sure = ""
     e.git.pick = false
     e.git.view = view

@@ -283,7 +283,11 @@ pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
         let ran: u64 = 0
         let wrong: Vec<str> = []
         e.follow_test(runs, mut ran, mut wrong)
-        for k in typed(t.get_str("keys") ?? "") { e.key(k); e.follow_test(runs, mut ran, mut wrong) }
+        for k in typed(t.get_str("keys") ?? "") {
+            // Not a key: the time that `ven.later` waits for is over.
+            if k == "Later" { for i in 0..e.timers.len() { e.timers[i].due = 1 }; let _ = e.tick(1) } else { e.key(k) }
+            e.follow_test(runs, mut ran, mut wrong)
+        }
         if ran < runs.len() { wrong.push("it did not run ${runs[ran].get_str("command") ?? "?"}") }
         let .Some(.Table(want)) = t.get_table("expect") else { if wrong.is_empty() { wrong.push("the test has no [test.expect]") }; return wrong }
         for w in want {
@@ -296,6 +300,7 @@ pub fn run_test(name: str, plugin: Vec<(str, str)>, t: toml.Value) -> Vec<str> {
                 "cursor" => "${b.cur.r + 1}:${b.cur.c + 1}",
                 "output" => std.text.join(e.shell.lines, "\n"),
                 "review" => { let l: Vec<str> = []; if e.review is .Some(r) { for x in r.rows { match x.side { .File => l.push(seen_from("/p", x.text)), .Old => l.push("- ${x.text}"), .New => l.push("+ ${x.text}"), _ => () } } }; std.text.join(l, "\n") },
+                "live" => { let l: Vec<str> = []; if e.live is .Some(v) { l.push(v.note.clone()); for i in 0..v.rows.len() { let x: view Row = v.rows[i]; let at = if v.of[i] == v.sel { "> " } else { "  " }; match x.side { .File => l.push(x.text.clone()), .Old => l.push("$at- ${x.text}"), .New => l.push("$at+ ${x.text}"), .Note => l.push("$at${x.text}"), _ => () } } }; std.text.join(l, "\n") },
                 "list" => { let l: Vec<str> = []; if e.over is .Some(o) { for i in o.items { l.push(i.title.clone()) } }; std.text.join(l, "\n") },
                 "problems" => { let l: Vec<str> = []; for r in e.reports { l.push("${seen_from("/p", r.path)}:${r.problem.a.r + 1}: ${first_line(r.problem.msg)}") }; std.text.join(l, "\n") },
                 _ => { wrong.push("there is nothing called ${w.key} to expect"); continue },
@@ -314,7 +319,7 @@ fn Editor.follow_test(mut e: Editor, runs: Vec<toml.Value>, mut ran: u64, mut wr
         let kept = !e.shell.want.is_empty()
         if kept { e.shell.want = ""; task = e.shell.task.clone() }
         let .Some(t) = task else { if any { continue }; return }
-        let line = std.text.join(t.args, " ")
+        let line = "${std.text.join(t.env, " ")}${if t.env.is_empty() { "" } else { " " }}${std.text.join(t.args, " ")}"
         let want = if ran < runs.len() { runs[ran].get_str("command") ?? "" } else { "" }
         let code: i64 = 0
         let out = ""

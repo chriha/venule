@@ -101,9 +101,37 @@ function ven.run(command, done)
   local args = {}
   for i, a in ipairs(command) do args[i] = tostring(a) end
   need(args[1], "string", "The program")
+  local env = {}
+  for name, value in pairs(need(command.env or {}, "table", "The env")) do env[#env + 1] = need(name, "string", "A name in env") .. "=" .. tostring(value) end
+  table.sort(env)
   local back = keep(done, "What ven.run calls")
-  act({ kind = "run", args = args, output = command.output or "", input = command.input or "", beside = command.beside and "yes" or "", back = back })
+  act({ kind = "run", args = args, env = env, output = command.output or "", input = command.input or "", beside = command.beside and "yes" or "", back = back })
   return back
+end
+function ven.later(seconds, done)
+  need(seconds, "number", "The time for ven.later")
+  act({ kind = "later", wait = math.max(math.floor(seconds * 1000), 50), back = keep(need(done, "function", "What ven.later calls")) })
+end
+
+local Live = {}
+Live.__index = Live
+function Live:show(what)
+  need(what, "table", "What a list shows")
+  local items, keys = {}, {}
+  for i, x in ipairs(need(what.items or {}, "table", "The items")) do
+    items[i] = { id = need(x.id, "string", "The id of an item"), path = x.path or "", note = x.note or "", diff = x.diff or "" }
+  end
+  for i, k in ipairs(need(what.keys or {}, "table", "The keys")) do keys[i] = { key = need(k[1], "string", "A key"), hint = need(k[2], "string", "What a key does") } end
+  act({ kind = "live", back = self.back, items = items, keys = keys, note = what.note or "", empty = what.empty or "", at = what.at or "" })
+end
+function Live:close() act({ kind = "unlive", back = self.back }) end
+function ven.live(title, what, done)
+  need(done, "function", "What ven.live calls")
+  local back = keep(function(x) if x then return done(x.key, x.id ~= "" and x.id or nil) end return done() end)
+  act({ kind = "golive", title = need(title, "string", "The title"), back = back })
+  local live = setmetatable({ back = back }, Live)
+  live:show(what)
+  return live
 end
 function ven.stop(run) act({ kind = "stop", back = need(run, "number", "What ven.run answered") }) end
 function ven.ask(title, done, text) act({ kind = "ask", title = need(title, "string", "The title"), text = text or "", back = keep(need(done, "function", "What ven.ask calls")) }) end
@@ -123,9 +151,9 @@ function __call(kind, what, file, now, arg, columns)
   screen = file_of(now)
   if not plugin then plugin = need(__main(), "table", "What main.lua returns") end
   if kind == "drop" then kept[what] = nil return acts end
-  if kind == "back" then
+  if kind == "back" or kind == "key" then
     local f = kept[what]
-    kept[what] = nil
+    if kind == "back" then kept[what] = nil end
     if f then f(arg) end
     return acts
   end
@@ -139,6 +167,8 @@ end
 pub struct Task {
     pub plugin: str, pub args: Vec<str>, pub dir: str, pub back: u64 = 0,
     pub input: str = "",
+    /// What it gets in its environment besides Venule's own, as `NAME=value`.
+    pub env: Vec<str> = [],
     /// `show` opens the panel with the output, and `keep` only fills it.
     pub output: str = "",
     /// It may take long, so it runs beside the others instead of before them.
@@ -148,8 +178,9 @@ pub struct Task {
     pub file: str = "", pub seen: str = "",
 }
 
-/// A function a plugin waits to have called. With `drop` it is only forgotten.
-pub struct Back { pub plugin: str, pub id: u64, pub dir: str, pub value: lua.Value, pub drop: bool = false }
+/// A function a plugin waits to have called. With `drop` it is only forgotten, and one that
+/// `stays` can be called again.
+pub struct Back { pub plugin: str, pub id: u64, pub dir: str, pub value: lua.Value, pub drop: bool = false, pub stays: bool = false }
 
 /// Something that happened to a file, for the plugins that asked to hear of it.
 pub struct Event { pub name: str, pub path: str }
@@ -387,7 +418,7 @@ pub fn Editor.settle(mut e: Editor) -> bool needs { std.sys.Fs } {
         if !e.backs.is_empty() {
             let Ok(b) = try e.backs.remove(0) else { break }
             any = true
-            if e.plugins.find_index({ p => p.name == b.plugin }) is .Some(p) { e.call_plugin(p, if b.drop { "drop" } else { "back" }, number(b.id), b.dir, "", b.value) }
+            if e.plugins.find_index({ p => p.name == b.plugin }) is .Some(p) { e.call_plugin(p, if b.drop { "drop" } else if b.stays { "key" } else { "back" }, number(b.id), b.dir, "", b.value) }
         } else if !e.events.is_empty() {
             let Ok(x) = try e.events.remove(0) else { break }
             let .Some(i) = e.bufs.find_index({ b => b.path == x.path }) else { continue }
@@ -493,13 +524,37 @@ fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std
                 let args: Vec<str> = []
                 for x in items_in(a, "args") { args.push(x.to_str() ?? "") }
                 if !e.plugins[p].programs.contains(args[0]) { e.say("Plugin $name: ${args[0]} is not in its list of programs", Tone.Bad); continue }
-                e.tasks.push(Task { plugin: name.clone(), args, dir: dir.clone(), back: number_in(a, "back"), input: text_in(a, "input"), output: text_in(a, "output"), beside: text_in(a, "beside") == "yes" })
+                let env: Vec<str> = []
+                for x in items_in(a, "env") { env.push(x.to_str() ?? "") }
+                if !env.is_empty() && !text_in(a, "output").is_empty() { e.say("Plugin $name: a program with env cannot have output", Tone.Bad); e.forget(name, number_in(a, "back")); continue }
+                e.tasks.push(Task { plugin: name.clone(), args, env, dir: dir.clone(), back: number_in(a, "back"), input: text_in(a, "input"), output: text_in(a, "output"), beside: text_in(a, "beside") == "yes" })
             },
             "stop" => {
                 let id = number_in(a, "back")
                 let .Some(i) = e.tasks.find_index({ x => x.plugin == name && x.back == id }) else { e.stops.push((name.clone(), id)); continue }
                 match try e.tasks.remove(i) { .Ok(x) => e.task_done(x, .None, "", "stopped"), .Err(_) => () }
             },
+            "later" => e.timers.push(Timer { plugin: name.clone(), id: number_in(a, "back"), dir: dir.clone(), wait: number_in(a, "wait") * 1_000_000 }),
+            "golive" => {
+                let back = number_in(a, "back")
+                // It does not push away what someone is in the middle of.
+                if e.over is .Some(_) || e.review is .Some(_) { e.call_back(name, back, dir, .Nil); continue }
+                e.open_live(text_in(a, "title"), name, dir, back)
+            },
+            "live" => {
+                // One that was closed in the meantime stays closed.
+                if !e.has_live(name, number_in(a, "back")) { continue }
+                let .Some(v) = e.live.take() else { continue }
+                let items: Vec<LiveItem> = []
+                for x in items_in(a, "items") { items.push(LiveItem { id: text_in(x, "id"), path: text_in(x, "path"), note: plain_line(text_in(x, "note")), diff: text_in(x, "diff") }) }
+                v.keys = []
+                for x in items_in(a, "keys") { v.keys.push((text_in(x, "key"), text_in(x, "hint"))) }
+                v.note = text_in(a, "note")
+                v.empty = text_in(a, "empty")
+                v.fill(e.langs, move items, text_in(a, "at"))
+                e.live = .Some(move v)
+            },
+            "unlive" => if e.has_live(name, number_in(a, "back")) { e.close_live() },
             "review" => {
                 let back = number_in(a, "back")
                 // Only one question fits on the screen.

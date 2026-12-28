@@ -271,6 +271,7 @@ Macros.
 | `market.blood` | the plugin panel, and the marketplaces on GitHub |
 | `plugin_cli.blood` | `ven plugin`, and the tests of a plugin |
 | `review.blood` | a change that a plugin proposes, to accept or drop |
+| `live.blood` | a list that a plugin keeps open and up to date, and its timers |
 | `across.blood` | changes in several files at once, and problems that programs report |
 | `folders.blood` | in which folders programs may start |
 | `lua/` | a copy of Blood's Lua, with line numbers in errors |

@@ -44,7 +44,7 @@ pub fn Editor.toggle_info(mut e: Editor) {
 
 /// Whether the panel is on screen. Every other one takes its place for as long as it is open.
 pub fn Editor.info_shows(e: Editor) -> bool {
-    if !e.info.on || e.parting != Parting.No || e.tree.on || e.shell.on || e.git_on() || e.market.on || e.review is .Some(_) || e.asking is .Some(_) || e.has_details() { return false }
+    if !e.info.on || e.parting != Parting.No || e.tree.on || e.shell.on || e.git_on() || e.market.on || e.live_on() || e.review is .Some(_) || e.asking is .Some(_) || e.has_details() { return false }
     if e.over is .Some(o) { if !o.kind.is_line() { return false } }
     !(e.panel && e.set.hints && e.hint_info().panel)
 }
