@@ -154,7 +154,7 @@ fn Editor.offer_snippets(mut e: Editor, k: str) {
     if cur.c < start + 2 { return }
     let all = e.snippet_names(start, cur.c)
     if all.is_empty() { return }
-    e.names = .Some(Names { all, r: cur.r, start, asked: cur.c, partial: false, server: FAR })
+    e.names = .Some(Names { all, r: cur.r, start, asked: cur.c, partial: false })
     e.fit_names()
 }
 

@@ -355,7 +355,8 @@ fn draw_text(mut g: terminal.Grid, x0: Langs, b: Buffer, area: Box, k: Look, t: 
         let s: view str = b.lines[r]
         // The worst problem that starts here gets the mark in the first cell.
         let wrong: Vec<(u64, u64, Level)> = []
-        for p in b.problems { if p.a.r == r { wrong.push((p.a.c, p.z.c, p.level)) } }
+        // The worst comes last, so that its colour is the one that stays.
+        for want in [Level.Hint, Level.Warn, Level.Bad] { for p in b.problems { if p.a.r == r && p.level == want { wrong.push((p.a.c, p.z.c, p.level)) } } }
         for want in [Level.Warn, Level.Bad] { if wrong.any({ p => p.2 == want }) { let _ = put(mut g, Line { y, end: area.x + 1, bg: ground }, area.x, want.mark(), t.of(want.ink())) } }
         segs.clear()
         let _ = highlight(x0, s, lang, b.state_at(r), mut segs)

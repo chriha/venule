@@ -25,6 +25,8 @@ pub struct LangDef {
     pub turns: Vec<str> = [],
     pub closes: Vec<str> = [],
     pub syntax: Syntax = Syntax {},
+    /// Its tags close themselves, and what is in one is a step further in.
+    pub tags: bool = false,
 }
 
 /// The languages with a syntax, which everything that draws text needs: the built-in ones, then

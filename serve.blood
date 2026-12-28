@@ -51,6 +51,7 @@ fn Links.due(l: Links) -> u64 {
 
 fn Links.start(mut l: Links, mut e: Editor, k: u64) needs { std.sys.Process, std.sys.Fs, std.sys.ProcSys, std.os.Libc } {
     let spec = e.servers[k].spec.clone()
+    e.servers[k].options = with_packages(spec.options)
     let p = try { pipe_pair()? } catch { std.os.Errno { code } => { e.server_gone(k, "could not start (error $code)", false); return } }
     let cmd = std.sys.command(spec.program)
     for a in spec.args { std.sys.arg(mut cmd, a) }
@@ -71,6 +72,33 @@ fn Links.start(mut l: Links, mut e: Editor, k: u64) needs { std.sys.Process, std
     e.servers[k].hello()
     l.list.push(Link { k, fd: p.read, sent: 0, full: false, until: 0, child: move child })
     l.watch()
+}
+
+const PACKAGE: str = "{package of "
+
+/// `options` with every `{package of vue-language-server}` as the folder of the npm package that
+/// this program belongs to, or as nothing if it is not installed.
+fn with_packages(options: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let out = options.clone()
+    loop {
+        let a = out.find(PACKAGE) ?? return out
+        let z = out.find_from("}", a) ?? return out
+        let dir = js(package_of(out[a + PACKAGE.len()..z].clone()))
+        out = "${out[0..a]}${dir[1..dir.len() - 1]}${out[z + 1..out.len()]}"
+    }
+}
+
+/// npm links its programs, so the package is above where the link leads.
+fn package_of(program: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "p=$$(command -v \"$$1\") && realpath \"$$p\"", "sh", program.clone()] { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.run_batch([move cmd], 1)? } catch { std.sys.IoError { .. } => return "" }
+    let dir = dir_of(out[0].stdout.trim())
+    while !dir.is_empty() && dir != "/" {
+        if std.sys.Fs.exists("$dir/package.json") ?? false { return dir }
+        dir = dir_of(dir)
+    }
+    ""
 }
 
 fn pipe_pair() -> std.sys.PipePair needs { std.sys.ProcSys, std.os.Libc } fails { std.os.Errno } {

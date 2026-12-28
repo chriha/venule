@@ -98,7 +98,7 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
     for v in doc.get_array("language") ?? [] {
         let own = v.get_str("name") ?? ""
         if own.is_empty() { wrong = "a language needs a name"; continue }
-        let d = LangDef { name: own, comment: v.get_str("comment") ?? "", indent_end: texts(v, "indent_end"), indent_start: texts(v, "indent_start") }
+        let d = LangDef { name: own, comment: v.get_str("comment") ?? "", indent_end: texts(v, "indent_end"), indent_start: texts(v, "indent_start"), tags: v.get_bool("tags") ?? false }
         d.unit = match v.get("indent") {
             .None => "",
             .Some(.Str(s)) if s == "tab" => "\t",
@@ -156,25 +156,69 @@ fn Editor.add_plugin(mut e: Editor, dir: str, text: str) -> str needs { std.sys.
         e.extra.push(Extra { cmd: move cmd, langs: move langs })
     }
 
-    // The first server, or the one the settings name.
+    // The first server, or the one the settings name, and those that belong to it.
     let want = choice.get_str("server") ?? ""
     let servers = doc.get_array("server") ?? []
+    let main = ""
     let found = false
     for v in servers {
         let own = v.get_str("name") ?? ""
-        if found || want == "off" || (!want.is_empty() && own != want) { continue }
+        if found || want == "off" || !(v.get_str("with") ?? "").is_empty() || (!want.is_empty() && own != want) { continue }
         found = true
+        main = own
+    }
+    for v in servers {
+        let own = v.get_str("name") ?? ""
+        let with = v.get_str("with") ?? ""
+        if !found || (if with.is_empty() { own } else { with }) != main { continue }
         let mine = (choice.get_table("servers") ?? toml.Value.Table { entries: [] }).get_table(own) ?? toml.Value.Table { entries: [] }
         let s = ServerSpec {
             name: own, program: mine.get_str("program") ?? (v.get_str("program") ?? ""), args: if mine.get("args") is .Some(_) { texts(mine, "args") } else { texts(v, "args") },
             langs: [], root: texts(v, "root"), options: as_json(mine, v, "options"), settings: as_json(mine, v, "settings"), install: v.get_str("install") ?? "",
         }
-        if v.get_table("languages") is .Some(.Table(list)) { for x in list { if x.value is .Str(id) { s.langs.push((x.key.clone(), id.clone())) } } }
-        if s.program.is_empty() { wrong = "server ${s.name} has no program" } else { e.specs.push(move s) }
+        if v.get_table("languages") is .Some(.Table(list)) { for x in list { if x.value is .Str(id) { s.langs.push((x.key.clone(), id.clone())); if with.is_empty() { s.leads.push(x.key.clone()) } } } }
+        if s.program.is_empty() { wrong = "server ${s.name} has no program" } else { e.add_spec(move s) }
     }
     if !found && !want.is_empty() && want != "off" { wrong = "it has no server called $want" }
     e.plugins.push(move p)
     wrong
+}
+
+/// Takes in a server. One that another plugin describes too, by the same name, runs once and knows
+/// what both say, such as TypeScript's for a plugin that adds a language to it.
+fn Editor.add_spec(mut e: Editor, move s: ServerSpec) {
+    let i = e.specs.find_index({ x => x.name == s.name }) ?? FAR
+    if i == FAR { e.specs.push(move s); return }
+    for (ours, theirs) in s.langs { if e.specs[i].id_for(ours).is_empty() { e.specs[i].langs.push((ours.clone(), theirs.clone())) } }
+    for x in s.leads { if !e.specs[i].leads.contains(x) { e.specs[i].leads.push(x.clone()) } }
+    for x in s.root { if !e.specs[i].root.contains(x) { e.specs[i].root.push(x.clone()) } }
+    e.specs[i].options = both(e.specs[i].options, s.options)
+    e.specs[i].settings = both(e.specs[i].settings, s.settings)
+}
+
+/// Two pieces of JSON as one: lists after each other, objects with the keys of both, and of
+/// anything else the first.
+fn both(a: str, b: str) -> str {
+    let x = std.json.Value.parse(a) ?? std.json.Value.Null
+    let y = std.json.Value.parse(b) ?? std.json.Value.Null
+    both_values(x, y)
+}
+
+fn both_values(x: std.json.Value, y: std.json.Value) -> str {
+    let out: Vec<str> = []
+    if x.is_array() && y.is_array() {
+        for i in 0..x.len() { if x.at_view(i) is .Some(z) { out.push(z.encode()) } }
+        for i in 0..y.len() { if y.at_view(i) is .Some(z) { let t = z.encode(); if !out.contains(t) { out.push(t) } } }
+        return "[${std.text.join(out, ",")}]"
+    }
+    if x is .Object { keys, values } {
+        if y is .Object { keys: more, values: others } {
+            for i in 0..keys.len() { out.push("${js(keys[i])}:${if y.get_view(keys[i]) is .Some(z) { both_values(values[i], z) } else { values[i].encode() }}") }
+            for i in 0..more.len() { if x.get_view(more[i]) is .None { out.push("${js(more[i])}:${others[i].encode()}") } }
+            return "{${std.text.join(out, ",")}}"
+        }
+    }
+    x.encode()
 }
 
 fn as_json(mine: toml.Value, v: toml.Value, key: str) -> str {
