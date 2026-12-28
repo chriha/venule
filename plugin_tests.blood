@@ -123,6 +123,14 @@ test "colours in awkward places" {
     assert shown(x, "<? <<<EOT\nEOT is\nEOT") == "<?:mauve <<<EOT:mauve EOT is:green EOT:mauve"
 }
 
+test "a capital before a bracket can be a call" {
+    let text = "[[context]]\nname = \"a\"\ncalls = \"blue\"\ntypes = \"yellow\"\n"
+    let .Ok(x) = read_syntax([text.clone()]) else { assert false; return }
+    let .Ok(y) = read_syntax(["${text}big_calls = true\n"]) else { assert false; return }
+    assert shown(x, "Print(Item)") == "Print:yellow (:text Item:yellow ):text"
+    assert shown(y, "Print(Item)") == "Print:blue (:text Item:yellow ):text"
+}
+
 test "a broken syntax file says what is wrong" {
     assert read_syntax(["[[context]]\nname = \"a\"\nink = \"pinkish\""]) is .Err("there is no colour called pinkish")
     assert read_syntax(["[[context]]\nname = \"a\"\nrules = [{ at = \"x\", enter = \"b\" }]"]) is .Err("there is no context called b")
