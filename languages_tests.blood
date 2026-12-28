@@ -1,0 +1,101 @@
+/// Lua and Bash: their colours, how their lines are indented, and the check for Lua.
+namespace venule
+
+fn colours(lang: Lang, text: str) -> str { let x = Langs.new(); shown(x.list[if lang == LUA { 0u64 } else { 1u64 }].syntax, text) }
+
+/// The text of the file at `path` after `keys`.
+fn typed_in(path: str, text: str, keys: str) -> str needs { std.sys.Fs } {
+    let x = Langs.new()
+    let e = Editor.new(x.buffer(path, text))
+    e.langs = move x
+    for k in typed(keys) { e.key(k) }
+    std.text.join(e.bufs[0].lines, "\n")
+}
+
+test "which files are Lua and Bash" {
+    let x = Langs.new()
+    assert x.list.len() == BUILT_IN && !x.list[0].syntax.contexts.is_empty() && !x.list[1].syntax.contexts.is_empty()
+    for (path, first, want) in [
+        ("a/init.lua", "", LUA), ("b.sh", "", BASH), (".bashrc", "", BASH), ("c.zsh", "", BASH),
+        ("run", "#!/bin/sh", BASH), ("run", "#!/usr/bin/env -S bash -e", BASH), ("run", "#! /usr/bin/lua5.4", LUA),
+        ("run", "#!/usr/bin/env python3", Lang.Text), ("run", "", Lang.Text), ("run.txt", "#!/bin/sh", Lang.Text), ("a.toml", "#!/bin/sh", Lang.Toml),
+    ] { std.test.assert_eq_str("$path $first", x.name(x.of_text(path, first)), x.name(want)) }
+}
+
+test "a plugin's language wins over a built-in one" {
+    let x = Langs.new()
+    x.list.push(LangDef { name: "bash", files: [".sh"] })
+    assert x.of("a.sh") == Lang.Plug { n: 2 } && x.of("a.bash") == BASH && x.named("bash") == Lang.Plug { n: 2 } && x.named("lua") == LUA
+}
+
+test "Lua colours" {
+    std.test.assert_eq_str("words", colours(LUA, "local x = f(1.5, nil) -- y"), "local:mauve x:text =:sub f:blue (:sub 1.5:peach ,:sub nil:peach ):sub -- y:dim")
+    std.test.assert_eq_str("strings", colours(LUA, "'a\\'b' \"c"), "'a:green \\':pink b':green \"c:green")
+    std.test.assert_eq_str("long string", colours(LUA, "x = [==[ a\n]] end\n]==] end"), "x:text =:sub [==[ a:green ]] end:green ]==]:green end:mauve")
+    std.test.assert_eq_str("long comment", colours(LUA, "--[[ a\nend ]] end"), "--[[ a:dim end ]]:dim end:mauve")
+}
+
+test "Bash colours" {
+    std.test.assert_eq_str("words", colours(BASH, "if [ $# -gt 0 ]; then # x"), "if:mauve [:sub $#:red -:sub gt:text 0:peach ];:sub then:mauve # x:dim")
+    std.test.assert_eq_str("no words", colours(BASH, "a-test /local/if x=done"), "a:text -:sub test:text /:sub local:text /:sub if x:text =:sub done:text")
+    std.test.assert_eq_str("no comment", colours(BASH, r#"a=#fff b#c ${a#b}"#), r#"a:text =#:sub fff b:text #:sub c:text ${a#b}:red"#)
+    std.test.assert_eq_str("strings", colours(BASH, r#""a $b $(c 'd' "e") f" 'g $h'"#), r#""a:green $b:red $(:teal c:text 'd':green "e":green ):teal f":green 'g $h':green"#)
+    std.test.assert_eq_str("strings go on", colours(BASH, "x=\"a\nif\" fi"), "x:text =:sub \"a:green if\":green fi:mauve")
+    std.test.assert_eq_str("here", colours(BASH, "cat <<EOF\nif $$a\nEOF\nfi"), "cat:text <<EOF:mauve if:green $$a:red EOF:mauve fi:mauve")
+    std.test.assert_eq_str("plain here", colours(BASH, "cat <<\"EOF\"\n$$a\nEOF\nfi"), "cat:text <<\"EOF\":mauve $$a:green EOF:mauve fi:mauve")
+    std.test.assert_eq_str("here in a string", colours(BASH, "x=\"$$(cat <<'E'\n$$a )\nE\n)\"\nfi"), "x:text =:sub \":green $$(:teal cat:text <<'E':mauve $$a ):green E:mauve ):teal \":green fi:mauve")
+}
+
+test "Bash in a code block" {
+    let x = Langs.new()
+    let segs: Vec<Seg> = []
+    let state = highlight(x, "```sh", Lang.Markdown, 0, mut segs)
+    segs.clear()
+    let _ = highlight(x, "if x", Lang.Markdown, state, mut segs)
+    assert segs[0].ink == Ink.Mauve
+}
+
+test "Lua lines are indented" {
+    provide { std.sys.MemFs } {
+        std.test.assert_eq_str("blocks", typed_in("a.lua", "", "ifunction f(a)<Enter>if a then<Enter>b()<Enter>else<Enter>c()<Enter>end<Enter>end<Enter>x<Esc>"),
+            "function f(a)\n  if a then\n    b()\n  else\n    c()\n  end\nend\nx")
+        std.test.assert_eq_str("on one line", typed_in("a.lua", "", "ifunction f() return 1 end<Enter>x<Esc>"), "function f() return 1 end\nx")
+        std.test.assert_eq_str("words that are none", typed_in("a.lua", "", "iundo = 'do' -- if<Enter>x<Esc>"), "undo = 'do' -- if\nx")
+        std.test.assert_eq_str("a longer word", typed_in("a.lua", "", "ido<Enter>endpoint = 1<Esc>"), "do\n  endpoint = 1")
+        std.test.assert_eq_str("repeat", typed_in("a.lua", "", "irepeat<Enter>x()<Enter>until y<Enter>z<Esc>"), "repeat\n  x()\nuntil y\nz")
+        std.test.assert_eq_str("one u", typed_in("a.lua", "do\n  x()\n", "joend<Esc>u"), "do\n  x()")
+    }
+}
+
+test "Bash lines are indented" {
+    provide { std.sys.MemFs } {
+        std.test.assert_eq_str("blocks", typed_in("a.sh", "", "iif a; then<Enter>b<Enter>elif c; then<Enter>d<Enter>fi<Enter>for x in y<Enter>do<Enter>z<Enter>done<Enter>e<Esc>"),
+            "if a; then\n  b\nelif c; then\n  d\nfi\nfor x in y\ndo\n  z\ndone\ne")
+        std.test.assert_eq_str("case", typed_in("a.sh", "", "icase x in<Enter>-a | b)<Enter>c<Enter>;;<Enter>d) e ;;<Enter>esac<Enter>f<Esc>"),
+            "case x in\n  -a | b)\n    c\n    ;;\n  d) e ;;\nesac\nf")
+        std.test.assert_eq_str("on one line", typed_in("a.sh", "", "iif a; then b; fi<Enter>c<Esc>"), "if a; then b; fi\nc")
+        std.test.assert_eq_str("comments", typed_in("a.sh", "if a\n", "gcc"), "# if a")
+    }
+}
+
+test "what is wrong in Lua" {
+    let x = Langs.new()
+    for (text, want) in [
+        ("#!/usr/bin/lua\nlocal t <const> = { a = [[x]], ['b'] = \"\\\"\" } --[=[ ( ]] ]=]\nif t.a[t.b] then goto done else x = 7 // 2 & ~1 end ::done::\nrepeat f(function() end) until x while x do end for i = 1, 2 do end\n", ""),
+        ("x = 'a \\\nb' y = 'c\\z\n  d'\n", ""),
+        ("", ""),
+        ("{% for a in b %}\nif x then\n{% endfor %}\n", ""),
+        ("function f()\n  if x then\n    y()\nend\n\nfunction g()\nend\n", "2:3-5 This `if` has no `end`"),
+        ("function f()\n  y()\n", "1:1-9 This `function` has no `end`"),
+        ("f(1\n", "1:2-3 This `(` is never closed"),
+        ("do end\nend\n", "2:1-4 This `end` closes nothing"),
+        ("x = { f(1 }\n", "1:11-12 Expected `)` for the `(` in line 1"),
+        ("repeat\nend\n", "2:1-4 Expected `until` for the `repeat` in line 1"),
+        ("x = 'a\ny = 1\n", "1:5-7 This string is never closed"),
+        ("x = 1 --[[ a\ny = 1\n", "1:7-11 This comment is never closed"),
+    ] {
+        let b = x.buffer("a.lua", text)
+        b.check(false, true)
+        std.test.assert_eq_str(text, listed(b), want)
+    }
+}

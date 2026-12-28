@@ -81,7 +81,8 @@ fn Editor.open_snippets(mut e: Editor) needs { std.sys.Fs } {
     let lang = e.block().lang
     let file = name_of(e.bufs[e.at].path)
     let dot = file.rfind(".") ?? FAR
-    let name = if lang != Lang.Text { e.langs.name(lang) } else if dot != FAR && dot + 1 < file.len() { file[dot + 1..file.len()].clone() } else { "all" }
+    // The file for Bash has always had the name of its usual ending, and both names work.
+    let name = if lang == BASH { "sh" } else if lang != Lang.Text { e.langs.name(lang) } else if dot != FAR && dot + 1 < file.len() { file[dot + 1..file.len()].clone() } else { "all" }
     let path = "$dir/$name.toml"
     let _ = try std.sys.Fs.make_dir_all(dir)
     let known = e.bufs.any({ b => b.path == path })
