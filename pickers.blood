@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Compare, Past }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Compare, Duo, Past }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -63,7 +63,7 @@ pub fn name_of(p: str) -> str {
 
 pub fn Editor.open_over(mut e: Editor, kind: Kind) needs { std.sys.Fs } {
     e.mode = Mode.Normal
-    if kind == Kind.Files || kind == Kind.Grep { e.index() }
+    if kind == Kind.Files || kind == Kind.Grep || kind == Kind.Duo { e.index() }
     if kind == Kind.Grep { e.start_grep() }
     e.know_block()
     e.shell.on = false
@@ -102,6 +102,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
             }
         },
         Kind.Files => { o.total = e.files.len(); o.items = rank_paths(o.q, e.files) },
+        Kind.Duo => { o.total = e.files.len(); o.items = e.find_duo(o.q) },
         Kind.Buffers => {
             let paths: Vec<str> = []
             for b in e.bufs { paths.push(if !b.path.is_empty() { b.path.clone() } else if b.title.is_empty() { "[no name]" } else { b.title.clone() }) }
@@ -218,6 +219,7 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     }
     if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
     if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
+    if q.starts_with("diff ") { let path = q[5..q.len()].trim(); out.push(Item { title: "Compare with $path", cmd: Cmd.Diff { path } }); return out }
     if split_command(q) is .Some((title, cmd)) { out.push(Item { title, cmd }); return out }
     if q.starts_with("compare ") && e.git_here() {
         let w = q[8..q.len()].trim().split(" ")

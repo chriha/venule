@@ -739,7 +739,8 @@ fn draw_commit(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
 fn draw_marks(mut g: terminal.Grid, e: Editor, area: Box, t: Theme) {
     let b: view Buffer = e.bufs[e.at]
     let m: view Marks = e.git.marks
-    if m.hunks.is_empty() && m.staged.is_empty() { return }
+    // Beside another file only that difference counts.
+    if (m.hunks.is_empty() && m.staged.is_empty()) || !b.view.is_empty() { return }
     let gw = gutter(b, e.set.numbers)
     let h = area.h
     let x = area.x + (if e.set.numbers == Numbers.Off { 1 } else { gw - 2 })

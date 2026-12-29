@@ -96,6 +96,8 @@ pub struct Editor {
     /// The list a plugin keeps open.
     pub live: Option<Live> = .None,
     pub git: Git = Git {},
+    /// Two files beside each other.
+    pub duo: Duo = Duo {},
     /// The problem whose whole message is open in the panel, until the next key.
     pub detail: Option<Problem> = .None,
     /// Whether the terminal can draw a wavy underline.
@@ -205,12 +207,13 @@ priv fn is_motion(k: str) -> bool {
 // --- One key in ---
 
 pub fn Editor.key(mut e: Editor, k: str) needs { std.sys.Fs } {
-    let at = e.at
+    let (at, r) = (e.at, e.bufs[e.at].cur.r)
     e.press(k, false)
     e.follow_edits()
     e.date_steps()
     // A selection belongs to its file.
     if e.at != at && e.selecting() { e.mode = Mode.Normal }
+    if e.duo.on { e.duo_after(k, at, r) }
     e.hold_anchor()
 }
 
@@ -238,6 +241,7 @@ fn Editor.press(mut e: Editor, k: str, replay: bool) needs { std.sys.Fs } {
     if e.live_on() { e.live_key(k); return }
     if e.asking is .Some(_) && !replay && e.question_key(k) { return }
     if e.has_details() && e.detail_key(k) { return }
+    if k == "Enter" && e.duo.on && e.mode == Mode.Normal && e.keys.is_empty() && e.duo_unfold() { return }
     if e.mode == Mode.Insert {
         if !replay && e.names_key(k) { e.leaving = 0; e.sync_rows(); e.follow_snip(); return }
         if e.rec_on && !replay { e.rec.push(k.clone()) }
@@ -364,6 +368,7 @@ fn Editor.parse(mut e: Editor) -> Option<Act> {
         let m = e.keys[i].clone()
         i += 1
         if m == k { return .Some(.OperateLines { n }) }
+        if k == "d" && (m == "o" || m == "p") && e.duo_here() { return .Some(.Plain { k: "d$m", n: 0, x: "" }) }
         if m == "s" && (k == "d" || k == "c" || k == "y") { return e.parse_surround(k, i) }
         if m == "i" || m == "a" {
             e.around = m == "a"
@@ -537,6 +542,7 @@ fn Editor.perform(mut e: Editor, move act: Act, op: str, around: bool) needs { s
             let r = e.bufs[b].cur.r
             let up = match k { "t" => 0, "b" => e.view_h - 1, _ => e.view_h / 2 }
             e.bufs[b].top = r - std.num.min(r, up)
+            if e.duo_side(e.panes.on) is .Some(right) { let y = e.duo.row_of(right, r); e.duo.top = y - std.num.min(y, up) }
         },
         .Plain { k, n, x } => e.plain(k, n, x),
     }
@@ -576,7 +582,7 @@ fn Editor.motion(mut e: Editor, k: str, n: u64, x: str, op: bool) -> Option<Goal
         "gs" => e.to_target(x),
         "'" | "`" => e.to_mark(k == "'", x),
         "]d" | "[d" => e.next_problem(k == "[d", n),
-        "]h" | "[h" => e.git_jump(k == "[h", n),
+        "]h" | "[h" => if e.duo_here() { e.duo_jump(k == "[h", n) } else { e.git_jump(k == "[h", n) },
         _ => e.bufs[e.at].motion(k, n, op),
     }
 }
@@ -736,6 +742,7 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         "V" => { e.anchor = cur; e.mode = Mode.Lines },
         "C-v" => { e.anchor = cur; e.mode = Mode.Block },
         "m" => e.set_mark(x),
+        "do" | "dp" => e.duo_take(k == "do"),
         "." => {
             if e.change.is_empty() { e.say("No change to repeat yet", Tone.Plain); return }
             let keys = e.change.clone()
@@ -747,7 +754,7 @@ fn Editor.plain(mut e: Editor, k: str, n: u64, x: str) needs { std.sys.Fs } {
         },
         "/" | "?" => e.over = .Some(Over { kind: Kind.Search, back: k == "?", from: cur, was: e.search.clone() }),
         "C-d" | "C-u" => {
-            e.bufs[i].scroll(std.num.max(e.view_h / 2, 1), k == "C-d")
+            e.scroll_text(std.num.max(e.view_h / 2, 1), k == "C-d")
         },
         _ => (),
     }

@@ -13,6 +13,7 @@ const REST_NS: u64 = 1_000_000_000
 const USAGE: str = "ven [file ...]    open files, or a folder's file tree
 ven               open what was open here the last time, or find a file
 ven file:42       open at line 42, or file:42:7 at column 7
+ven -d one two    compare two files side by side
 ven plugin        add, update and test plugins
 ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
@@ -37,14 +38,19 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     e.load_pins()
     let line: u64 = 0
     let folder = ""
+    let both = false
     for a in std.os.args() {
+        if a == "-d" || a == "--diff" { both = true; continue }
         if a == "--version" || a == "-V" { say("venule $VERSION"); return 0 }
         if a == "--help" || a == "-h" { say(USAGE); return 0 }
         if a.starts_with("+") { line = std.text.parse_u64(a[1..a.len()]) ?? 0; continue }
         if is_dir_link(a) { folder = a.trim_matches("/"); if a.starts_with("/") { folder = "/$folder" }; continue }
         if !e.open_place(a) { std.sys.Stdio.eprintln(e.msg); return 1 }
     }
+    if both && e.bufs.len() != 2 { std.sys.Stdio.eprintln("ven -d needs two files"); return 1 }
     if e.bufs.len() > 1 { e.at = 0 }
+    // The first one goes on the left.
+    if both { e.at = 1; e.duo_start(0) }
     if !trouble.is_empty() { e.say(trouble.clone(), Tone.Bad) }
     if folder == "." { folder = "" } else if !folder.is_empty() { e.root = folder.clone() }
     if line > 0 { e.run(Cmd.Line { n: line }) }
