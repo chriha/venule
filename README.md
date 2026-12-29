@@ -344,7 +344,7 @@ Run the tests with `make test`.
 
 `make release VERSION=0.2.0` on a clean `main` runs the tests, sets the version, tags it, and pushes. It needs [`gh`](https://cli.github.com).
 
-The tag starts the release workflow. It builds Venule for macOS and Linux, creates the release on GitHub, and pushes the formula to the tap [venule-editor/homebrew-venule](https://github.com/venule-editor/homebrew-venule). If it fails halfway, run the failed jobs again.
+The tag starts the release workflow. It builds Venule for macOS and Linux, creates the release on GitHub, and pushes the formula to the tap [venule-editor/homebrew-venule](https://github.com/venule-editor/homebrew-venule). If it fails halfway, run the failed jobs again: `gh run rerun --failed`. That happens when GitHub has no free Mac for 15 minutes, and nothing is published until all builds are done.
 
 The push to the tap needs the secret `HOMEBREW_TAP_TOKEN` in this repository: a fine-grained personal access token with *Contents: read and write* on the tap only. Set it with `gh secret set HOMEBREW_TAP_TOKEN`.
 
