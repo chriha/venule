@@ -44,7 +44,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04]
+        # GitHub cancels a job that gets no Mac within 15 minutes, which happens often. So a release waits for one only once.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["macos-15", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
