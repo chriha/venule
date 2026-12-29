@@ -20,8 +20,7 @@ blood="$(command -v blood || echo "$HOME/.blood/bin/blood")"
 toolchain="$(cd "$(dirname "$blood")/../default" && pwd -P)"
 
 mkdir -p out/package/licenses/blood out/package/licenses/lua dist
-cp out/ven README.md out/package
-if [ -f LICENSE ]; then cp LICENSE out/package; fi
+cp out/ven LICENSE README.md out/package
 cp "$toolchain/LICENSE" "$toolchain/THIRD-PARTY-NOTICES.md" "$toolchain/UNICODE-LICENSE.txt" out/package/licenses/blood
 cp lua/LICENSE out/package/licenses/lua
 

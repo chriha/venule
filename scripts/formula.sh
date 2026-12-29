@@ -25,6 +25,7 @@ class Venule < Formula
   homepage "https://github.com/venule-editor/venule"
   # Homebrew would read 64 from the file name.
   version "$version"
+  license "MIT"
 
   on_macos do
     depends_on arch: :arm64

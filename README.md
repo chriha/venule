@@ -311,3 +311,7 @@ Run the tests with `make test`.
 The tag starts the release workflow. It builds Venule for macOS and Linux, creates the release on GitHub, and pushes the formula to the tap [venule-editor/homebrew-venule](https://github.com/venule-editor/homebrew-venule). If it fails halfway, run the failed jobs again.
 
 The push to the tap needs the secret `HOMEBREW_TAP_TOKEN` in this repository: a fine-grained personal access token with *Contents: read and write* on the tap only. Set it with `gh secret set HOMEBREW_TAP_TOKEN`.
+
+## License
+
+[MIT](LICENSE)
