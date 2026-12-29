@@ -315,6 +315,7 @@ pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
     e.git_follow_line()
     e.git_follow_branches()
     e.compare_follow_pick()
+    e.duo_follow()
     match e.git.view {
         .Status => e.git_load_diff(),
         .Log => e.git_follow_log(),

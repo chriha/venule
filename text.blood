@@ -34,6 +34,8 @@ pub struct Buffer {
     pub want: u64 = 0,
     pub top: u64 = 0,
     pub left: u64 = 0,
+    /// What each row of the screen shows while the file is beside another one; else empty.
+    pub view: Vec<Shown> = [],
     pub undo: Vec<Step> = [],
     pub redo: Vec<Step> = [],
     /// What was undone before something else was typed.

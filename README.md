@@ -103,6 +103,20 @@ A click goes to a pane, and the wheel scrolls the one under the pointer. When th
 
 `:q` closes the pane, or the editor in the last one. Before the editor closes it asks whether to save every file with unsaved changes, also the ones that are not on screen. `Space f x` closes a file and its panes. `:q!` closes the editor without asking, but with several panes only the pane.
 
+### Two files side by side
+
+![Two settings files beside each other, with the changed words marked and the same lines folded](assets/screenshots/side-by-side.png)
+
+`Space f d` compares the file you are in with another one, with its last commit, or with what is saved on disk. `ven -d one two` does it from the shell, and `:diff name` from inside. Both sides are normal panes that you can edit. They scroll together, and lines that belong together are next to each other.
+
+| Keys | What they do |
+| --- | --- |
+| `]h [h` | next, previous change |
+| `do` | take the change under the cursor from the other side |
+| `dp` | copy it to the other side |
+| `Enter` | show the same lines that are folded here |
+| `Space f d` | end the comparison |
+
 ## Languages
 
 Venule colours JSON, TOML, YAML, Markdown, Lua, Bash and Makefiles without a plugin, also in the code blocks of a Markdown file. In Lua and Bash a new line inside a block is a step further in, and `end`, `else`, `fi`, `done` and the like move out to where their block began. `g c` comments lines out.
@@ -294,6 +308,7 @@ Macros.
 | `git_panel.blood` | keys and looks of the git panels, and the marks |
 | `git_log.blood` | file history, all commits, one commit, and who wrote each line |
 | `git_sync.blood` | branches, pulling and pushing, and choosing between both sides |
+| `beside.blood` | two files side by side |
 | `compare.blood` | comparing two branches |
 | `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |

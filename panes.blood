@@ -337,7 +337,7 @@ fn Editor.pane_beside(e: Editor, k: str) -> Option<u64> {
     if boxes.len() < list.len() { return if k == "h" || k == "k" { if i > 0 { .Some(list[i - 1]) } else { .None } } else { list.get_cloned(i + 1) } }
     let me = boxes[i].1
     let b: view Buffer = e.bufs[e.at]
-    let y = me.y + std.num.min(b.cur.r - std.num.min(b.cur.r, b.top), me.h - 1)
+    let y = me.y + std.num.min(b.row_on(b.cur.r) ?? 0, me.h - 1)
     let col = gutter(b, e.set.numbers) + display_col(b.line(), b.cur.c)
     let x = me.x + std.num.min(col - std.num.min(col, b.left), me.w - 1)
     for (id, p) in boxes {
@@ -422,12 +422,12 @@ fn draw_resting(mut g: terminal.Grid, mut e: Editor, id: u64, p: Box, hue: u32, 
     e.git_turn(i)
     let was = e.bufs[i].wake(id)
     let area = Box.at(p.x, p.y, p.w, p.h - 1)
-    e.bufs[i].follow(area.w, area.h, false, e.set)
-    e.bufs[i].know_states(e.langs, e.bufs[i].top + area.h)
+    e.look_at(i, id, area.w, area.h, false)
+    e.bufs[i].know_states(e.langs, e.bufs[i].top + e.bufs[i].span(area.h))
     if i != home { e.bufs[i].check(false, false); e.git_compare() }
     let pale = e.labelling(id)
     let b: view Buffer = e.bufs[i]
-    draw_text(mut g, e.langs, b, area, Look { top: b.top, left: b.left, row: b.cur.r, numbers: e.set.numbers, hue: Ink.Sub, found: if pale { e.label_hits(id) } else if e.search.on { b.found(e.pat, b.top, area.h) } else { [] }, here: Pos { r: FAR, c: 0 }, pale, curly: e.curly }, t)
+    draw_text(mut g, e.langs, b, area, Look { top: b.top, rows: b.view.clone(), left: b.left, row: if e.duo.gap && e.duo_side(id) is .Some(_) { FAR } else { b.cur.r }, numbers: e.set.numbers, hue: Ink.Sub, found: if pale { e.label_hits(id) } else if e.search.on { b.found(e.pat, b.top, b.span(area.h)) } else { [] }, here: Pos { r: FAR, c: 0 }, pale, curly: e.curly }, t)
     draw_marks(mut g, e, area, t)
     draw_labels(mut g, e, b, id, area, t)
     draw_pane_name(mut g, e, i, p, false, hue, t)

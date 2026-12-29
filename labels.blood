@@ -48,7 +48,10 @@ fn Editor.find_labels(e: Editor, q: str) -> Vec<Label> {
             let h = p.h - (if boxes.len() > 1 { std.num.min(p.h, 1) } else { 0 })
             let gw = gutter(b, e.set.numbers)
             if p.w <= gw { continue }
-            for r in top..std.num.min(top + h, b.lines.len()) {
+            let rows: Vec<u64> = []
+            if b.view.is_empty() || e.duo_side(id) is .None { for r in top..std.num.min(top + h, b.lines.len()) { rows.push(r) } }
+            else { for x in b.view { if x.r != FAR && x.n == 0 { rows.push(x.r) } } }
+            for r in rows {
                 let l: view str = b.lines[r]
                 let (a, z) = cols_in(l, left, left + p.w - gw - 1)
                 let c = find_in(l, q, a)
@@ -185,10 +188,12 @@ fn draw_labels(mut g: terminal.Grid, e: Editor, b: Buffer, id: u64, area: Box, t
     let .Some(x) = e.labels else { return }
     let gw = gutter(b, e.set.numbers)
     for l in x.list {
-        if l.pane != id || l.key.is_empty() || l.at.r < b.top || l.at.r >= b.top + area.h || l.at.r >= b.lines.len() { continue }
+        if l.pane != id || l.key.is_empty() || l.at.r >= b.lines.len() { continue }
+        let y = b.row_on(l.at.r) ?? FAR
+        if y >= area.h { continue }
         let col = display_col(b.lines[l.at.r], l.end)
         if col < b.left { continue }
         let at = std.num.min(area.x + gw + col - b.left, area.x + area.w - 1)
-        let _ = put(mut g, Line { y: area.y + l.at.r - b.top, end: area.x + area.w, bg: t.of(Ink.Pink) }, at, l.key, t.crust, Face.Bold)
+        let _ = put(mut g, Line { y: area.y + y, end: area.x + area.w, bg: t.of(Ink.Pink) }, at, l.key, t.crust, Face.Bold)
     }
 }

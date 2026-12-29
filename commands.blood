@@ -35,7 +35,7 @@ pub enum Cmd {
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output, Processes,
     GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
-    GitLog { file: bool }, GitBlame, GitBranches, GitCompare, Compare { base: str, tip: str }, GitPull, GitPush, Switch { name: str, how: How },
+    GitLog { file: bool }, GitBlame, GitBranches, DiffAsk, Diff { path: str }, DiffCommit, DiffDisk, GitCompare, Compare { base: str, tip: str }, GitPull, GitPush, Switch { name: str, how: How },
     /// Presses keys, for commands that already are keys.
     Keys { keys: str },
     /// One key with a name.
@@ -54,11 +54,12 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 115] = [
+pub const COMMANDS: [Command; 116] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
     Command { name: "next_file", title: "Next open file", cmd: Cmd.Turn { next: true }, ex: "bn", keys: "Space f n", menu: "fn", hint: "next file" },
+    Command { name: "diff_files", title: "Compare with another file, or end that", cmd: Cmd.DiffAsk, ex: "diff", keys: "Space f d", menu: "fd", hint: "compare" },
     Command { name: "save", title: "Save file", cmd: Cmd.Save, ex: "w", keys: "Space f s", menu: "fs", hint: "save" },
     Command { name: "save_all", title: "Save all files", cmd: Cmd.SaveAll, ex: "wa", keys: "Space f a", menu: "fa", hint: "save all" },
     Command { name: "close_file", title: "Close file", cmd: Cmd.Close, ex: "bd", keys: "Space f x", menu: "fx", hint: "close" },
@@ -242,6 +243,10 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .GitLog { file } => e.git_open_log(file),
         .GitBlame => e.git_open_blame(),
         .GitBranches => e.git_open_branches(),
+        .DiffAsk => e.duo_toggle(),
+        .Diff { path } => e.duo_file(path),
+        .DiffCommit => e.duo_commit(),
+        .DiffDisk => e.duo_disk(),
         .GitCompare => e.compare_open(),
         .Compare { base, tip } => e.compare_with(base, tip),
         .GitPull => e.git_pull("", false),

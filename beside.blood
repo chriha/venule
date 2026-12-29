@@ -1,0 +1,474 @@
+/// Two files beside each other, line up to line, while both stay what you edit. Two panes show
+/// them, and `Duo` says what stands on each row of both: first how that is worked out, then the
+/// commands, then what the panes need to know while they draw.
+namespace venule
+
+/// What a row of the screen shows: line `r`, or `FAR` if only the other side has one here. With
+/// `n` it stands for that many lines that are the same on both sides.
+@derive(Copy)
+pub struct Shown { pub r: u64, pub n: u64 = 0, pub ink: Ink = Ink.Text, pub hot: u64 = 0, pub hot_end: u64 = 0 }
+
+/// Lines `a..a + an` of the left text beside `b..b + bn` of the right one, from row `y` on.
+@derive(Copy, Eq, Show)
+pub struct Stretch { pub a: u64, pub an: u64, pub b: u64, pub bn: u64, pub y: u64, pub same: bool, pub fold: bool = false }
+
+pub struct Duo {
+    pub on: bool = false,
+    /// The panes, the left one first, and the names of what they showed at the start.
+    pub left: u64 = 0,
+    pub right: u64 = 0,
+    pub left_name: str = "",
+    pub right_name: str = "",
+    /// The pane and the text that came only for this.
+    pub opened: u64 = FAR,
+    pub made: str = "",
+    /// Where both texts are in `bufs`, for drawing.
+    pub left_at: u64 = 0,
+    pub right_at: u64 = 0,
+    /// The side without the keys has nothing beside the cursor's line.
+    pub gap: bool = false,
+    /// The states of both texts that `parts` was worked out for.
+    pub left_ver: u64 = FAR,
+    pub right_ver: u64 = FAR,
+    pub lines: u64 = 0,
+    pub parts: Vec<Stretch> = [],
+    /// A left line in each stretch of same lines that is not folded any more.
+    pub open: Vec<u64> = [],
+    /// The first row on the screen, for both.
+    pub top: u64 = 0,
+    /// The file whose last commit should open beside it once git has answered.
+    pub want: str = "",
+}
+
+/// So many same lines stay around a change, and fewer than `LEAST_FOLD` are not worth folding.
+const LEAST_FOLD: u64 = 4
+
+// --- Which lines go together ---
+
+fn Stretch.rows(s: Stretch) -> u64 { if s.fold { 1 } else { std.num.max(s.an, s.bn) } }
+fn Stretch.from(s: Stretch, right: bool) -> u64 { if right { s.b } else { s.a } }
+fn Stretch.many(s: Stretch, right: bool) -> u64 { if right { s.bn } else { s.an } }
+fn Stretch.has(s: Stretch, right: bool, r: u64) -> bool { r >= s.from(right) && r < s.from(right) + s.many(right) }
+
+/// The line the cursor goes to for this change: its first, or the one above if it has none here.
+fn Stretch.row(s: Stretch, right: bool) -> u64 { s.from(right) - (if s.many(right) == 0 { std.num.min(s.from(right), 1) } else { 0 }) }
+
+/// Lays out texts of `n` and `m` lines. Same lines far from a change fold unless one is in `open`.
+pub fn stretches(hunks: Vec<Hunk>, n: u64, m: u64, open: Vec<u64>) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let (a, b, y) = (0u64, 0u64, 0u64)
+    for i in 0..hunks.len() + 1 {
+        let last = i == hunks.len()
+        let h = if last { Hunk { a: n, an: 0, b: m, bn: 0 } } else { hunks[i] }
+        let same = h.a - a
+        let head = if i == 0 { 0u64 } else { CONTEXT }
+        let tail = if last { 0u64 } else { CONTEXT }
+        let (from, to) = (a + head, a + same - std.num.min(same, tail))
+        let parts: Vec<(u64, bool)> = [(same, false)]
+        if !hunks.is_empty() && same >= head + tail + LEAST_FOLD && !open.any({ r => r >= from && r < to }) { parts = [(head, false), (to - from, true), (tail, false)] }
+        for (k, fold) in parts {
+            if k == 0 { continue }
+            out.push(Stretch { a, an: k, b, bn: k, y, same: true, fold })
+            a += k
+            b += k
+            y += if fold { 1 } else { k }
+        }
+        if last { break }
+        let s = Stretch { a, an: h.an, b, bn: h.bn, y, same: false }
+        a += h.an
+        b += h.bn
+        y += s.rows()
+        out.push(s)
+    }
+    out
+}
+
+fn Duo.height(d: Duo) -> u64 { if d.parts.is_empty() { 1 } else { let s = d.parts[d.parts.len() - 1]; s.y + s.rows() } }
+
+/// The row of line `r` of one side.
+fn Duo.row_of(d: Duo, right: bool, r: u64) -> u64 {
+    for s in d.parts { if s.has(right, r) { return s.y + (if s.fold { 0 } else { r - s.from(right) }) } }
+    0
+}
+
+/// What row `y` shows on one side, without its colours.
+fn Duo.at(d: Duo, right: bool, y: u64) -> Shown {
+    for s in d.parts {
+        if y < s.y || y >= s.y + s.rows() { continue }
+        let k = y - s.y
+        return if s.fold { Shown { r: s.from(right), n: s.many(right) } } else { Shown { r: if k < s.many(right) { s.from(right) + k } else { FAR } } }
+    }
+    Shown { r: FAR }
+}
+
+/// The line on row `y`, or the next one after it, or before it with `up`.
+fn Duo.near(d: Duo, right: bool, y: u64, up: bool) -> u64 {
+    let x = d.at(right, y)
+    if x.r != FAR { return x.r }
+    let above: Option<u64> = .None
+    for s in d.parts {
+        if s.many(right) == 0 { continue }
+        if s.y <= y { above = .Some(s.from(right) + (if s.fold { 0 } else { s.many(right) - 1 })) }
+        else if !up || above is .None { return s.from(right) }
+        else { break }
+    }
+    above ?? 0
+}
+
+fn Duo.fold_at(d: Duo, right: bool, r: u64) -> Option<Stretch> {
+    for s in d.parts { if s.fold && s.has(right, r) { return .Some(s) } }
+    .None
+}
+
+fn Duo.changes(d: Duo) -> Vec<Stretch> { let out = d.parts.clone(); out.retain({ s => !s.same }); out }
+
+/// The change that line `r` is in, or that is missing right under it.
+fn Duo.change_at(d: Duo, right: bool, r: u64) -> Option<Stretch> {
+    let list = d.changes()
+    for s in list { if s.has(right, r) { return .Some(s) } }
+    for s in list { if s.many(right) == 0 && s.row(right) == r { return .Some(s) } }
+    .None
+}
+
+// --- Starting and ending ---
+
+fn Buffer.known_as(b: Buffer) -> str { if b.path.is_empty() { "${b.title}\n${b.was}" } else { b.path.clone() } }
+
+/// An old text that is only there to look at.
+fn Buffer.is_version(b: Buffer) -> bool { b.path.is_empty() && !b.was.is_empty() }
+
+/// `Space f d`: ends the comparison, or asks what to compare the file with.
+pub fn Editor.duo_toggle(mut e: Editor) needs { std.sys.Fs } {
+    if e.duo.on { e.duo_end(true); return }
+    if e.is_fresh_text() { e.say("Open a file first", Tone.Plain); return }
+    e.open_over(Kind.Duo)
+}
+
+pub fn Editor.duo_file(mut e: Editor, path: str) needs { std.sys.Fs } {
+    if path == e.bufs[e.at].path { e.say("That is this file", Tone.Plain); return }
+    if stamp_of(path) is .None && !e.bufs.any({ b => b.path == path }) { e.say("There is no file $path", Tone.Bad); return }
+    if e.load(path) is .Some(i) { e.duo_start(i) }
+}
+
+/// Compares with the file as it is on disk, without the changes that are not saved.
+pub fn Editor.duo_disk(mut e: Editor) needs { std.sys.Fs } {
+    let path = e.bufs[e.at].path.clone()
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => { e.say("Cannot read $path", Tone.Bad); return } }
+    e.duo_version("${name_of(path)} as saved", path, e.langs.buffer(path, text))
+}
+
+/// Compares with the file as of the last commit, as soon as git has sent it.
+pub fn Editor.duo_commit(mut e: Editor) { e.duo.want = e.bufs[e.at].path.clone() }
+
+fn Editor.duo_follow(mut e: Editor) {
+    if e.duo.want.is_empty() { return }
+    let path = e.duo.want.clone()
+    let name = e.git_name(path)
+    if path != e.bufs[e.at].path || e.git.oid.is_empty() { e.duo.want = ""; return }
+    let .Some(name) = name else { e.duo.want = ""; return }
+    let spec = "${e.git.oid}:$name"
+    if !e.git_want(name, spec) { return }
+    e.duo.want = ""
+    let .Some(b) = e.git_text(name, spec) else { e.say("The last commit has no text of this file", Tone.Plain); return }
+    e.duo_version("${name_of(path)} at the last commit", path, b)
+}
+
+fn Editor.duo_version(mut e: Editor, title: str, was: str, move b: Buffer) {
+    if e.duo.on { e.duo_end(true) }
+    b.path = ""
+    b.title = title.clone()
+    b.was = was.clone()
+    let name = b.known_as()
+    if e.bufs.find_index({ x => x.known_as() == name }) is .Some(i) { b.rests = e.bufs[i].rests.clone(); e.bufs[i] = move b; e.duo_start(i) }
+    else { e.bufs.push(move b); let n = e.bufs.len() - 1; e.duo_start(n); if !e.duo.on { let _ = try e.bufs.pop() } }
+    if e.duo.on { e.duo.made = name }
+}
+
+/// Puts the open text `i` beside the one with the keys.
+pub fn Editor.duo_start(mut e: Editor, i: u64) {
+    if i == e.at { e.say("That is this file", Tone.Plain); return }
+    if e.duo.on { e.say("${e.keys_for("diff_files")} ends the comparison first", Tone.Plain); return }
+    let opened = FAR
+    let other = FAR
+    if e.is_split() { for r in e.bufs[i].rests { other = r.pane } }
+    if other == FAR {
+        // The other text comes on the left, and the keys stay where they are.
+        if !e.split_pane(true) { return }
+        e.at = i
+        opened = e.panes.on
+        other = opened
+        let back = e.panes.last
+        e.go_pane(back)
+    }
+    let list = e.pane_list()
+    let mine = e.panes.on
+    let left = (list.find_index({ p => p == other }) ?? 0) < (list.find_index({ p => p == mine }) ?? 0)
+    let (me, it) = (e.bufs[e.at].known_as(), e.bufs[e.pane_file(other)].known_as())
+    e.duo = Duo { on: true, opened }
+    let (p, q, x, y) = if left { (other, mine, it, me) } else { (mine, other, me, it) }
+    e.duo.left = p
+    e.duo.right = q
+    e.duo.left_name = x
+    e.duo.right_name = y
+    e.duo_tend()
+    let n = e.duo.changes().len()
+    if n == 0 { e.say("Both have the same lines", Tone.Good); return }
+    let r = e.bufs[e.at].cur.r
+    if e.duo.fold_at(left, r) is .Some(s) {
+        // Nothing to see here, so on to the next change, or back to the last one.
+        let list = e.duo.changes()
+        let to = list[list.find_index({ x => x.y > s.y }) ?? n - 1].row(left)
+        e.leave_mark()
+        e.go(Pos { r: to, c: 0 })
+        e.clamp()
+        e.to_text_start()
+        e.set_want()
+    }
+    e.say("${if n == 1 { "1 change" } else { "$n changes" }}. ]h goes to the next one", Tone.Plain)
+}
+
+/// Ends it. With `close` the pane that came for it goes, too.
+fn Editor.duo_end(mut e: Editor, close: bool) {
+    let d = std.mem.replace(mut e.duo, Duo {})
+    if close && d.opened != FAR && e.pane_list().contains(d.opened) && e.is_split() { if e.panes.on == d.opened { e.close_pane() } else { e.drop_pane(d.opened) } }
+    for i in 0..e.bufs.len() { e.bufs[i].view.clear() }
+    if d.made.is_empty() { return }
+    let .Some(i) = e.bufs.find_index({ b => b.known_as() == d.made }) else { return }
+    if i == e.at || !e.bufs[i].rests.is_empty() { return }
+    let _ = try e.bufs.remove(i)
+    if e.at > i { e.at -= 1 }
+}
+
+/// Works out again what goes beside what if a text changed. It is over when a pane is gone or
+/// shows something else.
+fn Editor.duo_tend(mut e: Editor) {
+    if !e.duo.on { return }
+    let (p, q) = (e.duo.left, e.duo.right)
+    let list = e.pane_list()
+    let (i, j) = (e.pane_file(p), e.pane_file(q))
+    if !list.contains(p) || !list.contains(q) || i == j || e.bufs[i].known_as() != e.duo.left_name || e.bufs[j].known_as() != e.duo.right_name { e.duo_end(false); return }
+    e.duo.left_at = i
+    e.duo.right_at = j
+    e.duo.gap = false
+    let (v, w) = (e.bufs[i].ver, e.bufs[j].ver)
+    if e.duo.left_ver == v && e.duo.right_ver == w && !e.duo.parts.is_empty() { return }
+    let n = e.bufs[i].count()
+    if e.bufs[i].changed is .Some(c) { for k in 0..e.duo.open.len() { if e.duo.left_ver != FAR && e.duo.open[k] > c.r { e.duo.open[k] = e.duo.open[k] + n - std.num.min(e.duo.lines, e.duo.open[k] + n) } } }
+    e.duo.left_ver = v
+    e.duo.right_ver = w
+    e.duo.lines = n
+    e.duo.parts = stretches(hunks_of(e.bufs[i], e.bufs[j]), n, e.bufs[j].count(), e.duo.open)
+}
+
+/// The side that pane `id` is: false for the left one.
+fn Editor.duo_side(e: Editor, id: u64) -> Option<bool> { if !e.duo.on { .None } else if id == e.duo.left { .Some(false) } else if id == e.duo.right { .Some(true) } else { .None } }
+
+/// Whether the keys are in one of the two.
+fn Editor.duo_here(e: Editor) -> bool { e.duo_side(e.panes.on) is .Some(_) }
+
+// --- Keys ---
+
+/// `Enter` on same lines that are folded shows them. False if there are none.
+fn Editor.duo_unfold(mut e: Editor) -> bool {
+    let .Some(right) = e.duo_side(e.panes.on) else { return false }
+    let .Some(s) = e.duo.fold_at(right, e.bufs[e.at].cur.r) else { return false }
+    e.duo.open.push(s.a)
+    e.duo.parts.clear()
+    e.duo_tend()
+    true
+}
+
+/// After key `k`, which found the cursor in line `was` of text `at`: stepping goes over folded
+/// lines, and everything else that gets into them opens them.
+fn Editor.duo_after(mut e: Editor, k: str, at: u64, was: u64) {
+    e.duo_tend()
+    let .Some(right) = e.duo_side(e.panes.on) else { return }
+    let r = e.bufs[e.at].cur.r
+    let .Some(s) = e.duo.fold_at(right, r) else { return }
+    if e.mode == Mode.Insert { let _ = e.duo_unfold(); return }
+    if e.at != at || r == was { return }
+    let down = k == "j" || k == "Down"
+    if !down && k != "k" && k != "Up" && k != "g" && k != "G" && k != "C-d" && k != "C-u" { let _ = e.duo_unfold(); return }
+    let (from, end) = (s.from(right), s.from(right) + s.many(right))
+    let to = if down && s.has(right, was) && end < e.bufs[e.at].lines.len() { end } else { from }
+    let c = at_display_col(e.bufs[e.at].lines[to], e.bufs[e.at].want)
+    e.go(Pos { r: to, c })
+    e.clamp()
+}
+
+/// `]h` and `[h` between two files.
+fn Editor.duo_jump(mut e: Editor, back: bool, times: u64) -> Option<Goal> {
+    let right = e.duo_side(e.panes.on)?
+    let list = e.duo.changes()
+    let n = list.len()
+    if n == 0 { e.say("Both have the same lines", Tone.Good); return .None }
+    let r = e.bufs[e.at].cur.r
+    let i = if back { n - 1 } else { 0 }
+    for k in 0..n {
+        let j = if back { k } else { n - 1 - k }
+        let x = list[j].row(right)
+        if if back { x < r } else { x > r } { i = j }
+    }
+    let more = (std.num.max(times, 1) - 1) % n
+    i = if back { (i + n - more) % n } else { (i + more) % n }
+    e.say("Change ${i + 1} of $n", Tone.Plain)
+    let to = std.num.min(list[i].row(right), e.bufs[e.at].last())
+    .Some(Goal { r: to, c: first_text(e.bufs[e.at].lines[to]), line: true })
+}
+
+/// `do` takes the change under the cursor from the other side, and `dp` puts it there.
+fn Editor.duo_take(mut e: Editor, get: bool) {
+    e.duo_tend()
+    let .Some(right) = e.duo_side(e.panes.on) else { return }
+    let .Some(s) = e.duo.change_at(right, e.bufs[e.at].cur.r) else { e.say(if e.duo.changes().is_empty() { "Both have the same lines" } else { "No change on this line. ]h goes to the next one" }, Tone.Plain); return }
+    let me = e.at
+    let it = e.pane_file(if right { e.duo.left } else { e.duo.right })
+    let (from, to, there) = if get { (it, me, right) } else { (me, it, !right) }
+    if e.bufs[to].is_version() { e.say("An old version stays as it is${if get { "" } else { ". do takes the change from there" }}", Tone.Plain); return }
+    let put: Vec<str> = []
+    for r in s.from(!there)..s.from(!there) + s.many(!there) { put.push(e.bufs[from].lines[r].clone()) }
+    // The only line of an empty file is none.
+    let del = if e.bufs[to].count() == 0 { 1 } else { s.many(there) }
+    let n = put.len()
+    e.bufs[to].begin()
+    e.bufs[to].splice(s.from(there), del, move put)
+    let what = if n == 0 { if del == 1 { "1 line deleted" } else { "$del lines deleted" } } else if n == 1 { "1 line copied" } else { "$n lines copied" }
+    if get { e.go(Pos { r: std.num.min(s.from(there), e.bufs[to].last()), c: 0 }); e.to_text_start(); e.say(what, Tone.Plain) }
+    else { e.say("$what in ${e.bufs[to].name()}. u in that pane takes it back", Tone.Plain) }
+}
+
+/// Moves the view and the cursor by `n` rows.
+fn Editor.scroll_text(mut e: Editor, n: u64, down: bool) {
+    e.duo_tend()
+    let i = e.at
+    let .Some(right) = e.duo_side(e.panes.on) else { e.bufs[i].scroll(n, down); return }
+    let end = e.duo.height() - 1
+    let y = e.duo.row_of(right, e.bufs[i].cur.r)
+    y = if down { std.num.min(y + n, end) } else { y - std.num.min(y, n) }
+    e.duo.top = if down { std.num.min(e.duo.top + n, end) } else { e.duo.top - std.num.min(e.duo.top, n) }
+    let r = std.num.min(e.duo.near(right, y, !down), e.bufs[i].last())
+    let c = at_display_col(e.bufs[i].lines[r], e.bufs[i].want)
+    e.go(Pos { r, c })
+}
+
+fn Editor.duo_hints(e: Editor) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("]h", "next change"), ("dp", "copy to the other side"), ("do", "take from there"), ("Ctrl w w", "other side"), (e.keys_for("diff_files"), "end"), ("Space", "menu")]
+    let right = e.duo_side(e.panes.on) ?? false
+    if e.duo.fold_at(right, e.bufs[e.at].cur.r) is .Some(_) { let _ = try out.insert(0, ("Enter", "show these lines")) }
+    out
+}
+
+// --- What to compare with ---
+
+fn Editor.find_duo(e: Editor, q: str) -> Vec<Item> {
+    let here = e.bufs[e.at].path.clone()
+    let paths: Vec<str> = []
+    if e.is_split() { for i in e.other_files() { paths.push(e.bufs[i].path.clone()) } }
+    let shown = paths.len()
+    for b in e.bufs { paths.push(b.path.clone()) }
+    for p in e.files { paths.push(p.clone()) }
+    let all: Vec<str> = []
+    for i in 0..paths.len() {
+        // The files of the folder come in no order, and only a few others can be among them twice.
+        if paths[i].is_empty() || paths[i] == here || (i < shown + e.bufs.len() && all.contains(paths[i])) || (i >= shown + e.bufs.len() && e.bufs.any({ b => b.path == paths[i] })) { continue }
+        all.push(paths[i].clone())
+    }
+    let out: Vec<Item> = []
+    if !here.is_empty() {
+        let m = fuzzy.Matcher.new(.Smart)
+        let own: Vec<(str, str, Cmd)> = []
+        if e.git_name(here) is .Some(_) && !e.git.oid.is_empty() { own.push(("The last commit", "this file as git has it", Cmd.DiffCommit)) }
+        if e.bufs[e.at].dirty() && e.bufs[e.at].stamp is .Some(_) { own.push(("As saved", "this file without your open edits", Cmd.DiffDisk)) }
+        for (title, note, cmd) in own { if q.trim().is_empty() || !matched(mut m, q, title).is_empty() { out.push(Item { title: title.clone(), note: note.clone(), pos: matched(mut m, q, title), cmd: cmd.clone() }) } }
+    }
+    let files = rank_paths(q, all)
+    for i in 0..files.len() { files[i].cmd = Cmd.Diff { path: files[i].path.clone() } }
+    // What is on the screen already comes first.
+    if shown > 0 && !files.is_empty() && q.trim().is_empty() { let _ = try out.insert(0, files[0].clone()); let _ = try files.remove(0) }
+    out.append_move(move files)
+    out
+}
+
+// --- What the panes show ---
+
+/// Moves both sides so that the cursor is on the screen, `h` rows high, and takes the other
+/// side's cursor along.
+fn Editor.duo_look(mut e: Editor, h: u64) {
+    e.duo_tend()
+    let .Some(right) = e.duo_side(e.panes.on) else { return }
+    let b: view Buffer = e.bufs[e.at]
+    let (left, want) = (b.left, b.want)
+    let y = e.duo.row_of(right, b.cur.r)
+    let all = e.duo.height()
+    let top = e.duo.top
+    let off = std.num.min(4, (std.num.max(h, 1) - 1) / 2)
+    if e.set.center { top = y - std.num.min(y, h / 2) }
+    else if y < top + off { top = y - std.num.min(y, off) }
+    else if y + off >= top + h { top = std.num.max(std.num.min(y + 1 + off - h, std.num.max(all - std.num.min(all, h), top)), y + 1 - std.num.min(y + 1, h)) }
+    e.duo.top = top
+    e.duo.gap = e.duo.at(!right, y).r == FAR
+    let to = e.duo.near(!right, y, true)
+    let id = if right { e.duo.left } else { e.duo.right }
+    let i = e.pane_file(id)
+    if e.bufs[i].rests.find_index({ r => r.pane == id }) is .Some(k) {
+        let r = std.num.min(to, e.bufs[i].last())
+        e.bufs[i].rests[k].cur = Pos { r, c: at_display_col(e.bufs[i].lines[r], want) }
+        e.bufs[i].rests[k].want = want
+        e.bufs[i].rests[k].left = left
+    }
+}
+
+/// Keeps the cursor of text `i` in pane `id` on a screen of `w` by `h`, and says which lines show.
+fn Editor.look_at(mut e: Editor, i: u64, id: u64, w: u64, h: u64, insert: bool) {
+    let left = e.bufs[i].left
+    e.bufs[i].follow(w, h, insert, e.set)
+    e.bufs[i].view.clear()
+    let .Some(right) = e.duo_side(id) else { return }
+    // Both sides move sideways together.
+    if id != e.panes.on { e.bufs[i].left = left }
+    let other = if right { e.duo.left_at } else { e.duo.right_at }
+    let out: Vec<Shown> = []
+    let top = e.duo.top
+    for s in e.duo.parts {
+        if s.y + s.rows() <= top { continue }
+        if s.y >= top + h { break }
+        for y in std.num.max(top, s.y)..std.num.min(s.y + s.rows(), top + h) {
+            let k = y - s.y
+            if s.fold { out.push(Shown { r: s.from(right), n: s.many(right) }); continue }
+            if k >= s.many(right) { out.push(Shown { r: FAR }); continue }
+            let x = Shown { r: s.from(right) + k }
+            if !s.same {
+                x.ink = if right { Ink.Green } else { Ink.Red }
+                if k < s.many(!right) {
+                    let (hot, _) = hot_parts(e.bufs[i].lines[x.r], e.bufs[other].lines[s.from(!right) + k])
+                    x.hot = hot.0
+                    x.hot_end = hot.1
+                }
+            }
+            out.push(x)
+        }
+    }
+    // An empty file still has a line for the cursor.
+    if e.bufs[i].count() == 0 && top == 0 { if out.is_empty() { out.push(Shown { r: 0 }) } else { out[0] = Shown { r: 0 } } }
+    if out.find_index({ x => x.r != FAR }) is .Some(k) { e.bufs[i].top = out[k].r }
+    e.bufs[i].view = move out
+}
+
+/// The row of the screen that shows line `r`, counted from the top one.
+fn Buffer.row_on(b: Buffer, r: u64) -> Option<u64> { if b.view.is_empty() { if r < b.top { .None } else { .Some(r - b.top) } } else { b.view.find_index({ x => x.r == r }) } }
+
+/// The line on row `y` of the screen, or the closest one above it.
+fn Buffer.line_on(b: Buffer, y: u64) -> u64 {
+    if b.view.is_empty() { return std.num.min(b.top + y, b.last()) }
+    let out = b.top
+    for i in 0..std.num.min(y + 1, b.view.len()) { if b.view[i].r != FAR { out = b.view[i].r } }
+    std.num.min(out, b.last())
+}
+
+/// How many lines there are from the first to the last on a screen of `h` rows.
+fn Buffer.span(b: Buffer, h: u64) -> u64 {
+    let low = b.top
+    if b.view.is_empty() { return h }
+    for x in b.view { if x.r != FAR { low = x.r } }
+    low + 1 - std.num.min(low + 1, b.top)
+}
