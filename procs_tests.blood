@@ -1,0 +1,127 @@
+namespace venule
+
+/// Starts `line` as `main.blood` would, with `pid`.
+fn begin(mut e: Editor, line: str, pid: u32) needs { std.sys.Fs } {
+    e.run(Cmd.Shell { line: line.clone() })
+    assert e.to_start() == .Some(e.shell.id)
+    e.shell.want = ""
+    e.shell.pid = pid
+}
+
+fn commands_in(e: Editor) -> str { let out: Vec<str> = []; for p in e.processes() { out.push(p.line.clone()) }; std.text.join(out, ",") }
+
+fn screen(mut e: Editor, w: u64, h: u64) -> str {
+    let g = terminal.new_grid(w, h)
+    draw(mut e, mut g)
+    let rows: Vec<str> = []
+    for y in 0..h { rows.push(row_of(g, y)) }
+    std.text.join(rows, "\n")
+}
+
+test "hidden commands go on beside a new one" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        for k in typed(" r") { e.key(k) }
+        assert !e.shell.on
+        std.test.assert_eq_str("nothing yet", e.msg, "No shell command has run yet")
+        begin(mut e, "serve", 10)
+        let serve = e.shell.id
+        e.key("Esc")
+        begin(mut e, "watch", 11)
+        assert e.running() == 2 && e.shell.on
+        std.test.assert_eq_str("the newest first", commands_in(e), "watch,serve")
+        // Output reaches the hidden one, and the one on screen stays.
+        let front = e.shell.id
+        assert e.swap_shell(serve)
+        e.shell_print("ready\n", "")
+        assert e.swap_shell(front)
+        std.test.assert_eq_str("on screen", e.shell.line, "watch")
+        assert e.shell.lines.is_empty()
+        // One that is over goes below the ones that run.
+        e.shell_done("done in 1 ms", true)
+        std.test.assert_eq_str("running first", commands_in(e), "serve,watch")
+    }
+}
+
+test "the list leads to the output and back, and stops commands" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        begin(mut e, "one", 10)
+        begin(mut e, "two", 11)
+        begin(mut e, "three", 12)
+        e.key("Esc")
+        for k in typed(" r") { e.key(k) }
+        assert e.listing() && e.procs.sel == 3
+        for k in typed("jjjk") { e.key(k) }
+        assert e.procs.sel == 2
+        e.key("l")
+        assert !e.listing() && e.shell.on
+        std.test.assert_eq_str("its output", e.shell.line, "two")
+        e.key("x")
+        assert e.shell.stop
+        e.shell.stop = false
+        e.key("h")
+        assert e.listing() && e.procs.sel == 2
+        e.key("j")
+        e.key("x")
+        // Only that one is told to stop.
+        assert !e.shell.stop
+        for s in e.others { assert s.stop == (s.line == "one") }
+        // What runs cannot leave the list.
+        e.key("d")
+        assert e.processes().len() == 3
+        e.key("k")
+        e.key("C-c")
+        assert e.shell.stop && e.listing()
+        e.shell_done("stopped after 1 s", false)
+        assert e.listing() && e.procs.sel == 2
+        e.key("d")
+        std.test.assert_eq_str("gone", commands_in(e), "three,one")
+        assert e.listing()
+        e.key("Esc")
+        assert !e.shell.on && e.running() == 2
+        // Opened without the list, closing the output leads to the text.
+        for k in typed(" o") { e.key(k) }
+        assert e.shell.on && !e.listing()
+        e.key("Esc")
+        assert !e.shell.on
+    }
+}
+
+test "the same command again replaces the one that is over" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        begin(mut e, "a", 10)
+        e.shell_done("exit code 1 after 1 ms", false)
+        begin(mut e, "b", 11)
+        e.shell_done("done in 1 ms", true)
+        e.key("Esc")
+        for k in typed(" rjr") { e.key(k) }
+        std.test.assert_eq_str("again", e.shell.want, "a")
+        std.test.assert_eq_str("once each", commands_in(e), "a,b")
+        e.shell.want = ""
+        for i in 0..30 { begin(mut e, "c$i", 20); e.shell_done("done in 1 ms", true) }
+        assert e.processes().len() == MOST_OVER + 2 && e.running() == 1
+    }
+}
+
+test "the list shows what commands use and how they ended" {
+    provide { std.sys.MemFs } {
+        let e = Editor.new(Buffer.from_text("a.txt", "one\n"))
+        begin(mut e, "false", 10)
+        e.shell_done("exit code 1 after 5 ms", false)
+        begin(mut e, "npm run dev", 11)
+        e.shell_print("ready on port 3000\n\n", "")
+        e.shell.secs = 125
+        e.key("Esc")
+        assert screen(mut e, 100, 30).contains("1 command running")
+        for k in typed(" r") { e.key(k) }
+        let mb: u64 = 1_048_576
+        for (cpu, now) in [(0u64, 1_000_000_000u64), (500_000_000, 2_000_000_000)] {
+            e.procs.stats.take([Family { name: "", what: "", all: [Usage { pid: 11, cpu, mem: 40 * mb }, Usage { pid: 12, mem: 80 * mb }] }], now)
+        }
+        let all = screen(mut e, 100, 30)
+        for want in ["1 of 2 running", "npm run dev", "50.0 %", "120 MB", "2 min", "pid 11", "2 processes", "ready on port 3000", "false", "exit code 1 after 5 ms"] { std.test.assert_eq_str(want, if all.contains(want) { "there" } else { all.clone() }, "there") }
+        for (w, h) in [(24u64, 4u64), (24, 12), (30, 14), (59, 20), (60, 13)] { let _ = screen(mut e, w, h) }
+    }
+}

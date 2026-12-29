@@ -57,6 +57,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
 | `Space e`, `Space ,` | file tree, settings |
 | `Space !`, `Space o` | run a shell command, show its output again |
+| `Space r` | list the shell commands, also hidden ones, look into them and stop them, see below |
 | `Space P` | plugins: install, update and remove them, see below |
 | `Space i` | debug and system info: the processor time and memory Venule uses, see below |
 | `Ctrl w` or `Space w`, then a key | split panes, see below |
@@ -157,7 +158,18 @@ Git cannot ask for a password from inside Venule, so use a key agent or a creden
 
 ## Shell commands
 
-`:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, and Venule asks first if they have unsaved changes. Programs that ask questions do not work here, because they get no input.
+`:! cargo test` runs a command in your shell and shows what it prints in a panel you can scroll. `x` or `Ctrl c` stops it, `Esc` hides the panel while it goes on, and `r` runs it again. A `%` on its own stands for the open file, so `:! wc -l %` works. Open files that the command changed are read again, and Venule asks first if they have unsaved changes. Programs that ask questions do not work here, because they get no input.
+
+Several commands can run at once: hide one and start the next. The status line says how many run hidden, and `Space r` or `:ps` lists all of them, the running ones first. For each it shows how much of the processor and how much memory it uses together with what it started itself, how long it has been running, its process number, its processor time, and the last line it printed. For the ones that are over it shows how they ended.
+
+| Keys in the list | What they do |
+| --- | --- |
+| `j k` | move |
+| `l` or `Enter`, `h` | show the output of the command, go back to the list |
+| `x` or `Ctrl c` | stop it, with everything it started |
+| `r`, `d` | run one that is over again, take it off the list |
+
+The list keeps the last ten or so commands that are over. Leaving Venule stops the ones that still run.
 
 ## Debug and system info
 
@@ -256,6 +268,7 @@ Macros.
 | `folders.blood` | which folders may start programs |
 | `disk.blood` | files that another program changed |
 | `shell.blood` | shell commands and the panel with their output |
+| `procs.blood` | several shell commands at once, and the list of them |
 | `info.blood` | the panel with debug and system info |
 | `usage.blood` | what the system knows about running programs |
 | `git.blood` | what is known about the repository, and what git gets asked |

@@ -93,7 +93,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     e.info.term = std.sys.Env.var("TERM_PROGRAM") ?? (std.sys.Env.var("TERM") ?? "")
     // When the first key was read whose effect is not on screen yet.
     let typed: u64 = 0
-    let job: Option<Job> = .None
+    let jobs: Vec<Job> = []
     let git: Option<GitJob> = .None
     let far: Option<GitJob> = .None
     let work: Vec<Work> = []
@@ -111,12 +111,14 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if !e.tasks.is_empty() { dirty = start_work(mut work, mut e) || dirty }
             if e.backs.is_empty() || !e.at_rest() { break }
         }
-        if !e.shell.want.is_empty() { job = start_job(move job, mut e); dirty = true }
+        while e.to_start() is .Some(id) { start_job(mut jobs, mut e, id); dirty = true }
         let osc = clip.tend(mut e)
         if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
+        let listing = e.listing()
+        if listing && std.perf.now_ns() >= e.procs.stats.due { e.look_at_processes(std.perf.now_ns()); dirty = true }
         let watching = e.info_shows()
         if watching && std.perf.now_ns() >= e.info.due {
-            e.info.look(started(e, links, job, git, far, work), std.perf.now_ns())
+            e.info.look(started(e, links, jobs, git, far, work), std.perf.now_ns())
             dirty = true
         }
         if dirty { e.git_follow(); e.serve(false) }
@@ -144,8 +146,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         let until = if due == 0 || (pause != 0 && pause < due) { pause } else { due }
         if check != 0 && (until == 0 || check < until) { until = check }
         if watching && (until == 0 || e.info.due < until) { until = e.info.due }
+        if listing && (until == 0 || e.procs.stats.due < until) { until = e.procs.stats.due }
         // Output does not wake the terminal, so look for it often while a command runs.
-        if job is .Some(j) {
+        for j in jobs {
             let soon = std.perf.now_ns() + (if j.busy { 500_000 } else { 15_000_000 })
             if until == 0 || soon < until { until = soon }
         }
@@ -203,7 +206,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if n > 0 { rx.push_bytes(buf[0..n.to_u64()]) }
         else if pause != 0 && std.perf.now_ns() >= pause { e.panel = true; dirty = true }
         if n == 0 && check != 0 && std.perf.now_ns() >= check { check = 0; e.check(true); e.serve(true); dirty = true }
-        if job is .Some(_) { let (left, changed) = follow_job(move job, mut e); job = move left; dirty = dirty || changed }
+        if !jobs.is_empty() { dirty = follow_jobs(mut jobs, mut e) || dirty }
         if git is .Some(_) { let (left, over) = follow_git(move git, mut e); git = move left; dirty = dirty || over }
         if far is .Some(_) { let (left, over) = follow_far(move far, mut e); far = move left; dirty = dirty || over }
         if !work.is_empty() || !e.stops.is_empty() { dirty = follow_work(mut work, mut e) || dirty }
@@ -249,7 +252,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     if !osc.is_empty() { let _ = h.write(std.bytes.of_str(osc).view_of()) }
     clip.end()
     links.close(mut e)
-    end_job(move job)
+    jobs.drain_with({ move j => { let Job { child, .. } = move j; child.abort() } })
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
@@ -263,10 +266,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
 }
 
 /// The programs that run now, for the panel with system information.
-fn started(e: Editor, links: Links, job: Option<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>) -> Vec<Started> needs { std.sys.Process } {
+fn started(e: Editor, links: Links, jobs: Vec<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>) -> Vec<Started> needs { std.sys.Process } {
     let out: Vec<Started> = []
     for x in links.list { out.push(Started { pid: x.child.pid(), name: e.servers[x.k].spec.name.clone(), what: "language server" }) }
-    if job is .Some(j) { out.push(Started { pid: j.child.pid(), name: e.shell.line.clone(), what: "shell command" }) }
+    for p in e.processes() { if p.running && jobs.any({ j => j.id == p.id }) { out.push(Started { pid: p.pid, name: p.line.clone(), what: "shell command" }) } }
     if git is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: "" }) }
     if far is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: e.git.far_what.lower() }) }
     for w in work { out.push(Started { pid: w.job.child.pid(), name: w.task.args[0].clone(), what: "started by ${w.task.plugin}" }) }
@@ -275,14 +278,19 @@ fn started(e: Editor, links: Links, job: Option<Job>, git: Option<GitJob>, far: 
 
 // --- Shell commands ---
 
-struct Job { child: std.sys.IoChild, bytes: std.bytes.Bytes, began: u64, busy: bool }
+/// `id` is the number of its `Shell`.
+struct Job { id: u64, child: std.sys.IoChild, bytes: std.bytes.Bytes, began: u64, busy: bool }
 
-fn end_job(move job: Option<Job>) needs { std.sys.Process } {
-    match move job { .Some(j) => { let Job { child, .. } = move j; child.abort() }, .None => () }
+/// Starts command `id`, which may be hidden.
+fn start_job(mut jobs: Vec<Job>, mut e: Editor, id: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let front = e.shell.id
+    let _ = e.swap_shell(id)
+    if start_front(mut e) is .Some(j) { jobs.push(move j) }
+    let _ = e.swap_shell(front)
 }
 
-fn start_job(move old: Option<Job>, mut e: Editor) -> Option<Job> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    end_job(move old)
+/// Starts the command in `shell`.
+fn start_front(mut e: Editor) -> Option<Job> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
     let cmd = std.sys.command(if e.shell.task is .Some(t) { t.program() } else if shell.is_empty() { "/bin/sh" } else { shell })
     if e.shell.task is .Some(t) { for i in 1..t.args.len() { std.sys.arg(mut cmd, t.args[i]) }; cmd.cwd = t.dir.clone() }
@@ -293,14 +301,34 @@ fn start_job(move old: Option<Job>, mut e: Editor) -> Option<Job> needs { std.sy
     let child = try { std.sys.spawn_io(cmd, how)? } catch {
         std.sys.IoError { kind, .. } => { e.shell_done("could not start: $kind", false); return .None }
     }
-    .Some(Job { child: move child, bytes: std.bytes.Bytes.new(), began: std.perf.now_ns(), busy: true })
+    e.shell.pid = child.pid()
+    .Some(Job { id: e.shell.id, child: move child, bytes: std.bytes.Bytes.new(), began: std.perf.now_ns(), busy: true })
 }
 
-/// Takes in what the command has printed, for a few milliseconds at most, and notices its end.
-/// Answers the job if it goes on, and whether there is something new to draw.
-fn follow_job(move job: Option<Job>, mut e: Editor) -> (Option<Job>, bool) needs { std.sys.Process, std.sys.Fs } {
-    let .Some(j) = move job else { return (.None, false) }
-    let Job { child, bytes, began, .. } = move j
+/// Follows all commands, which share the time for it. Answers whether there is something new to draw.
+fn follow_jobs(mut jobs: Vec<Job>, mut e: Editor) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let news = false
+    let on: Vec<Job> = []
+    let time = 6_000_000 / std.num.max(jobs.len(), 1)
+    let front = e.shell.id
+    while !jobs.is_empty() {
+        let .Ok(j) = try jobs.remove(0) else { break }
+        let _ = e.swap_shell(j.id)
+        let (left, changed) = follow_job(move j, mut e, time)
+        let _ = e.swap_shell(front)
+        // What a hidden one prints changes nothing on the screen, but its end does.
+        if left is .None || (changed && e.shell.on) { news = true }
+        match move left { .Some(x) => on.push(move x), .None => () }
+    }
+    jobs.drain_with({ move j => { let Job { child, .. } = move j; child.abort() } })
+    jobs = move on
+    news
+}
+
+/// Takes in what the command in `shell` has printed, for `time` nanoseconds at most, and notices
+/// its end. Answers the job if it goes on, and whether there is something new to draw.
+fn follow_job(move j: Job, mut e: Editor, time: u64) -> (Option<Job>, bool) needs { std.sys.Process, std.sys.Fs } {
+    let Job { id, child, bytes, began, .. } = move j
     let from = std.perf.now_ns()
     let took = from - began
     if e.shell.stop {
@@ -313,7 +341,7 @@ fn follow_job(move job: Option<Job>, mut e: Editor) -> (Option<Job>, bool) needs
     let end = child.try_wait() ?? .None
     let got = false
     let over = false
-    while std.perf.now_ns() - from < 6_000_000 {
+    while std.perf.now_ns() - from < time {
         let n: Option<u64> = try { Option.Some(child.read_stdout_within(mut bytes, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { over = true }; .None } }
         if n is .Some(k) { if k == 0 { over = true; break }; got = true } else { break }
     }
@@ -330,7 +358,7 @@ fn follow_job(move job: Option<Job>, mut e: Editor) -> (Option<Job>, bool) needs
         e.shell_done(text, good)
         return (.None, true)
     }
-    (.Some(Job { child: move child, bytes: move bytes, began, busy: got }), changed)
+    (.Some(Job { id, child: move child, bytes: move bytes, began, busy: got }), changed)
 }
 
 /// Hands whole lines to the editor and keeps the rest, which may end inside a character.

@@ -83,7 +83,12 @@ pub struct Editor {
     pub view_h: u64 = 20,
     pub over: Option<Over> = .None,
     pub tree: Tree = Tree {},
+    /// The shell command or text in the panel, the commands before it that run or are over, how
+    /// many there were, and the list of them.
     pub shell: Shell = Shell {},
+    pub others: Vec<Shell> = [],
+    pub shells: u64 = 0,
+    pub procs: Procs = Procs {},
     pub info: Info = Info {},
     pub market: Market = Market {},
     /// The change a plugin proposes, until you have said yes or no.

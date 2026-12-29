@@ -33,7 +33,7 @@ pub enum Cmd {
     Settings, Shortcuts, Info, Plugins, NoHighlight, Format, Comment,
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
-    Shell { line: str }, AskShell, Output,
+    Shell { line: str }, AskShell, Output, Processes,
     GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
     GitLog { file: bool }, GitBlame, GitBranches, GitPull, GitPush, Switch { name: str, how: How },
     /// Presses keys, for commands that already are keys.
@@ -54,7 +54,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 113] = [
+pub const COMMANDS: [Command; 114] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -122,6 +122,7 @@ pub const COMMANDS: [Command; 113] = [
     Command { name: "commands", title: "Commands", cmd: Cmd.Commands, keys: ":", menu: "p", hint: "commands" },
     Command { name: "shell_command", title: "Run a shell command", cmd: Cmd.AskShell, ex: "!", keys: "Space !", menu: "!", hint: "shell command" },
     Command { name: "shell_output", title: "Show the last shell output", cmd: Cmd.Output, ex: "output", keys: "Space o", menu: "o", hint: "last output" },
+    Command { name: "processes", title: "List shell commands, also hidden ones, and stop them", cmd: Cmd.Processes, ex: "ps", keys: "Space r", menu: "r", hint: "running commands" },
     Command { name: "settings", title: "Open settings", cmd: Cmd.Settings, ex: "settings", keys: "Space ,", menu: ",", hint: "settings" },
     Command { name: "shortcuts", title: "List all shortcuts", cmd: Cmd.Shortcuts, ex: "keys" },
     Command { name: "system_info", title: "Show debug and system info, or hide it", cmd: Cmd.Info, ex: "info", keys: "Space i", menu: "i", hint: "system info" },
@@ -258,7 +259,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .Plugins => e.open_market(),
         .Shell { line } => e.start_shell(line),
         .AskShell => { e.open_over(Kind.Commands); e.over_type("!") },
-        .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.shell.on = true },
+        .Output => if e.shell.line.is_empty() { e.say("No shell command has run yet", Tone.Plain) } else { e.procs.on = false; e.procs.back = false; e.shell.on = true },
+        .Processes => e.open_processes(),
         .NoHighlight => e.search.on = false,
         .Format => e.format(),
         .Comment => e.toggle_comment(),

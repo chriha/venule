@@ -5,6 +5,11 @@ namespace venule
 const MAX_LINES: u64 = 20_000
 
 pub struct Shell {
+    /// Tells the commands apart, and the process that runs it.
+    pub id: u64 = 0,
+    pub pid: u32 = 0,
+    /// Another one was started since, so only the list leads to it.
+    pub aside: bool = false,
     pub on: bool = false,
     pub line: str = "",
     /// A command to start, and whether to stop the one that runs. `main.blood` looks at both.
@@ -41,8 +46,18 @@ pub fn fill_in(line: str, path: str) -> str {
 }
 
 pub fn Editor.start_shell(mut e: Editor, line: str) {
-    if e.shell.running { e.shell.on = true; e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); return }
-    e.shell = Shell { on: true, line: line.clone(), want: line.clone(), running: true }
+    e.put_shell(Shell { on: true, line: line.clone(), want: line.clone(), running: true })
+}
+
+/// Runs the command in the panel again.
+fn Editor.shell_again(mut e: Editor) {
+    if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); return }
+    if e.shell.task is .Some(t) { e.tasks.push(Task { output: "show", asked: false, ..t.clone() }); return }
+    if e.shell.is_text() { return }
+    let line = e.shell.line.clone()
+    let back = e.procs.back
+    e.start_shell(line)
+    e.procs.back = back
 }
 
 /// A line as a terminal would leave it: colours gone, and only what came after the last `\r`.
@@ -104,7 +119,7 @@ pub fn Editor.shell_done(mut e: Editor, end: str, good: bool) needs { std.sys.Fs
             return
         }
     }
-    if !e.shell.on { e.say("“${e.shell.line}”: $end. ${e.keys_for("shell_output")} shows the output", if good { Tone.Good } else { Tone.Bad }) }
+    if !e.shell.on { e.say("“${e.shell.line}”: $end. ${e.keys_for(if e.shell.aside { "processes" } else { "shell_output" })} shows the output", if good { Tone.Good } else { Tone.Bad }) }
 }
 
 /// Whether the panel shows a text from a plugin instead of what a command printed.
@@ -113,12 +128,13 @@ pub fn Shell.is_text(s: Shell) -> bool { !s.running && s.end.is_empty() }
 fn Shell.count(s: Shell) -> u64 { s.lines.len() + (if s.tail.is_empty() { 0 } else { 1 }) }
 
 fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    if e.procs.on { e.processes_key(k); return }
     // The panel has a title row above its lines.
     let rows = std.num.max(e.shell_h, 2) - 1
     let n = e.shell.count()
     let most = n - std.num.min(n, rows)
     let top = std.num.min(e.shell.top, most)
-    if k == "C-c" && e.shell.running { e.shell.stop = true; return }
+    if (k == "C-c" || k == "x") && e.shell.running { e.shell.stop = true; return }
     match k {
         "j" | "Down" | "C-n" | "Enter" => top += 1,
         "k" | "Up" | "C-p" => top -= std.num.min(top, 1),
@@ -127,6 +143,7 @@ fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         "g" | "Home" => top = 0,
         "G" | "End" => top = most,
         "l" | "Right" => e.shell.left += 8,
+        "h" | "Left" if e.shell.left == 0 && e.procs.back => { e.hide_shell(); return },
         "h" | "Left" => e.shell.left -= std.num.min(e.shell.left, 8),
         "0" => e.shell.left = 0,
         "y" => {
@@ -134,16 +151,10 @@ fn Editor.shell_key(mut e: Editor, k: str) needs { std.sys.Fs } {
             e.yank(std.text.join(e.shell.lines, "\n"), true)
             e.say(if n == 1 { "1 line copied" } else { "$n lines copied" }, Tone.Plain)
         },
-        "r" => {
-            if e.shell.task is .Some(t) { if !e.shell.running { e.tasks.push(Task { output: "show", asked: false, ..t.clone() }) }; return }
-            if e.shell.is_text() { return }
-            let line = e.shell.line.clone()
-            e.start_shell(line)
-            return
-        },
+        "r" => { e.shell_again(); return },
         ":" => { e.shell.on = false; e.run(Cmd.Commands); return },
-        "q" => e.shell.on = false,
-        _ => if is_escape(k) { e.shell.on = false },
+        "q" => { e.hide_shell(); return },
+        _ => if is_escape(k) { e.hide_shell(); return },
     }
     e.shell.top = std.num.min(top, most)
     e.shell.follow = e.shell.top == most

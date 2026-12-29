@@ -503,10 +503,12 @@ fn Editor.act(mut e: Editor, p: u64, dir: str, acts: Vec<lua.Value>) needs { std
                 if r > 0 { e.go_to(r - 1, std.num.max(number_in(a, "col"), 1) - 1) }
             },
             "panel" => {
-                if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); continue }
+                let keep = text_in(a, "output") == "keep"
+                // It does not push away what someone looks at.
+                if keep && e.shell.on && (e.shell.running || e.procs.on) { e.say("Plugin $name: the panel is in use, so its text was not kept", Tone.Bad); continue }
                 let panel: Vec<str> = []
                 for l in split_lines(text_in(a, "text").trim_end()) { panel.push(plain_line(l)) }
-                e.shell = Shell { on: text_in(a, "output") != "keep", line: text_in(a, "title"), lines: panel, follow: false, good: true }
+                e.put_shell(Shell { on: !keep, line: text_in(a, "title"), lines: panel, follow: false, good: true })
             },
             "problems" => {
                 let from = text_in(a, "source")
@@ -622,9 +624,10 @@ pub fn Editor.next_task(mut e: Editor, busy: bool, full: bool = false) -> Option
                 if t.output.is_empty() && (if t.beside { full } else { busy }) { i += 1; continue }
                 let _ = try e.tasks.remove(i)
                 if t.output.is_empty() { return .Some(t) }
-                if e.shell.running { e.say("“${e.shell.line}” still runs. Ctrl c stops it", Tone.Bad); e.forget(t.plugin, t.back); continue }
                 let line = std.text.join(t.args, " ")
-                e.shell = Shell { on: t.output == "show", line: line.clone(), want: line, running: true, task: .Some(t) }
+                let show = t.output == "show"
+                let new = Shell { on: show, line: line.clone(), want: line, running: true, task: .Some(t) }
+                if !show && e.shell.on && (e.shell.running || e.procs.on) { e.start_aside(move new) } else { e.put_shell(move new) }
                 continue
             },
             .Some(false) => {

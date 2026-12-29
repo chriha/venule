@@ -49,6 +49,18 @@ pub fn Editor.info_shows(e: Editor) -> bool {
     !(e.panel && e.set.hints && e.hint_info().panel)
 }
 
+/// Process `pid` and everything it started itself. Empty once it is over.
+fn family_of(pid: u32) -> Vec<Usage> needs { std.sys.Fs, UsageSys } {
+    let all: Vec<Usage> = []
+    let next: Vec<u32> = [pid]
+    let i: u64 = 0
+    while i < next.len() && i < 200 {
+        if usage_of(next[i]) is .Some(u) { all.push(u.clone()); for k in children_of(next[i]) { next.push(k) } }
+        i += 1
+    }
+    all
+}
+
 /// Asks the system about ven and everything it started.
 pub fn Info.look(mut x: Info, started: Vec<Started>, now: u64) needs { std.sys.Fs, std.os.Libc, UsageSys } {
     if x.machine.cores == 0 { x.machine = machine() }
@@ -57,13 +69,7 @@ pub fn Info.look(mut x: Info, started: Vec<Started>, now: u64) needs { std.sys.F
     let list: Vec<Family> = []
     if usage_of(me) is .Some(u) { list.push(Family { name: "ven", what: "", all: [u.clone()] }) }
     for pid in children_of(me) {
-        let all: Vec<Usage> = []
-        let next: Vec<u32> = [pid]
-        let i: u64 = 0
-        while i < next.len() && i < 200 {
-            if usage_of(next[i]) is .Some(u) { all.push(u.clone()); for k in children_of(next[i]) { next.push(k) } }
-            i += 1
-        }
+        let all = family_of(pid)
         if all.is_empty() { continue }
         let name = all[0].name.clone()
         let what = ""

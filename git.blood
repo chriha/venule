@@ -283,7 +283,7 @@ pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
         e.git = Git { root: e.git.folders[i].root.clone(), folders: e.git.folders.clone(), runs: std.mem.take(mut e.git.runs), busy: e.git.busy, serial: e.git.serial, far: std.mem.take(mut e.git.far), far_busy: e.git.far_busy, far_what: e.git.far_what.clone() }
     }
     if e.git.root.is_empty() { return }
-    let seen = if e.shell.running { "shell" } else { "" }
+    let seen = if e.running() > 0 { "shell" } else { "" }
     for b in e.bufs { if b.stamp is .Some(t) { seen.push(" $t") } }
     if seen != e.git.seen { e.git.seen = move seen; e.git.stale = true }
     if e.git.stale {
