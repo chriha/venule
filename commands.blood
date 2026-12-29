@@ -31,6 +31,8 @@ pub enum Cmd {
     /// The snippets for this file, and the file with your own.
     Snippets, OwnSnippets,
     Settings, Shortcuts, Info, Plugins, NoHighlight, Format, Comment,
+    /// Copies the path of the file on screen, or `path:line` for the cursor's line.
+    CopyPath { line: bool },
     /// A function in a plugin, which is a place in `Editor.plugins`.
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output, Processes,
@@ -48,13 +50,13 @@ pub enum Cmd {
 pub struct Command { pub title: str, pub name: str = "", pub cmd: Cmd, pub ex: str = "", pub keys: str = "", pub menu: str = "", pub hint: str = "", pub only: Lang = Lang.Text }
 
 /// Keys in the Space menu that open more keys.
-pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"), ("l", "language"), ("a", "actions")]
+pub const GROUPS: [(str, str); 6] = [("f", "files"), ("w", "panes"), ("g", "git"), ("l", "language"), ("a", "actions"), ("y", "copy")]
 
 /// `name` is what the settings call it under `[keys]`, so it never changes. `keys` is what the
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 116] = [
+pub const COMMANDS: [Command; 118] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -155,6 +157,8 @@ pub const COMMANDS: [Command; 116] = [
     Command { name: "repeat", title: "Repeat last change", cmd: Cmd.Keys { keys: "." }, keys: "." },
     Command { name: "delete_line", title: "Delete line", cmd: Cmd.Keys { keys: "dd" }, keys: "d d" },
     Command { name: "copy_line", title: "Copy line", cmd: Cmd.Keys { keys: "yy" }, keys: "y y" },
+    Command { name: "copy_path", title: "Copy path of this file", cmd: Cmd.CopyPath { line: false }, keys: "Space y p", menu: "yp", hint: "path of file" },
+    Command { name: "copy_path_line", title: "Copy path of this file with the line", cmd: Cmd.CopyPath { line: true }, keys: "Space y l", menu: "yl", hint: "path with line" },
     Command { name: "paste", title: "Paste after cursor", cmd: Cmd.Keys { keys: "p" }, keys: "p" },
     Command { name: "join_lines", title: "Join with next line", cmd: Cmd.Keys { keys: "J" }, keys: "J" },
     Command { name: "change_in_quotes", title: "Change inside quotes", cmd: Cmd.Keys { keys: "ci\"" }, keys: "c i \"" },
@@ -272,6 +276,7 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .NoHighlight => e.search.on = false,
         .Format => e.format(),
         .Comment => e.toggle_comment(),
+        .CopyPath { line } => e.copy_path(line),
         .Plugin { p, run } => e.run_plugin(p, run),
         .Keys { keys } => { let list: Vec<str> = []; for c in keys.chars() { list.push(std.text.from_scalar(c.to_u64().to_u32())) }; e.press_plain(list) },
         .Press { key } => e.press_plain([key.clone()]),

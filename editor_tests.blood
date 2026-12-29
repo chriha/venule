@@ -257,8 +257,8 @@ test "groups in the Space menu" {
         for k in typed(" f") { e.key(k) }
         assert e.ask == Ask.Menu && e.hint_info().groups == 0 && e.hint_info().title == "Space f"
         e.key("BS")
-        // No actions for plain text, so only the files and the panes are there.
-        assert e.hint_info().groups == 2
+        // No actions for plain text, so only the files, the panes and copying are there.
+        assert e.hint_info().groups == 3
         for k in typed("fx") { e.key(k) }
         assert e.bufs.len() == 1
         for k in typed(" e f") { e.key(k) }
