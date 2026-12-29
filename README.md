@@ -8,7 +8,17 @@ A small modal editor for the terminal, written in [Blood](https://github.com/ano
 
 ## Install
 
-You need a Mac with Apple Silicon (macOS 15 or newer) and the Xcode command line tools, or Linux.
+With [Homebrew](https://brew.sh), on a Mac with Apple Silicon (macOS 15 or newer) or on Linux:
+
+```sh
+brew install venule-editor/venule/venule
+```
+
+On Linux without Homebrew, take the archive for your computer from the [latest release](https://github.com/venule-editor/venule/releases/latest) and put `ven` from it into a folder on your `PATH`. It needs glibc 2.34 or newer, as in Ubuntu 22.04 or Debian 12.
+
+### From source
+
+You need the Xcode command line tools on a Mac, or Clang 16 or newer on Linux.
 
 ```sh
 git clone --depth 1 https://github.com/anomalyco/blood /tmp/blood
@@ -293,3 +303,11 @@ Macros.
 | `assets/` | icon, logo and screenshots |
 
 Run the tests with `make test`.
+
+## Release
+
+`make release VERSION=0.2.0` on a clean `main` runs the tests, sets the version, tags it, and pushes. It needs [`gh`](https://cli.github.com).
+
+The tag starts the release workflow. It builds Venule for macOS and Linux, creates the release on GitHub, and pushes the formula to the tap [venule-editor/homebrew-venule](https://github.com/venule-editor/homebrew-venule). If it fails halfway, run the failed jobs again.
+
+The push to the tap needs the secret `HOMEBREW_TAP_TOKEN` in this repository: a fine-grained personal access token with *Contents: read and write* on the tap only. Set it with `gh secret set HOMEBREW_TAP_TOKEN`.

@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Only builds, to try out changes to the release itself.
+  pull_request:
+    paths: [.github/workflows/release.yml, Makefile, "scripts/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Not the latest: ven needs at least the glibc it was built with.
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          version="$(sed -n 's/^BLOOD_VERSION = //p' Makefile)"
+          git clone -q --depth 1 --branch "v$version" https://github.com/anomalyco/blood "$RUNNER_TEMP/blood"
+          sh "$RUNNER_TEMP/blood/tools/install/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: make test
+      - run: ./scripts/package.sh
+      - if: github.event_name == 'push'
+        run: test "$(out/ven --version)" = "venule ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Before anything is published, as it fails without a valid token.
+      - uses: actions/checkout@v4
+        with:
+          repository: venule-editor/homebrew-venule
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ./scripts/formula.sh "${TAG#v}" > tap/venule.rb
+      - run: cd dist && sha256sum *.tar.gz > checksums.txt
+      # It exists already if this job runs again.
+      - run: gh release view "$TAG" || gh release create "$TAG" --verify-tag --generate-notes dist/*
+      - working-directory: tap
+        run: |
+          git add venule.rb
+          git diff --cached --quiet && exit
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update venule to ${TAG#v}"
+          git push
