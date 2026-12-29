@@ -26,6 +26,9 @@ pub fn Editor.git_close(mut e: Editor) {
     e.git.past.open = .None
     e.git.blame.older = .None
     e.git_end_blame()
+    e.git.cmp.rest()
+    e.git.cmp.list = false
+    e.git.cmp.going = .None
     // Nobody waits for these any more, and a long history would hold up the rest.
     let busy = e.git.busy
     let i: u64 = if busy { 1 } else { 0 }
@@ -33,7 +36,7 @@ pub fn Editor.git_close(mut e: Editor) {
     if busy && !e.git.runs.is_empty() && is_history(e.git.runs[0].name) { e.git.stop = true }
 }
 
-fn is_history(name: str) -> bool { name == "log" || name == "show" || name == "blame" }
+fn is_history(name: str) -> bool { name == "log" || name == "show" || name == "blame" || name.starts_with("compare") }
 
 pub fn Editor.git_open_change(mut e: Editor) {
     if e.git_open_clash() { return }
@@ -106,6 +109,7 @@ pub fn Editor.git_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         .Show => e.git_show_key(k),
         .Blame => e.git_blame_key(k),
         .Clash => e.git_clash_key(k),
+        .Compare => e.compare_key(k),
         .Trouble => if e.git.way == "pull" && k == "p" { let back = e.git.back; e.git.view = back; e.git_pull("", true) }
             else if e.git.way == "choose" && (k == "m" || k == "r") { let back = e.git.back; e.git.view = back; e.git_pull(if k == "m" { "--no-rebase" } else { "--rebase" }, e.git.push_after) }
             else if is_escape(k) || k == "q" || k == "Enter" { let back = e.git.back; e.git.view = back; e.git.diff = Diff {}; e.git.stale = true },
@@ -480,6 +484,9 @@ fn Editor.git_hints(e: Editor) -> Hints {
             if !e.git.blame.back.is_empty() { let _ = try items.insert(2, ("l", "newer")) }
             items
         },
+        .Compare => if e.git.cmp.list { [("j k", "move"), ("Enter", if e.git.cmp.sel < e.git.cmp.files.len() { "to its changes" } else { "whole commit" }), ("m", "mark seen"), ("b", "other branch"), ("Tab", "back to the changes")] }
+            else if e.git.cmp.rows.is_empty() { [("b", "other branch"), ("f", "fetch"), ("Esc", "close")] }
+            else { [("j k", "move"), ("n p", "file"), ("] [", "change"), ("m", "mark seen"), ("Enter", "open"), ("t", if e.git.cmp.columns { "one column" } else { "two columns" }), ("b", "branch"), ("Tab", "files"), ("Esc", "close"), ("f", "fetch")] },
         .Clash => if e.git.clashes.is_empty() { [("s", "save and stage"), ("u", "undo"), ("Esc", "back to text")] }
             else { [("o", "keep yours"), ("t", "keep theirs"), ("a", "keep both"), ("i", "edit by hand"), ("j k", "next, previous"), ("u", "undo"), ("Esc", "back to text")] },
     }
@@ -524,6 +531,7 @@ fn Editor.git_title(e: Editor) -> (str, str) {
         },
         .Show => ("Commit ${short_id(e.git.shown.id)}", "${e.git.shown.who}, ${ago(e.now, e.git.shown.when)}"),
         .Blame => ("Who changed this line", if e.git.blame.back.is_empty() { "" } else { e.bufs[e.at].title.clone() }),
+        .Compare => e.compare_title(),
         .Clash => (if e.git_clash_at() is .Some(i) { "Conflict ${i + 1} of ${e.git.clashes.len()} in ${e.bufs[e.at].path}" } else { "All decided in ${e.bufs[e.at].path}" }, doing_name(e.git.op)),
         _ => ("Git did not do it", ""),
     }
@@ -539,30 +547,33 @@ fn draw_git(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) 
         .Show => draw_diff(mut g, mut e, area, false, t),
         .Blame => draw_blame(mut g, e, area, t),
         .Clash => draw_clash(mut g, mut e, area, t),
+        .Compare => draw_compare(mut g, mut e, area, hue, t),
         .Trouble => for i in 0..std.num.min(area.h, e.git.trouble.len()) {
             let _ = put(mut g, Line { y: area.y + i, end: area.x + area.w - 1, bg: t.mantle }, area.x + 2, shorten(e.git.trouble[e.git.trouble.len() - std.num.min(area.h, e.git.trouble.len()) + i], area.w - 4), t.of(Ink.Text))
         },
     }
 }
 
-/// A line of a file with its colours, on a background of its own.
-fn draw_code(mut g: terminal.Grid, x: Langs, l: Line, x0: u64, r: Row, hot_bg: u32, t: Theme) {
+/// A line of a file with its colours, on a background of its own, without its first `left` cells.
+fn draw_code(mut g: terminal.Grid, x: Langs, l: Line, x0: u64, r: Row, hot_bg: u32, t: Theme, left: u64 = 0) {
     let segs: Vec<Seg> = []
     let _ = highlight(x, r.text, r.lang, r.state, mut segs)
     let i: u64 = 0
     let x: u64 = 0
     let seg: u64 = 0
-    while i < r.text.len() && x0 + x < l.end {
+    while i < r.text.len() && x0 + x < l.end + left {
         while seg + 1 < segs.len() && segs[seg].to <= i { seg += 1 }
         let d = std.text.decode_char(r.text, i)
         let code = d.c.to_u64().to_u32()
         let w = cells(code, x)
         let bg = if i >= r.hot && i < r.hot_end { hot_bg } else { l.bg }
         let look = style(t.of(segs[seg].ink), bg, segs[seg].face)
-        if x0 + x + w > l.end { break }
-        if code == 9 || code == 32 { for k in 0..w { terminal.put_char(mut g, x0 + x + k, l.y, std.text.Char(32), look) } }
-        else if code < 32 || code == 127 { terminal.put_char(mut g, x0 + x, l.y, std.text.Char(0xb7), look) }
-        else { let _ = terminal.put_str_clipped(mut g, x0 + x, l.y, w, r.text[i..i + d.len], look) }
+        if x0 + x + w > l.end + left { break }
+        if x < left { x += w; i += d.len; continue }
+        let at = x0 + x - left
+        if code == 9 || code == 32 { for k in 0..w { terminal.put_char(mut g, at + k, l.y, std.text.Char(32), look) } }
+        else if code < 32 || code == 127 { terminal.put_char(mut g, at, l.y, std.text.Char(0xb7), look) }
+        else { let _ = terminal.put_str_clipped(mut g, at, l.y, w, r.text[i..i + d.len], look) }
         x += w
         i += d.len
     }
@@ -773,6 +784,13 @@ fn draw_git_info(mut g: terminal.Grid, e: Editor, at: u64, least: u64, y: u64, t
 /// What the status line says while the status panel is open.
 fn Editor.git_summary(e: Editor) -> str {
     if e.git.committing { return "Committing…" }
+    if e.git.view is .Compare {
+        let c: view Compare = e.git.cmp
+        let .Some(r) = c.row() else { return "" }
+        if c.files.is_empty() { return "" }
+        let k = c.file_at(r)
+        return "${c.files[k].path}   ${k + 1} of ${c.files.len()}"
+    }
     if e.git.view is .Log || e.git.view is .Show || e.git.view is .Blame || e.git.view is .Clash { let b: view Buffer = e.bufs[e.at]; return if b.path.is_empty() { b.title.clone() } else { b.path.clone() } }
     let n = e.git_staged()
     if e.git.spots.is_empty() { return "" }

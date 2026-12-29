@@ -6,7 +6,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum View { None, Change, Status, Commit, Trouble, Log, Show, Blame, Clash }
+pub enum View { None, Change, Status, Commit, Trouble, Log, Show, Blame, Clash, Compare }
 
 /// One run of git. Reads have a `name`, so that the same one is not asked for twice.
 pub struct Run { pub name: str = "", pub dir: str, pub args: Vec<str>, pub input: str = "", pub then: Then }
@@ -38,6 +38,14 @@ pub enum Then {
     Authors { key: str, line: bool },
     Branches,
     Peek { want: str },
+    /// For the comparison of two branches: the names of main branches, the commits both stand for,
+    /// what differs, the commits in between, all branches, and what the marked one changed.
+    Base,
+    Ends { key: str },
+    Compared { key: str },
+    Between { key: str },
+    All,
+    Touches { want: str },
     Servers,
     /// How many commits a push is about to send.
     Ahead,
@@ -184,6 +192,7 @@ pub struct Git {
     pub clashes: Vec<Clash> = [],
     pub clashes_for: str = "",
     pub back: View = View.None,
+    pub cmp: Compare = Compare {},
 }
 
 const MAX_BLOBS: u64 = 64
@@ -305,11 +314,13 @@ pub fn Editor.git_follow(mut e: Editor) needs { std.sys.Fs } {
     e.git_follow_here()
     e.git_follow_line()
     e.git_follow_branches()
+    e.compare_follow_pick()
     match e.git.view {
         .Status => e.git_load_diff(),
         .Log => e.git_follow_log(),
         .Show => e.git_ask_patch(),
         .Blame => e.git_follow_blame(),
+        .Compare => e.compare_follow(),
         _ => (),
     }
 }
@@ -453,6 +464,19 @@ fn Editor.git_take(mut e: Editor, move run: Run, code: Option<i32>, out: std.byt
             if e.over is .Some(o) { if o.kind == Kind.Branches { e.refresh() } }
         },
         .Peek { want } => { e.git.peek = read_log(text_of_bytes(out), "", false); e.git.peek_for = want },
+        .Base => e.compare_take_base(if good { text_of_bytes(out) } else { "" }),
+        .Ends { key } => e.compare_take_ends(key, good, text_of_bytes(out), err),
+        .Compared { key } => e.compare_take(key, good, text_of_bytes(out), err),
+        .Between { key } => { e.git.cmp.log_for = key; e.git.cmp.commits = if good { read_log(text_of_bytes(out), "", false) } else { [] } },
+        .All => {
+            e.git.cmp.all = all_branches(text_of_bytes(out))
+            if e.over is .Some(o) { if o.kind == Kind.Compare { e.refresh() } }
+        },
+        .Touches { want } => {
+            e.git.cmp.peek_for = want
+            e.git.cmp.peek = if good { read_compare(e.langs, text_of_bytes(out)).0 } else { [] }
+            e.git.cmp.peek_why = if good { "" } else { first_words(err) }
+        },
         .Ahead => e.git_far("Pushing", ["push"], Then.Sent { many: if good { std.text.parse_u64(text_of_bytes(out).trim()) ?? FAR } else { FAR }, to: "" }),
         .Servers => e.git_first_push(if good { text_of_bytes(out) } else { "" }),
         .Ops => {

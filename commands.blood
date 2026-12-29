@@ -35,7 +35,7 @@ pub enum Cmd {
     Plugin { p: u64, run: str },
     Shell { line: str }, AskShell, Output, Processes,
     GitStatus, GitCommit { amend: bool }, GitShow, GitStage, GitDiscard,
-    GitLog { file: bool }, GitBlame, GitBranches, GitPull, GitPush, Switch { name: str, how: How },
+    GitLog { file: bool }, GitBlame, GitBranches, GitCompare, Compare { base: str, tip: str }, GitPull, GitPush, Switch { name: str, how: How },
     /// Presses keys, for commands that already are keys.
     Keys { keys: str },
     /// One key with a name.
@@ -54,7 +54,7 @@ pub const GROUPS: [(str, str); 5] = [("f", "files"), ("w", "panes"), ("g", "git"
 /// shortcut looks like, one keycap per word. `menu` is the keys after Space,
 /// the first of them a group if there are two, with `hint` as the label there. A command with
 /// `only` exists only while the cursor is in text of that kind.
-pub const COMMANDS: [Command; 114] = [
+pub const COMMANDS: [Command; 115] = [
     Command { name: "find_file", title: "Find file", cmd: Cmd.Files, ex: "e", keys: "Space f f", menu: "ff", hint: "find file" },
     Command { name: "open_files", title: "Switch between open files", cmd: Cmd.Buffers, ex: "ls", keys: "Space f b", menu: "fb", hint: "open files" },
     Command { name: "previous_file", title: "Previous open file", cmd: Cmd.Turn { next: false }, ex: "bp", keys: "Space f p", menu: "fp", hint: "previous file" },
@@ -100,6 +100,7 @@ pub const COMMANDS: [Command; 114] = [
     Command { name: "git_commits", title: "All commits", cmd: Cmd.GitLog { file: false }, ex: "log", keys: "Space g l", menu: "gl", hint: "all commits" },
     Command { name: "git_blame", title: "Who changed this line", cmd: Cmd.GitBlame, ex: "blame", keys: "Space g b", menu: "gb", hint: "who changed this" },
     Command { name: "git_branches", title: "Switch branch, or make one", cmd: Cmd.GitBranches, ex: "branch", keys: "Space g w", menu: "gw", hint: "switch branch" },
+    Command { name: "git_compare", title: "Compare branches, like a pull request", cmd: Cmd.GitCompare, ex: "compare", keys: "Space g D", menu: "gD", hint: "compare branches" },
     Command { name: "git_pull", title: "Pull from the server", cmd: Cmd.GitPull, ex: "pull", keys: "Space g p", menu: "gp", hint: "pull" },
     Command { name: "git_push", title: "Push to the server", cmd: Cmd.GitPush, ex: "push", keys: "Space g P", menu: "gP", hint: "push" },
     Command { name: "go_to_definition", title: "Go to definition", cmd: Cmd.Places { find: Find.Definition }, keys: "g d", menu: "ld", hint: "definition" },
@@ -241,6 +242,8 @@ pub fn Editor.run(mut e: Editor, cmd: Cmd) needs { std.sys.Fs } {
         .GitLog { file } => e.git_open_log(file),
         .GitBlame => e.git_open_blame(),
         .GitBranches => e.git_open_branches(),
+        .GitCompare => e.compare_open(),
+        .Compare { base, tip } => e.compare_with(base, tip),
         .GitPull => e.git_pull("", false),
         .GitPush => e.git_push(),
         .Switch { name, how } => e.git_switch(name, how),
