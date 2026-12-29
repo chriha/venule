@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Past }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Compare, Past }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -111,6 +111,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         Kind.Grep => e.grep_for(o.q),
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
         Kind.Branches => { o.total = e.git.branches.len(); o.items = e.find_branches(o.q) },
+        Kind.Compare => { o.total = e.git.cmp.all.len(); o.items = e.find_compared(o.q) },
         Kind.Past => {
             let list = e.bufs[e.at].states(o.q)
             o.total = if o.q.is_empty() { list.len() } else { o.total }
@@ -218,6 +219,13 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
     if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
     if split_command(q) is .Some((title, cmd)) { out.push(Item { title, cmd }); return out }
+    if q.starts_with("compare ") && e.git_here() {
+        let w = q[8..q.len()].trim().split(" ")
+        w.retain({ x => !x.is_empty() })
+        if w.len() == 1 { out.push(Item { title: "Compare what is checked out with ${w[0]}", cmd: Cmd.Compare { base: w[0].clone(), tip: "" } }) }
+        if w.len() == 2 { out.push(Item { title: "Compare ${w[1]} with ${w[0]}", cmd: Cmd.Compare { base: w[0].clone(), tip: w[1].clone() } }) }
+        return out
+    }
     if q.starts_with("!") {
         let line = q[1..q.len()].trim()
         if line.is_empty() || line == "!" {
@@ -306,7 +314,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == (if b.title.is_empty() { "[no name]" } else { b.title })) }) is .Some(j) { e.leave_mark(); e.at = j }
         return
     }
-    if o.kind != Kind.Commands && o.kind != Kind.Branches && o.kind != Kind.Past { e.leave_mark() }
+    if o.kind != Kind.Commands && o.kind != Kind.Branches && o.kind != Kind.Compare && o.kind != Kind.Past { e.leave_mark() }
     e.run(cmd)
     if e.quit { return }
     e.clamp()
@@ -340,6 +348,7 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         e.set_want()
         return
     }
+    if kind == Kind.Compare && k == "Tab" && !e.git.cmp.base.is_empty() { let into = !e.git.cmp.into; e.compare_pick(into); return }
     // The best result is at the bottom, next to the prompt, so up means further down the list.
     let step: u64 = match k { "Up" | "C-p" | "C-k" | "Tab" => 1, "Down" | "C-n" | "C-j" => n - std.num.min(n, 1), _ => 0 }
     if step > 0 && !kind.is_line() {

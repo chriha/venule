@@ -147,6 +147,7 @@ In a git repository Venule marks the lines you changed beside their numbers: gre
 | `Space g h` | every version of this file, or of the selected lines. `Enter` opens one, `=` compares it with now, `o` shows the whole commit, `/` filters |
 | `Space g l` | all commits of the branch |
 | `Space g b` | who wrote each line. `h` goes to the text before that commit, `l` comes back, `Enter` shows the commit |
+| `Space g D` | [compare branches](#comparing-branches), like a pull request |
 | `Space g w` | switch to another branch, or type a new name to make one |
 | `Space g p`, `Space g P` | pull and push. They run beside your work; `Ctrl c` in `Space g g` stops them |
 
@@ -155,6 +156,24 @@ A discard in the open file is an edit like any other, so `u` brings the lines ba
 Pulling merges or rebases as your git settings say, and asks if they say nothing. When both sides changed the same lines, Venule shows them next to each other: `o` keeps yours, `t` theirs, `a` both, `i` lets you edit, and `s` saves and stages the file and goes on to the next. `Space g c` then commits the merge or goes on with the rebase, and `A` in `Space g g` gives it up. In a rebase, yours are the lines of your own commit.
 
 Git cannot ask for a password from inside Venule, so use a key agent or a credential helper. There is no force push, stash or cherry-pick; `:! git …` does those. `line_author = true` in the settings shows who wrote the cursor's line at its end.
+
+### Comparing branches
+
+![What a branch would bring into main: its files and commits on the left, all changes in one text on the right](assets/screenshots/compare.png)
+
+`Space g D` shows what your branch would bring into the main one, as a pull request does: every changed file in one long text, and beside it the files and the commits. Only what the branch added counts, not what the main one got since. Venule compares with the main branch of the server if there is one, and `f` fetches its latest state.
+
+| Keys | What they do |
+| --- | --- |
+| `n p`, `] [` | next, previous file or change |
+| `m` | mark the file as seen and go on to the next one. The mark goes away when the file changes, or when you quit |
+| `Enter` | open the file at this line. If its branch is not checked out, you get that version to read |
+| `t` | old and new text in two columns, or in one |
+| `b` | compare another branch, also one that is only on the server, without switching to it. `Tab` in that list chooses what to compare with |
+| `u` | add the changes that are not committed |
+| `Tab` | go to the list. `Enter` on a commit shows only that one |
+
+`:compare main` and `:compare v1.0 v1.1` take branches, tags and commits by name.
 
 ## Shell commands
 
@@ -275,6 +294,7 @@ Macros.
 | `git_panel.blood` | keys and looks of the git panels, and the marks |
 | `git_log.blood` | file history, all commits, one commit, and who wrote each line |
 | `git_sync.blood` | branches, pulling and pushing, and choosing between both sides |
+| `compare.blood` | comparing two branches |
 | `changes.blood` | what differs between two texts, and taking part of it |
 | `settings.blood` | the settings file |
 | `shortcuts.blood` | shortcuts from the settings |

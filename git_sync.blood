@@ -14,10 +14,14 @@ pub struct Clash { pub a: u64, pub base: Option<u64>, pub mid: u64, pub z: u64 }
 
 // --- Branches ---
 
+const BRANCH_FORMAT: str = "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)%00%(upstream:track,nobracket)"
+
+fn Branch.full(b: Branch) -> str { "refs/${if b.far { "remotes" } else { "heads" }}/${b.name}" }
+
 pub fn Editor.git_open_branches(mut e: Editor) needs { std.sys.Fs } {
     e.git.branches.clear()
     e.git.peek_for = ""
-    e.git_ask("branches", ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)%00%(upstream:track,nobracket)", "refs/heads", "refs/remotes"], Then.Branches)
+    e.git_ask("branches", ["for-each-ref", "--sort=-committerdate", BRANCH_FORMAT, "refs/heads", "refs/remotes"], Then.Branches)
     e.git_look()
     e.open_over(Kind.Branches)
 }
@@ -25,6 +29,17 @@ pub fn Editor.git_open_branches(mut e: Editor) needs { std.sys.Fs } {
 /// Reads the branches: the current one first, then the others from the newest, and last the
 /// ones that are only on a server.
 pub fn read_branches(text: str) -> Vec<Branch> {
+    let all = all_branches(text)
+    let out: Vec<Branch> = []
+    for b in all {
+        let short = b.name[(b.name.find("/") ?? 0) + 1..b.name.len()].clone()
+        if !b.far || !all.any({ x => !x.far && x.name == short }) { out.push(b.clone()) }
+    }
+    out
+}
+
+/// The same with the server's side of the ones that are on both.
+pub fn all_branches(text: str) -> Vec<Branch> {
     let out: Vec<Branch> = []
     let far: Vec<Branch> = []
     for l in text.split("\n") {
@@ -36,10 +51,7 @@ pub fn read_branches(text: str) -> Vec<Branch> {
             if b.here { let _ = try out.insert(0, move b) } else { out.push(move b) }
         } else if w[0].starts_with("refs/remotes/") && !w[0].ends_with("/HEAD") { far.push(Branch { name: w[0][13..w[0].len()].clone(), far: true, here: false, when, note: "" }) }
     }
-    for b in far {
-        let short = b.name[(b.name.find("/") ?? 0) + 1..b.name.len()].clone()
-        if !out.any({ x => x.name == short }) { out.push(b.clone()) }
-    }
+    out.append_move(move far)
     out
 }
 

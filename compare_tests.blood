@@ -1,0 +1,163 @@
+/// What git answers to a comparison, and what the keys make of it.
+namespace venule
+
+const ONE: str = "1111111111111111111111111111111111111111"
+const TWO: str = "2222222222222222222222222222222222222222"
+const PATCH: str = ":100644 100644 $ONE $TWO M\0a.txt\0:100644 100644 $ONE $ONE R100\0old name.txt\0sub/new.txt\0:100644 000000 $ONE $NONE D\0gone.txt\0:100644 100644 $ONE $TWO M\0pic.png\02\t1\ta.txt\00\t0\t\0old name.txt\0sub/new.txt\00\t1\tgone.txt\0-\t-\tpic.png\0\0diff --git a/a.txt b/a.txt\nindex $ONE..$TWO 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -4,3 +4,4 @@ top\n four\n-five\n+FIVE\n+more\n six\ndiff --git a/old name.txt b/sub/new.txt\nsimilarity index 100%\nrename from old name.txt\nrename to sub/new.txt\ndiff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\nindex $ONE..$NONE\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-diff --git a b\ndiff --git a/pic.png b/pic.png\nindex $ONE..$TWO 100644\nBinary files a/pic.png and b/pic.png differ\n"
+
+fn as_text(rows: Vec<Row>) -> str {
+    let out: Vec<str> = []
+    for r in rows { out.push(match r.side { .File => "= ${r.text}", .Head => "@ ${r.b + 1}", .Note => "! ${r.text}", .Old => "- ${r.a + 1} ${r.text}", .New => "+ ${r.b + 1} ${r.text}", .Both => "  ${r.b + 1} ${r.text}" }) }
+    std.text.join(out, "\n")
+}
+
+test "the files and their changes" {
+    let (files, rows) = read_compare(Langs {}, PATCH)
+    let got: Vec<str> = []
+    for f in files { got.push("${f.sign} ${f.path} ${f.from} +${f.add} -${f.del} ${f.row}") }
+    std.test.assert_eq_str("files", std.text.join(got, "\n"), "~ a.txt  +2 -1 0\n→ sub/new.txt old name.txt +0 -0 7\n− gone.txt  +0 -1 9\n~ pic.png  +0 -0 12")
+    std.test.assert_eq_str("rows", as_text(rows), "= a.txt\n@ 4\n  4 four\n- 5 five\n+ 5 FIVE\n+ 6 more\n  7 six\n= sub/new.txt\n! Moved from old name.txt, with the same text\n= gone.txt\n@ 1\n- 1 diff --git a b\n= pic.png\n! Not text")
+}
+
+test "nothing differs" {
+    let (files, rows) = read_compare(Langs {}, "")
+    assert files.is_empty() && rows.is_empty() && beside(rows, true).is_empty()
+}
+
+test "a file with too many changes" {
+    let (files, rows) = read_compare(Langs {}, ":100644 100644 $ONE $TWO M\0a\0:100644 100644 $ONE $TWO M\0b\04000\t0\ta\01\t0\tb\0\0diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+x\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+y\n")
+    assert files.len() == 2
+    std.test.assert_eq_str("rows", as_text(rows), "= a\n! 4000 changed lines are too many to show here. Enter opens the file\n= b\n@ 1\n+ 1 y")
+}
+
+test "two columns" {
+    let (_, rows) = read_compare(Langs {}, PATCH)
+    let one = beside(rows, false)
+    assert one.len() == rows.len() && one[3] == (3, 3)
+    let two = beside(rows, true)
+    assert two[2] == (2, 2) && two[3] == (3, 4) && two[4] == (FAR, 5) && two[5] == (6, 6)
+}
+
+test "the branch others go into" {
+    assert main_branch("refs/heads/main\0\nrefs/heads/master\0\n") == "refs/heads/main"
+    assert main_branch("refs/heads/main\0\nrefs/remotes/origin/main\0\n") == "refs/remotes/origin/main"
+    assert main_branch("refs/heads/main\0\nrefs/remotes/a/HEAD\0refs/remotes/a/x\nrefs/remotes/origin/HEAD\0refs/remotes/origin/dev\nrefs/remotes/z/HEAD\0refs/remotes/z/y\n") == "refs/remotes/origin/dev"
+    assert main_branch("") == ""
+}
+
+test "all branches keep the server's side" {
+    let text = "refs/heads/a\0*\05\0\nrefs/remotes/origin/a\0 \05\0\nrefs/remotes/origin/b\0 \04\0\n"
+    assert read_branches(text).len() == 2 && all_branches(text).len() == 3
+    assert all_branches(text)[1].full() == "refs/remotes/origin/a" && all_branches(text)[0].full() == "refs/heads/a"
+}
+
+/// An editor in a repository on branch `main` that compares it with `origin/main`.
+fn comparing(patch: str) -> Editor needs { std.sys.Fs } {
+    let e = opened("x\n")
+    let _ = serve(mut e, "x\n", STATUS)
+    e.compare_open()
+    answer(mut e, patch)
+    e
+}
+
+/// Answers every question about the comparison.
+fn answer(mut e: Editor, patch: str) needs { std.sys.Fs } {
+    for _ in 0..50 {
+        e.git_follow()
+        if e.git.runs.is_empty() { return }
+        let r = e.git.runs[0].clone()
+        let out = match r.name {
+            "compare base" => "refs/heads/main\0\nrefs/remotes/origin/main\0\n",
+            "compare ends" => "$ONE\n$TWO\n",
+            "compare" => patch.clone(),
+            "status" => STATUS,
+            _ => "",
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(out)
+        e.git_done(.Some(0), bytes, "")
+    }
+}
+
+test "moving through the files" {
+    provide { std.sys.MemFs } {
+        let e = comparing(PATCH)
+        assert e.git.cmp.base == "refs/remotes/origin/main" && e.git.cmp.files.len() == 4 && e.git.cmp.cur == 0
+        for k in typed("n") { e.key(k) }
+        assert e.git.cmp.cur == 7 && e.git.cmp.top == 7
+        for k in typed("jp") { e.key(k) }
+        assert e.git.cmp.cur == 7
+        for k in typed("p]h") { e.key(k) }
+        assert e.git.cmp.cur == 3
+        for k in typed("]") { e.key(k) }
+        assert e.git.cmp.cur == 11
+        for k in typed("G") { e.key(k) }
+        assert e.git.cmp.cur == 13
+        for k in typed("jjk[[") { e.key(k) }
+        assert e.git.cmp.cur == 3
+    }
+}
+
+test "marking files as seen" {
+    provide { std.sys.MemFs } {
+        let e = comparing(PATCH)
+        for k in typed("m") { e.key(k) }
+        assert e.git.cmp.is_seen(0) && e.git.cmp.cur == 7
+        for k in typed("mmm") { e.key(k) }
+        assert e.git.cmp.seen.len() == 4 && e.msg == "You have seen all 4 files"
+        for k in typed("gm") { e.key(k) }
+        assert !e.git.cmp.is_seen(0) && e.git.cmp.is_seen(1)
+        // Another text is not seen yet.
+        for k in typed("nm") { e.key(k) }
+        assert !e.git.cmp.is_seen(1)
+        for k in typed("m") { e.key(k) }
+        e.git.cmp.files[1].id = TWO
+        assert !e.git.cmp.is_seen(1)
+    }
+}
+
+test "changing the columns keeps the place" {
+    provide { std.sys.MemFs } {
+        let e = comparing(PATCH)
+        for k in typed("jjjjjt") { e.key(k) }
+        assert e.git.cmp.lines[e.git.cmp.cur] == (FAR, 5)
+        for k in typed("t") { e.key(k) }
+        assert e.git.cmp.cur == 5
+        for k in typed("kkt") { e.key(k) }
+        assert e.git.cmp.lines[e.git.cmp.cur] == (3, 4)
+    }
+}
+
+test "closing keeps the place and not the texts" {
+    provide { std.sys.MemFs } {
+        let e = comparing(PATCH)
+        for k in typed("jjjj") { e.key(k) }
+        e.key("Esc")
+        assert !e.git_on() && e.git.cmp.rows.is_empty()
+        e.compare_open()
+        answer(mut e, PATCH)
+        assert e.git.cmp.rows.len() == 14 && e.git.cmp.cur == 4
+    }
+}
+
+test "git finds nothing or fails" {
+    provide { std.sys.MemFs } {
+        let e = comparing("")
+        assert e.git.cmp.why == "Nothing differs"
+        for k in typed("jkGg][npmyhlt") { e.key(k) }
+        e.key("Enter")
+        e.key("Tab")
+        for k in typed("jkGgm") { e.key(k) }
+        e.key("Enter")
+        assert e.git_on() && e.git.cmp.cur == 0
+        e.compare_with("nope", "")
+        e.git_follow()
+        for _ in 0..10 {
+            if e.git.runs.is_empty() { break }
+            if e.git.runs[0].name == "compare ends" { e.git_done(.Some(128), std.bytes.Bytes.new(), "fatal: ambiguous argument 'nope'\n") } else { e.git_done(.Some(0), std.bytes.Bytes.new(), "") }
+        }
+        assert e.git.cmp.why.starts_with("Git: ")
+        e.compare_with("--output=x", "")
+        assert e.git.cmp.base == "nope"
+    }
+}

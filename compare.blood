@@ -1,0 +1,768 @@
+/// Two branches side by side, like a pull request: every file one of them changed since they
+/// parted, in one long text. First what is asked and read, then the keys, then how it looks.
+namespace venule
+
+/// A file that differs. `id` is what git calls its new text, and `row` where it starts in `rows`.
+pub struct Differing { pub path: str, pub from: str = "", pub sign: str = "~", pub id: str = "", pub add: u64 = 0, pub del: u64 = 0, pub text: bool = false, pub row: u64 = FAR }
+
+pub struct Compare {
+    /// What the changes go into and where they come from, as git knows them. An empty `tip` is
+    /// what is checked out.
+    pub base: str = "",
+    pub tip: str = "",
+    /// With the changes that are not committed.
+    pub open: bool = false,
+    /// The commits both stand for, and which question that answers.
+    pub ends: Vec<str> = [],
+    pub ends_for: str = "",
+    /// What `files` and `rows` answer, and what `commits` does.
+    pub have: str = "",
+    pub log_for: str = "",
+    pub files: Vec<Differing> = [],
+    pub commits: Vec<Commit> = [],
+    pub rows: Vec<Row> = [],
+    /// The rows of the screen: a place in `rows` for the old side and one for the new. In one
+    /// column both are the same.
+    pub lines: Vec<(u64, u64)> = [],
+    pub columns: bool = false,
+    pub cur: u64 = 0,
+    pub top: u64 = 0,
+    pub left: u64 = 0,
+    /// Files looked at, each with the text it had.
+    pub seen: Vec<str> = [],
+    /// The keys go to the list of files and commits.
+    pub list: bool = false,
+    pub sel: u64 = 0,
+    pub list_top: u64 = 0,
+    /// The first of two keys.
+    pub wait: str = "",
+    /// Where to go once the rows are there: a file, a line in it, and whether of the old text.
+    pub place: Option<(str, u64, bool)> = .None,
+    pub why: str = "",
+    /// This version should open at a line as soon as its text is there.
+    pub going: Option<(Commit, u64)> = .None,
+    /// While picking branches: whether for `base`, and the files the marked one changed.
+    pub into: bool = false,
+    pub all: Vec<Branch> = [],
+    pub peek: Vec<Differing> = [],
+    pub peek_for: str = "",
+    pub peek_why: str = "",
+}
+
+/// A file with more changed lines than this shows only their number.
+const MAX_CHANGED: u64 = 3000
+const MAX_COMPARED: u64 = 60_000
+const NAMES_FIRST: [str; 7] = ["--no-ext-diff", "--no-color", "--no-abbrev", "-M", "--raw", "--numstat", "-z"]
+
+/// A branch as people call it.
+pub fn ref_label(name: str) -> str {
+    for p in ["refs/heads/", "refs/remotes/"] { if name.starts_with(p) { return name[p.len()..name.len()].clone() } }
+    if name.len() == 40 { short_id(name) } else { name.clone() }
+}
+
+// --- Reading ---
+
+/// Reads `git diff --raw --numstat -z`, and the patches after it if there are some.
+pub fn read_compare(x: Langs, text: str) -> (Vec<Differing>, Vec<Row>) {
+    let files: Vec<Differing> = []
+    let end = text.find("\0\0diff --git ") ?? text.len()
+    let parts = text[0..end].clone().split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i].clone()
+        i += 1
+        if p.starts_with(":") {
+            let w = p.split(" ")
+            if w.len() < 5 || i >= parts.len() { continue }
+            let c = w[4][0..std.num.min(w[4].len(), 1)].clone()
+            let f = Differing { path: parts[i].clone(), id: w[3].clone(), sign: if c == "U" { "!" } else { sign_of(c) } }
+            i += 1
+            if (c == "R" || c == "C") && i < parts.len() { f.from = f.path.clone(); f.path = parts[i].clone(); i += 1 }
+            // A file that became a link or the like comes as two patches.
+            if c == "T" { f.sign = "T" }
+            files.push(move f)
+        } else {
+            let w = p.split("\t")
+            if w.len() < 3 { continue }
+            let path = w[2].clone()
+            if path.is_empty() && i + 1 < parts.len() { path = parts[i + 1].clone(); i += 2 }
+            if w[0] == "-" { continue }
+            if files.find_index({ f => f.path == path }) is .Some(k) {
+                files[k].add = std.text.parse_u64(w[0]) ?? 0
+                files[k].del = std.text.parse_u64(w[1]) ?? 0
+                files[k].text = true
+            }
+        }
+    }
+    let rows: Vec<Row> = []
+    let at = std.num.min(end + 2, text.len())
+    for k in 0..files.len() {
+        files[k].row = rows.len()
+        rows.push(Row { side: .File, text: files[k].path.clone(), b: k })
+        let patches: u64 = match files[k].sign { "!" => 0, "T" => 2, _ => 1 }
+        let much = files[k].add + files[k].del > MAX_CHANGED || rows.len() > MAX_COMPARED
+        let first = rows.len()
+        for _ in 0..patches {
+            if at >= text.len() { break }
+            // A line of a text has a sign in front, so this only is where the next file starts.
+            let z = (text.find_from("\ndiff --git ", at) ?? text.len() - 1) + 1
+            if !much {
+                let more = rows_from_patch(x, text[at..z].clone())
+                more.retain({ r => !(r.side is .File) })
+                rows.append_move(move more)
+            }
+            at = z
+        }
+        if files[k].sign == "T" { files[k].sign = "~" }
+        let lang = x.of(files[k].path)
+        for r in first..rows.len() { rows[r].lang = lang }
+        let f: view Differing = files[k]
+        if much { rows.push(Row { side: .Note, text: "${f.add + f.del} changed lines are too many to show here. Enter opens the file" }) }
+        else if rows.len() == first { rows.push(Row { side: .Note, text: if f.sign == "!" { "Both sides are still in this file" } else if !f.from.is_empty() { "Moved from ${f.from}, with the same text" } else if f.sign == "+" { "An empty file" } else if f.sign == "−" { "It was empty" } else { "Only its permissions changed" } }) }
+        else if rows[first].side is .Head && rows[first].text == "not text" { rows[first] = Row { side: .Note, text: "Not text" } }
+    }
+    (files, rows)
+}
+
+/// What stands on each row of the screen: with `columns`, old lines beside the new ones that took
+/// their place.
+pub fn beside(rows: Vec<Row>, columns: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        if !columns || !is_change(rows[i]) { out.push((i, i)); i += 1; continue }
+        let mid = i
+        while mid < rows.len() && rows[mid].side is .Old { mid += 1 }
+        let end = mid
+        while end < rows.len() && rows[end].side is .New { end += 1 }
+        for k in 0..std.num.max(mid - i, end - mid) { out.push((if i + k < mid { i + k } else { FAR }, if mid + k < end { mid + k } else { FAR })) }
+        i = end
+    }
+    out
+}
+
+// --- Asking ---
+
+/// Opens the comparison, where it was left if there was one.
+pub fn Editor.compare_open(mut e: Editor) needs { std.sys.Fs } {
+    if e.git.oid.is_empty() { e.say("There are no commits yet", Tone.Plain); return }
+    // What was compared with is checked out now, so this is a new question.
+    if e.git.cmp.tip.is_empty() && e.git.cmp.base == "refs/heads/${e.git.branch}" { e.git.cmp = Compare { columns: e.git.cmp.columns } }
+    e.git_open(View.Compare)
+    e.git_look()
+}
+
+/// Compares `tip`, or what is checked out if that is empty, with `base`.
+pub fn Editor.compare_with(mut e: Editor, base: str, tip: str) needs { std.sys.Fs } {
+    if base.starts_with("-") || tip.starts_with("-") { e.say("That is no name for a branch", Tone.Bad); return }
+    let c: view Compare = e.git.cmp
+    // Looking at the branch by its name is the same as looking at what is checked out.
+    let from = if tip == "refs/heads/${e.git.branch}" { "" } else { tip.clone() }
+    if c.base != base || c.tip != from { e.git.cmp = Compare { base: base.clone(), tip: from, columns: c.columns, seen: c.seen.clone() } }
+    e.compare_open()
+}
+
+fn Compare.here(c: Compare, oid: str) -> bool { c.tip.is_empty() || (c.ends.len() == 2 && c.ends[1] == oid) }
+
+fn Editor.compare_follow(mut e: Editor) needs { std.sys.Fs } {
+    if e.git.cmp.going.clone() is .Some((c, line)) {
+        if !e.git_want(c.path, "${c.id}:${c.path}") { return }
+        e.git.cmp.going = .None
+        let n = e.bufs.len()
+        e.git_open_version(c)
+        if !(e.git.view is .Compare) { e.compare_land(line); if e.bufs.len() > n { e.say("${e.bufs[e.at].title}. ${e.keys_for("git_compare")} goes back to the comparison", Tone.Plain) } }
+        return
+    }
+    if e.git.cmp.base.is_empty() {
+        if e.over is .None { e.git_ask("compare base", ["for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes/*/HEAD", "refs/remotes/*/main", "refs/remotes/*/master", "refs/heads/main", "refs/heads/master"], Then.Base) }
+        return
+    }
+    let c: view Compare = e.git.cmp
+    let tip = if c.tip.is_empty() { "HEAD" } else { c.tip.clone() }
+    let q = "${c.base} $tip ${e.git.serial}"
+    if c.ends_for != q { e.git_ask("compare ends", ["rev-parse", "${c.base}^{commit}", "$tip^{commit}"], Then.Ends { key: q }); return }
+    if c.ends.len() != 2 { return }
+    let (base, tip) = (c.ends[0].clone(), c.ends[1].clone())
+    let key = "$base $tip${if c.open { " ${e.git.serial}" } else { "" }}"
+    if c.have != key {
+        let args: Vec<str> = ["diff"]
+        for a in NAMES_FIRST { args.push(a.clone()) }
+        args.append_move(["-p", "-U3"])
+        if c.open { args.append_move(["--merge-base", base.clone()]) } else { args.push("$base...$tip") }
+        args.push("--")
+        e.git_ask("compare", args, Then.Compared { key })
+    }
+    if c.log_for != "$base $tip" { e.git_ask("compare log", ["log", LOG_FORMAT, "-n", "500", "-z", "$base..$tip", "--"], Then.Between { key: "$base $tip" }) }
+}
+
+/// Asks what the branch under the cursor changed, while picking one.
+fn Editor.compare_follow_pick(mut e: Editor) {
+    let .Some(o) = e.over else { return }
+    if o.kind != Kind.Compare || o.sel >= o.items.len() { return }
+    let .Compare { base, tip } = o.items[o.sel].cmd else { return }
+    let want = "$base...${if tip.is_empty() { "HEAD" } else { tip }}"
+    if base.is_empty() || e.git.cmp.peek_for == want { return }
+    let args: Vec<str> = ["diff"]
+    for a in NAMES_FIRST { args.push(a.clone()) }
+    args.append_move([want.clone(), "--"])
+    e.git_ask("compare peek", args, Then.Touches { want })
+}
+
+/// Takes the names of what a branch usually goes into, and settles for the best one there is.
+fn Editor.compare_take_base(mut e: Editor, text: str) needs { std.sys.Fs } {
+    if !(e.git.view is .Compare) || !e.git.cmp.base.is_empty() { return }
+    let mine = "refs/heads/${e.git.branch}"
+    let base = main_branch(text)
+    if base.is_empty() || base == mine {
+        e.git.cmp.base = base.clone()
+        e.compare_pick(base.is_empty())
+        e.say(if base.is_empty() { "Pick the branch to compare with" } else { "You are on ${ref_label(base)}. Pick a branch to compare with it" }, Tone.Plain)
+        return
+    }
+    e.git.cmp.base = base
+}
+
+/// The branch others go into, out of names and what they stand for: the server's, if there is one.
+pub fn main_branch(text: str) -> str {
+    let names: Vec<str> = []
+    let out = ""
+    for l in text.split("\n") {
+        let w = l.split("\0")
+        if w.len() < 2 { continue }
+        names.push(w[0].clone())
+        // `origin` counts more than other servers.
+        if w[0].ends_with("/HEAD") && !w[1].is_empty() && (out.is_empty() || w[0] == "refs/remotes/origin/HEAD") { out = w[1].clone() }
+    }
+    if !out.is_empty() { return out }
+    for n in ["refs/remotes/origin/main", "refs/remotes/origin/master"] { if names.contains(n) { return n.clone() } }
+    for n in names { if n.starts_with("refs/remotes/") && !n.ends_with("/HEAD") { return n.clone() } }
+    for n in ["refs/heads/main", "refs/heads/master"] { if names.contains(n) { return n.clone() } }
+    ""
+}
+
+fn Editor.compare_take_ends(mut e: Editor, key: str, good: bool, text: str, err: str) {
+    e.git.cmp.ends_for = key.clone()
+    let ids: Vec<str> = []
+    if good { for l in text.split("\n") { if !l.is_empty() { ids.push(l.clone()) } } }
+    if ids.len() != 2 { e.git.cmp.clear(); e.git.cmp.why = first_words(err); ids = [] }
+    e.git.cmp.ends = move ids
+}
+
+fn first_words(err: str) -> str {
+    if err.contains("no merge base") { return "These two have no commit in common" }
+    let lines: Vec<str> = []
+    for l in err.split("\n") { if !is_blank(l) { lines.push(plain_line(l)) } }
+    if lines.is_empty() { "Git could not compare them" } else { "Git: ${gist(lines)}" }
+}
+
+fn Editor.compare_take(mut e: Editor, key: str, good: bool, text: str, err: str) {
+    if !(e.git.view is .Compare) && !(e.git.view is .Show) { return }
+    e.git.cmp.rest()
+    let (files, rows) = read_compare(e.langs, if good { text } else { "" })
+    e.git.cmp.files = move files
+    e.git.cmp.rows = move rows
+    e.git.cmp.have = key.clone()
+    e.git.cmp.why = if good { "Nothing differs" } else { first_words(err) }
+    e.git.cmp.arrange()
+}
+
+/// Lays the rows out again and goes back to `place`.
+fn Compare.arrange(mut c: Compare) {
+    c.lines = beside(c.rows, c.columns)
+    c.cur = 0
+    if c.place.clone() is .Some((path, line, old)) {
+        if c.files.find_index({ f => f.path == path }) is .Some(k) {
+            let end = if k + 1 < c.files.len() { c.files[k + 1].row } else { c.rows.len() }
+            let to = c.files[k].row
+            for r in c.files[k].row + 1..end {
+                let x: view Row = c.rows[r]
+                if x.side is .Head || x.side is .Note { continue }
+                if (if old { x.a } else { x.b }) > line { break }
+                if old && x.side is .New || !old && x.side is .Old { continue }
+                to = r
+            }
+            c.cur = c.line_of(to)
+        }
+    }
+    c.place = .None
+    c.clamp()
+}
+
+/// The row of the screen that shows `r` of `rows`.
+fn Compare.line_of(c: Compare, r: u64) -> u64 { c.lines.find_index({ l => l.0 == r || l.1 == r }) ?? 0 }
+
+fn Compare.clamp(mut c: Compare) { if c.cur >= c.lines.len() { c.cur = std.num.max(c.lines.len(), 1) - 1 } }
+
+/// The place in `rows` that the cursor means: the new side if there is one.
+fn Compare.row(c: Compare) -> Option<u64> {
+    if c.cur >= c.lines.len() { return .None }
+    let (a, b) = c.lines[c.cur]
+    .Some(if b == FAR { a } else { b })
+}
+
+/// The file around row `r` of `rows`.
+fn Compare.file_at(c: Compare, r: u64) -> u64 {
+    let out: u64 = 0
+    for k in 0..c.files.len() { if c.files[k].row <= r { out = k } }
+    out
+}
+
+/// Remembers the place of the cursor, unless there still is one to go to.
+fn Compare.mark(mut c: Compare) {
+    let .Some(r) = c.row() else { return }
+    if c.files.is_empty() { return }
+    let path = c.files[c.file_at(r)].path.clone()
+    let x: view Row = c.rows[r]
+    let old = x.side is .Old
+    let line = if x.side is .File || x.side is .Note { 0 } else if old { x.a } else { x.b }
+    c.place = .Some((path, line, old))
+}
+
+fn Compare.clear(mut c: Compare) {
+    c.files = []
+    c.rows = []
+    c.lines = []
+    c.have = ""
+}
+
+/// Lets go of everything that can be asked for again.
+pub fn Compare.rest(mut c: Compare) {
+    c.mark()
+    c.clear()
+    c.wait = ""
+}
+
+fn Compare.seen_key(c: Compare, k: u64) -> str { "${c.files[k].path}\n${c.files[k].id}" }
+
+/// Files on disk that are not stored yet have no id, so they cannot count as seen later.
+fn Compare.is_seen(c: Compare, k: u64) -> bool { c.seen.contains(c.seen_key(k)) }
+
+// --- Keys ---
+
+fn Editor.compare_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let wait = std.mem.take(mut e.git.cmp.wait)
+    // `]h` as in the text, although `]` is enough here.
+    if !wait.is_empty() && k == "h" { return }
+    match k {
+        "b" => { e.compare_pick(false); return },
+        "u" => {
+            if !e.git.cmp.here(e.git.oid) { e.say("${ref_label(e.git.cmp.tip)} is not checked out, so everything in it is committed", Tone.Plain); return }
+            e.git.cmp.open = !e.git.cmp.open
+            return
+        },
+        "f" => {
+            if !e.git.far_what.is_empty() { e.say("Still ${e.git.far_what.lower()}", Tone.Plain); return }
+            e.git_far("Fetching", ["fetch", "--quiet"], Then.Done { say: "This is what the server has now" })
+            return
+        },
+        "t" => {
+            e.git.cmp.mark()
+            e.git.cmp.columns = !e.git.cmp.columns
+            e.git.cmp.left = 0
+            e.git.cmp.arrange()
+            return
+        },
+        "Tab" => {
+            let c = e.git.cmp.row() ?? 0
+            e.git.cmp.sel = e.git.cmp.file_at(c)
+            e.git.cmp.list = !e.git.cmp.list
+            return
+        },
+        ":" => { e.git_close(); e.run(Cmd.Commands); return },
+        _ => (),
+    }
+    if e.git.cmp.list { e.compare_list_key(k); return }
+    let half = std.num.max(e.panes.h / 2, 1)
+    let c: view Compare = e.git.cmp
+    let n = c.lines.len()
+    let r = c.row() ?? 0
+    match k {
+        "j" | "Down" => e.git.cmp.cur += 1,
+        "k" | "Up" => e.git.cmp.cur -= std.num.min(c.cur, 1),
+        "C-d" | " " | "PageDown" => { e.git.cmp.cur += half; e.git.cmp.top += half },
+        "C-u" | "PageUp" => { e.git.cmp.cur -= std.num.min(e.git.cmp.cur, half); e.git.cmp.top -= std.num.min(e.git.cmp.top, half) },
+        "g" | "Home" => e.git.cmp.cur = 0,
+        "G" | "End" => e.git.cmp.cur = n,
+        "l" | "Right" => e.git.cmp.left += 8,
+        "h" | "Left" => e.git.cmp.left -= std.num.min(c.left, 8),
+        "n" => if c.file_at(r) + 1 < c.files.len() { e.compare_go(c.file_at(r) + 1) },
+        "p" => {
+            let i = c.file_at(r)
+            // First to the start of this one.
+            e.compare_go(if c.files.is_empty() || c.files[i].row < r { i } else { i - std.num.min(i, 1) })
+        },
+        "]" | "[" => { e.git.cmp.wait = k.clone(); e.git.cmp.hop(k == "[") },
+        "m" => e.compare_mark(c.file_at(r)),
+        "y" => {
+            if n == 0 || c.rows[r].side is .Head || c.rows[r].side is .Note { return }
+            let text = c.rows[r].text.clone()
+            let file = c.rows[r].side is .File
+            e.yank(text, !file)
+            e.say(if file { "Name copied" } else { "Line copied" }, Tone.Plain)
+        },
+        "Enter" => e.compare_enter(r),
+        _ => if is_escape(k) || k == "q" { e.git_close(); return },
+    }
+    e.git.cmp.clamp()
+}
+
+/// Puts the start of file `k` at the top.
+fn Editor.compare_go(mut e: Editor, k: u64) {
+    if k >= e.git.cmp.files.len() { return }
+    let to = e.git.cmp.line_of(e.git.cmp.files[k].row)
+    e.git.cmp.cur = to
+    e.git.cmp.top = to
+}
+
+/// Goes to the start of the next or the previous change.
+fn Compare.hop(mut c: Compare, back: bool) {
+    let i = c.cur
+    while if back { i > 0 } else { i + 1 < c.lines.len() } {
+        if back { i -= 1 } else { i += 1 }
+        if c.changed(i) && (i == 0 || !c.changed(i - 1)) { c.cur = i; return }
+    }
+}
+
+fn Compare.changed(c: Compare, i: u64) -> bool {
+    let (a, b) = c.lines[i]
+    is_change(c.rows[if b == FAR { a } else { b }])
+}
+
+/// Marks file `k` as seen and goes on to the next one that is not, or takes the mark away.
+fn Editor.compare_mark(mut e: Editor, k: u64) {
+    let n = e.git.cmp.files.len()
+    if k >= n { return }
+    if e.git.cmp.is_seen(k) {
+        let key = e.git.cmp.seen_key(k)
+        e.git.cmp.seen.retain({ s => s != key })
+        return
+    }
+    if no_blob(e.git.cmp.files[k].id) && e.git.cmp.files[k].sign != "−" { e.say("This file has changes that are not committed, so it can still change", Tone.Plain); return }
+    let key = e.git.cmp.seen_key(k)
+    e.git.cmp.seen.push(move key)
+    for i in 1..n {
+        let to = (k + i) % n
+        if e.git.cmp.is_seen(to) { continue }
+        e.git.cmp.sel = to
+        e.compare_go(to)
+        return
+    }
+    e.say(if n == 1 { "You have seen the only file" } else { "You have seen all $n files" }, Tone.Good)
+}
+
+fn Editor.compare_list_key(mut e: Editor, k: str) needs { std.sys.Fs } {
+    let c: view Compare = e.git.cmp
+    let n = c.files.len() + c.commits.len()
+    let i = c.sel
+    match k {
+        "j" | "Down" => if i + 1 < n { e.git.cmp.sel = i + 1 },
+        "k" | "Up" => e.git.cmp.sel = i - std.num.min(i, 1),
+        "g" | "Home" => e.git.cmp.sel = 0,
+        "G" | "End" => e.git.cmp.sel = std.num.max(n, 1) - 1,
+        "C-d" => e.git.cmp.sel = std.num.min(i + 10, std.num.max(n, 1) - 1),
+        "C-u" => e.git.cmp.sel = i - std.num.min(i, 10),
+        "m" => { e.compare_mark(i); return },
+        "Enter" | "l" | "Right" => {
+            if i >= c.files.len() { if i < n { let x = c.commits[i - c.files.len()].clone(); e.git_open_show(x) }; return }
+            e.compare_go(i)
+            e.git.cmp.list = false
+            return
+        },
+        _ => if is_escape(k) || k == "q" || k == "h" { e.git.cmp.list = false; return },
+    }
+    // The changes follow the list.
+    if e.git.cmp.sel != i && e.git.cmp.sel < e.git.cmp.files.len() { let to = e.git.cmp.sel; e.compare_go(to) }
+}
+
+/// Opens the file the cursor is in, at its line.
+fn Editor.compare_enter(mut e: Editor, r: u64) needs { std.sys.Fs } {
+    let c: view Compare = e.git.cmp
+    if c.files.is_empty() { return }
+    let f = c.files[c.file_at(r)].clone()
+    if f.sign == "−" { e.say("The file is deleted here", Tone.Plain); return }
+    // Above the changes the first one counts.
+    let i = r
+    if c.rows[i].side is .File || c.rows[i].side is .Head { while i + 1 < c.rows.len() && !is_change(c.rows[i]) && !(c.rows[i + 1].side is .File) { i += 1 } }
+    let line = c.rows[i].b
+    if c.rows[i].side is .File || c.rows[i].side is .Note { line = 0 }
+    if !c.here(e.git.oid) { e.git.cmp.going = .Some((Commit { id: c.ends[1].clone(), path: f.path.clone() }, line)); return }
+    e.leave_mark()
+    e.git_go(e.git_file(f.path), .Some(line))
+    if !e.git_on() && e.msg.is_empty() { e.say("${e.keys_for("git_compare")} goes back to the comparison", Tone.Plain) }
+}
+
+fn Editor.compare_land(mut e: Editor, line: u64) {
+    e.go(Pos { r: line, c: 0 })
+    e.clamp()
+    e.to_text_start()
+    e.set_want()
+    e.bufs[e.at].top = line - std.num.min(line, e.view_h / 2)
+}
+
+// --- Picking the branches ---
+
+/// Opens the list of branches: for what the changes go into, or else for where they come from.
+fn Editor.compare_pick(mut e: Editor, into: bool) needs { std.sys.Fs } {
+    e.git.cmp.into = into
+    e.git.cmp.all.clear()
+    e.git.cmp.peek_for = ""
+    e.git_ask("compare branches", ["for-each-ref", "--sort=-committerdate", BRANCH_FORMAT, "refs/heads", "refs/remotes"], Then.All)
+    e.open_over(Kind.Compare)
+}
+
+fn Editor.find_compared(e: Editor, q: str) -> Vec<Item> {
+    let c: view Compare = e.git.cmp
+    let list: Vec<Branch> = []
+    let names: Vec<str> = []
+    for b in c.all {
+        // Nothing differs from itself.
+        if (if c.into { if c.tip.is_empty() { b.here } else { b.full() == c.tip } } else { b.full() == c.base }) { continue }
+        names.push(b.name.clone())
+        list.push(b.clone())
+    }
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for i in rank(mut m, q, names) {
+        let b: view Branch = list[i]
+        let cmd = if c.into { Cmd.Compare { base: b.full(), tip: c.tip.clone() } } else { Cmd.Compare { base: c.base.clone(), tip: b.full() } }
+        out.push(Item { title: b.name.clone(), note: if b.here { "you are here" } else if b.far { "on the server" } else { "" }, keys: ago(e.now, b.when), pos: matched(mut m, q, b.name), cmd })
+    }
+    out
+}
+
+fn Editor.compare_from(e: Editor) -> str {
+    let c: view Compare = e.git.cmp
+    if !c.tip.is_empty() { ref_label(c.tip) } else if e.git.loose || e.git.branch.is_empty() { short_id(e.git.oid) } else { e.git.branch.clone() }
+}
+
+fn Editor.compare_pick_title(e: Editor) -> (str, str) {
+    if e.git.cmp.into { ("Compare ${e.compare_from()} with", "") } else { ("Compare branches", "into ${ref_label(e.git.cmp.base)}") }
+}
+
+/// The files that the marked branch changed, beside the list.
+fn draw_compare_peek(mut g: terminal.Grid, e: Editor, o: Over, area: Box, t: Theme) {
+    fill(mut g, area.x, area.y, area.w, area.h, t.base)
+    if o.sel >= o.items.len() { return }
+    let .Compare { base, tip } = o.items[o.sel].cmd else { return }
+    let c: view Compare = e.git.cmp
+    let end = area.x + area.w - 1
+    let l = Line { y: area.y + 1, end, bg: t.base }
+    if area.h < 4 { return }
+    let from = if tip.is_empty() { e.compare_from() } else { ref_label(tip) }
+    let _ = put(mut g, l, area.x + 2, shorten("$from into ${ref_label(base)}", area.w - 3), t.of(Ink.Text), Face.Bold)
+    let l = Line { y: area.y + 2, end, bg: t.base }
+    if c.peek_for != "$base...${if tip.is_empty() { "HEAD" } else { tip }}" { let _ = put(mut g, l, area.x + 2, "Looking…", t.of(Ink.Dim)); return }
+    if !c.peek_why.is_empty() { let _ = put(mut g, l, area.x + 2, shorten(c.peek_why, area.w - 3), t.of(Ink.Red)); return }
+    if c.peek.is_empty() { let _ = put(mut g, l, area.x + 2, "It changes nothing", t.of(Ink.Dim)); return }
+    let (add, del) = sum_of(c.peek)
+    draw_sums(mut g, l, put(mut g, l, area.x + 2, count_files(c.peek.len()), t.of(Ink.Dim)) + 2, add, del, t)
+    for i in 0..std.num.min(c.peek.len(), area.h - 4) {
+        let l = Line { y: area.y + 4 + i, end, bg: t.base }
+        if i + 5 == area.h && i + 1 < c.peek.len() { let _ = put(mut g, l, area.x + 4, "and ${c.peek.len() - i} more", t.of(Ink.Dim)); break }
+        draw_touched(mut g, l, area.x + 2, c.peek[i], false, false, t)
+    }
+}
+
+// --- How it looks ---
+
+fn sum_of(files: Vec<Differing>) -> (u64, u64) {
+    let (add, del) = (0u64, 0u64)
+    for f in files { add += f.add; del += f.del }
+    (add, del)
+}
+
+fn draw_sums(mut g: terminal.Grid, l: Line, x0: u64, add: u64, del: u64, t: Theme) {
+    let x = x0
+    if add > 0 { x = put(mut g, l, x, "+$add", t.of(Ink.Green)) + 1 }
+    if del > 0 { let _ = put(mut g, l, x, "−$del", t.of(Ink.Red)) }
+}
+
+fn sums_width(f: Differing) -> u64 { (if f.add > 0 { "+${f.add}".str_width() } else { 0 }) + (if f.del > 0 { "−${f.del}".str_width() } else { 0 }) + (if f.add > 0 && f.del > 0 { 1 } else { 0 }) }
+
+/// A file in a list: its sign, its name, its folder, and how much changed at the end of the line.
+fn draw_touched(mut g: terminal.Grid, l: Line, x0: u64, f: Differing, seen: bool, me: bool, t: Theme) {
+    let at = l.end - std.num.min(l.end, sums_width(f) + 1)
+    if seen { let _ = put(mut g, l, at, "${if f.add > 0 { "+${f.add} " } else { "" }}${if f.del > 0 { "−${f.del}" } else { "" }}", t.of(Ink.Dim)) } else { draw_sums(mut g, l, at, f.add, f.del, t) }
+    let l = Line { y: l.y, end: std.num.max(at, 1) - 1, bg: l.bg }
+    let ink = if seen { Ink.Dim } else { match f.sign { "+" => Ink.Green, "−" | "!" => Ink.Red, "→" => Ink.Sky, _ => Ink.Yellow } }
+    let x = put(mut g, l, x0, if seen { "✓" } else { f.sign }, t.of(ink), Face.Bold) + 1
+    x = put(mut g, l, x, shorten(name_of(f.path), l.end - std.num.min(l.end, x)), t.of(if seen { Ink.Dim } else { Ink.Text }), if me { Face.Bold } else { Face.Plain }) + 1
+    let dir = dir_of(f.path)
+    if !dir.is_empty() && x + 2 < l.end { let _ = put(mut g, l, x, shorten("$dir/", l.end - x), t.of(if me { Ink.Sub } else { Ink.Dim })) }
+}
+
+fn Editor.compare_title(e: Editor) -> (str, str) {
+    let c: view Compare = e.git.cmp
+    if c.base.is_empty() { return ("Compare branches", "") }
+    let (add, del) = sum_of(c.files)
+    let n = c.commits.len()
+    ("${e.compare_from()}${if c.open { " and what is not committed" } else { "" }} into ${ref_label(c.base)}",
+        if c.have.is_empty() { "" } else { "${if c.log_for.is_empty() { "" } else if n == 1 { "1 commit" } else if n >= 500 { "500+ commits" } else { "$n commits" }}${if add > 0 { "  +$add" } else { "" }}${if del > 0 { "  −$del" } else { "" }}" })
+}
+
+/// The open files of this branch that the comparison leaves out: how many, and one of them.
+fn Editor.compare_left_out(e: Editor) -> (u64, str) {
+    let n: u64 = 0
+    let one = ""
+    if !e.git.cmp.here(e.git.oid) { return (0, "") }
+    for x in e.git.entries { if x.x != "?" { n += 1; one = x.path.clone() } }
+    (n, one)
+}
+
+/// How wide the list is in a screen of `w` cells. In two columns it only shows while it has the keys.
+fn Compare.list_w(c: Compare, w: u64) -> u64 {
+    if !c.list && (w < 100 || (c.columns && w < 180)) { return 0 }
+    if w < 80 { w } else { std.num.min(42, w * 2 / 5) }
+}
+
+/// A click in the screen of the comparison, `y` rows below its title.
+fn Editor.compare_click(mut e: Editor, x: u64, y: u64, w: u64) {
+    if e.git.cmp.rows.is_empty() { return }
+    if x < e.git.cmp.list_w(w) {
+        let i = e.git.cmp.list_top + y
+        let nf = e.git.cmp.files.len()
+        if i > 0 && i <= nf { e.git.cmp.sel = i - 1; e.compare_go(i - 1) }
+        else if i > nf + 2 && i < nf + 3 + e.git.cmp.commits.len() { e.git.cmp.sel = i - 3; e.git.cmp.list = true }
+        return
+    }
+    e.git.cmp.list = false
+    let c: view Compare = e.git.cmp
+    // The first row is the name of the file, which is a row of its own only at the file's start.
+    let (a, b) = c.lines[std.num.min(c.top, c.lines.len() - 1)]
+    let own = c.rows[if a == FAR { b } else { a }].side is .File
+    let to = if y == 0 { c.top } else if own { c.top + y } else { c.top + y - 1 }
+    if to < c.lines.len() { e.git.cmp.cur = to }
+}
+
+fn draw_compare(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) {
+    if e.git.cmp.rows.is_empty() {
+        let why = if e.git.cmp.have.is_empty() && e.git.cmp.why.is_empty() { "Looking…" } else { e.git.cmp.why.clone() }
+        let _ = put(mut g, Line { y: area.y + 1, end: area.x + area.w, bg: t.mantle }, area.x + 2, shorten(why, area.w - 3), t.of(Ink.Dim))
+        let (n, one) = e.compare_left_out()
+        if n > 0 && !e.git.cmp.open && area.h > 3 { let _ = put(mut g, Line { y: area.y + 3, end: area.x + area.w, bg: t.mantle }, area.x + 2, "${if n == 1 { "${name_of(one)} is" } else { "$n files are" }} not committed. u adds ${if n == 1 { "it" } else { "them" }}", t.of(Ink.Yellow)) }
+        return
+    }
+    let lw = e.git.cmp.list_w(area.w)
+    if lw > 0 { draw_compare_list(mut g, mut e, Box.at(area.x, area.y, lw, area.h), hue, t) }
+    if lw < area.w { draw_compared(mut g, mut e, Box.at(area.x + lw, area.y, area.w - lw, area.h), t) }
+}
+
+fn draw_compare_list(mut g: terminal.Grid, mut e: Editor, area: Box, hue: u32, t: Theme) {
+    let (left, one) = e.compare_left_out()
+    let h = area.h - (if left > 0 && area.h > 8 { 3 } else { 0 })
+    let live = e.git.cmp.list
+    let sel = if live { e.git.cmp.sel } else { e.git.cmp.file_at(e.git.cmp.row() ?? 0) }
+    let nf = e.git.cmp.files.len()
+    let n = nf + 3 + e.git.cmp.commits.len()
+    let at = if sel < nf { sel + 1 } else { sel + 3 }
+    if at < e.git.cmp.list_top + 1 { e.git.cmp.list_top = at - 1 }
+    if at >= e.git.cmp.list_top + h { e.git.cmp.list_top = at + 1 - h }
+    e.git.cmp.list_top = std.num.min(e.git.cmp.list_top, n - std.num.min(n, h))
+    let c: view Compare = e.git.cmp
+    for k in 0..h {
+        let i = c.list_top + k
+        if i >= n { break }
+        let me = i == at
+        let bg = if !me { t.mantle } else if live { mix(t.mantle, hue, 24) } else { t.surf0 }
+        let l = Line { y: area.y + k, end: area.x + area.w - 1, bg }
+        if me { fill(mut g, area.x, l.y, area.w, 1, bg) }
+        if i == 0 {
+            let _ = put(mut g, l, put(mut g, l, area.x + 1, "Files", t.of(Ink.Text), Face.Bold) + 1, "$nf", t.of(Ink.Dim))
+            let done: u64 = 0
+            for j in 0..nf { if c.is_seen(j) { done += 1 } }
+            let note = "$done of $nf seen"
+            if done > 0 { let _ = put(mut g, l, l.end - note.len(), note, t.of(if done == nf { Ink.Green } else { Ink.Dim })) }
+        }
+        else if i <= nf { draw_touched(mut g, l, area.x + 1, c.files[i - 1], c.is_seen(i - 1), me, t) }
+        else if i == nf + 2 { let _ = put(mut g, l, put(mut g, l, area.x + 1, "Commits", t.of(Ink.Text), Face.Bold) + 1, "${c.commits.len()}", t.of(Ink.Dim)) }
+        else if i > nf + 2 { let _ = put(mut g, l, area.x + 1, shorten(c.commits[i - nf - 3].title, area.w - 2), t.of(if me { Ink.Text } else { Ink.Sub })) }
+    }
+    if h == area.h { return }
+    let it = if left == 1 { "it" } else { "them" }
+    let _ = put(mut g, Line { y: area.y + h + 1, end: area.x + area.w - 1, bg: t.mantle }, area.x + 1, shorten("${if left == 1 { "${name_of(one)} is" } else { "$left files are" }} not committed", area.w - 2), t.of(Ink.Yellow))
+    let _ = put(mut g, Line { y: area.y + h + 2, end: area.x + area.w - 1, bg: t.mantle }, area.x + 1, if c.open { "and in here. u leaves $it out" } else { "and not in here. u adds $it" }, t.of(Ink.Dim))
+}
+
+/// The line above a file's changes.
+fn draw_compare_file(mut g: terminal.Grid, c: Compare, k: u64, area: Box, y: u64, me: bool, t: Theme) {
+    let f: view Differing = c.files[k]
+    let bg = if me { mix(t.surf0, t.of(Ink.Text), 16) } else { t.surf0 }
+    fill(mut g, area.x, y, area.w, 1, bg)
+    let l = Line { y, end: area.x + area.w - 1, bg }
+    let at = l.end - std.num.min(l.end, sums_width(f))
+    draw_sums(mut g, l, at, f.add, f.del, t)
+    let l = Line { y, end: at - std.num.min(at, 1), bg }
+    let x = put(mut g, l, area.x + 1, shorten_front(f.path, l.end - std.num.min(l.end, area.x + 1)), t.of(Ink.Text), Face.Bold) + 2
+    let (note, ink) = match f.sign { "+" => ("new", Ink.Green), "−" => ("deleted", Ink.Red), "→" => ("was ${f.from}", Ink.Sky), "!" => ("both sides changed it", Ink.Red), _ => ("", Ink.Dim) }
+    if !note.is_empty() && x + 3 < l.end { x = put(mut g, l, x, shorten(note, l.end - x), t.of(ink)) + 2 }
+    if c.is_seen(k) && x + 6 < l.end { let _ = put(mut g, l, x, "✓ seen", t.of(Ink.Dim)) }
+}
+
+fn draw_compared(mut g: terminal.Grid, mut e: Editor, area: Box, t: Theme) {
+    fill(mut g, area.x, area.y, area.w, area.h, t.base)
+    if area.h < 2 { return }
+    // The name of the file always stays in the first line.
+    let h = area.h - 1
+    let n = e.git.cmp.lines.len()
+    let cur = e.git.cmp.cur
+    let near = std.num.min(3, (h - 1) / 2)
+    let top = std.num.min(e.git.cmp.top, n - std.num.min(n, h))
+    // Above the cursor nothing of the file before has to show.
+    let start = e.git.cmp.line_of(e.git.cmp.files[e.git.cmp.file_at(e.git.cmp.row() ?? 0)].row)
+    let over = std.num.min(near, cur - std.num.min(cur, start))
+    if cur < top + over { top = cur - over }
+    if cur + near >= top + h { top = std.num.min(cur + near + 1, n) - std.num.min(h, std.num.min(cur + near + 1, n)) }
+    e.git.cmp.top = top
+    let c: view Compare = e.git.cmp
+    let high: u64 = 1
+    let first = c.lines[top].0
+    if first == FAR { first = c.lines[top].1 }
+    let from = if c.rows[first].side is .File { top + 1 } else { top }
+    for i in from..std.num.min(from + h, n) { let (a, b) = c.lines[i]; for r in [a, b] { if r != FAR { high = std.num.max(high, std.num.max(c.rows[r].a, c.rows[r].b) + 1) } } }
+    let digits = std.num.max(digits_of(high), 3)
+    draw_compare_file(mut g, c, c.file_at(first), area, area.y, cur == top && from > top, t)
+    let half = (area.w - 1) / 2
+    for k in 0..h {
+        let i = from + k
+        if i >= n { break }
+        let y = area.y + 1 + k
+        let me = i == cur && !c.list
+        let (a, b) = c.lines[i]
+        let r = if b == FAR { a } else { b }
+        let x: view Row = c.rows[r]
+        if x.side is .File { draw_compare_file(mut g, c, c.file_at(r), area, y, me, t); continue }
+        if x.side is .Head || x.side is .Note {
+            let bg = if x.side is .Head { mix(t.base, t.surf0, 50) } else { t.base }
+            if me { bg = mix(bg, t.of(Ink.Text), 12) }
+            fill(mut g, area.x, y, area.w, 1, bg)
+            let l = Line { y, end: area.x + area.w - 1, bg }
+            let at = if x.side is .Head { put(mut g, l, area.x + 1, "line ${x.b + 1}", t.of(Ink.Dim)) + 2 } else { area.x + 2 }
+            if at + 2 < l.end { let _ = put(mut g, l, at, shorten(x.text, l.end - at), t.of(Ink.Dim)) }
+            continue
+        }
+        if !c.columns { draw_side(mut g, e.langs, area, y, x, x.side is .Old, digits, true, c.left, me, t); continue }
+        if a == FAR { draw_gap(mut g, Box.at(area.x, y, half, 1), t) } else { draw_side(mut g, e.langs, Box.at(area.x, y, half, 1), y, c.rows[a], true, digits, false, c.left, me, t) }
+        let _ = put(mut g, Line { y, end: area.x + half + 1, bg: t.base }, area.x + half, "│", t.surf1)
+        let right = Box.at(area.x + half + 1, y, area.w - half - 1, 1)
+        if b == FAR { draw_gap(mut g, right, t) } else { draw_side(mut g, e.langs, right, y, c.rows[b], false, digits, false, c.left, me, t) }
+    }
+}
+
+/// Where the other side has lines that this one does not.
+fn draw_gap(mut g: terminal.Grid, area: Box, t: Theme) {
+    let _ = put(mut g, Line { y: area.y, end: area.x + area.w, bg: t.mantle }, area.x, std.text.repeat("╱", area.w), t.surf0)
+}
+
+/// A line of one side. `old` says whose number it gets.
+fn draw_side(mut g: terminal.Grid, x: Langs, area: Box, y: u64, r: Row, old: bool, digits: u64, signs: bool, left: u64, me: bool, t: Theme) {
+    let ink = match r.side { .Old => Ink.Red, .New => Ink.Green, _ => Ink.Dim }
+    let bg = if is_change(r) { mix(t.base, t.of(ink), 14) } else { t.base }
+    if me { bg = mix(bg, t.of(Ink.Text), 12) }
+    fill(mut g, area.x, y, area.w, 1, bg)
+    let l = Line { y, end: area.x + area.w, bg }
+    let n = "${(if old { r.a } else { r.b }) + 1}"
+    let _ = put(mut g, l, area.x + 1 + digits - std.num.min(digits, n.len()), n, t.of(if me { Ink.Pink } else { ink }), if me { Face.Bold } else { Face.Plain })
+    let at = area.x + digits + 2
+    if signs { at = put(mut g, l, at, match r.side { .Old => "−", .New => "+", _ => " " }, t.of(ink), Face.Bold) + 1 }
+    draw_code(mut g, x, l, at, r, mix(bg, t.of(ink), 28), t, left)
+}
