@@ -106,7 +106,7 @@ test "the menu and the hints show the new keys" {
         assert e.hint_for("Ctrl f") == "find" && e.hint_for("/") == "" && e.hint_for("Ctrl p") == "commands"
         e.key(" ")
         assert e.hint_for("x") == "more" && e.hint_for("e") == "find file" && e.hint_for("/") == "" && e.hint_for("!") == ""
-        assert e.hint_info().groups == 3
+        assert e.hint_info().groups == 4
         e.key("x")
         assert e.ask == Ask.Menu && e.hint_for("g") == "search in files" && e.hint_info().title == "Space x"
         e.press_all("<BS>xg")

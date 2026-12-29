@@ -24,6 +24,29 @@ test "copying goes to the clipboard, deleting does not" {
     }
 }
 
+test "the path of the file, also with the line" {
+    provide { std.sys.MemFs } {
+        let e = after("a\nb\nc", "j")
+        press(mut e, " yp")
+        std.test.assert_eq_str("path", e.clip.out.clone() ?? "-", "x.json")
+        press(mut e, " yl")
+        std.test.assert_eq_str("path and line", e.clip.out.clone() ?? "-", "x.json:2")
+        std.test.assert_eq_str("message", e.msg, "x.json:2 copied")
+        press(mut e, "p")
+        std.test.assert_eq_str("pasted", text_now(e), "a\nbx.json:2\nc")
+        press(mut e, "Vj yl<Esc>")
+        std.test.assert_eq_str("with a selection", e.clip.out.clone() ?? "-", "x.json:3")
+        // Asked for by name, so it leaves Venule although `y` stays in it.
+        e.set.clipboard = false
+        e.clip.out = .None
+        press(mut e, " yp")
+        std.test.assert_eq_str("clipboard off", e.clip.out.clone() ?? "-", "x.json")
+        let new = Editor.new(Buffer.from_text("", ""))
+        press(mut new, " yl")
+        assert new.clip.out is .None && new.msg == "This file has no name yet"
+    }
+}
+
 test "p pastes what is newest" {
     provide { std.sys.MemFs } {
         let e = after("a", "")

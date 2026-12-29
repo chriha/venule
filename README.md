@@ -52,6 +52,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `Space 1` to `Space 9`, `Space f i` | go to a pinned file, pin this one |
 | `Space f` then `f b p n s a x` | files: find, list the open ones, previous, next, save, save all, close |
 | `Space a` then `f` | actions for the text under the cursor: format JSON or TOML, also in a Markdown code block, or the file if a plugin or a language server can |
+| `Space y p`, `Space y l` | copy the path of the file, or the path with the line: `src/main.rs:42` |
 | `]d [d`, `K`, `Space d` | next and previous problem, its whole message, all problems in the open files |
 | `K`, `gd`, `gr`, `Space l` | with a language server: documentation, definition, uses, and more in the menu |
 | `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |

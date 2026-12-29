@@ -35,6 +35,17 @@ fn Editor.share(mut e: Editor) {
     e.clip.out = .Some(if e.reg_line { "${e.reg}\n" } else { e.reg.clone() })
 }
 
+/// Copies the path as the status line shows it, with `line` as `path:42`, which `ven` opens again.
+/// It is meant for other programs, so it goes to the clipboard even if `y` does not.
+fn Editor.copy_path(mut e: Editor, line: bool) {
+    let b: view Buffer = e.bufs[e.at]
+    if b.path.is_empty() { e.say("This file has no name yet", Tone.Plain); return }
+    let text = if line { "${b.path}:${b.cur.r + 1}" } else { b.path.clone() }
+    e.yank(text.clone(), false)
+    e.clip.out = .Some(text.clone())
+    e.say("$text copied", Tone.Plain)
+}
+
 /// Whether key `k` is about to paste, so that the clipboard has to be read before it.
 pub fn Editor.wants_clip(e: Editor, key: str) -> bool {
     if !e.set.clipboard || e.mode == Mode.Insert || e.tree.on || e.shell.on || e.review is .Some(_) || e.live_on() { return false }
