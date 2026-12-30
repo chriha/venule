@@ -58,6 +58,11 @@ pub struct Buffer {
     pub kept: Option<i64> = .None,
     pub seen: Option<i64> = .None,
     pub gone: u64 = 0,
+    /// Whether anyone looked for lost changes to this file, the copy of the unsaved text on disk,
+    /// and the state that is in it (`recover.blood`).
+    pub looked: bool = false,
+    pub copy: str = "",
+    pub copied: u64 = FAR,
     /// Highlighter state at the start of each line, known up to its length.
     pub states: Vec<u32> = [],
     /// What is wrong with the text, from the top, for its state `checked` (see `Buffer.check`).

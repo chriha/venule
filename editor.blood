@@ -115,6 +115,11 @@ pub struct Editor {
     pub asking: Option<Question> = .None,
     /// The open question whether to save before closing something, or to load files again.
     pub parting: Parting = Parting.No,
+    /// The copies of unsaved text, the lost ones the open question is about, and whether to look
+    /// for all that were lost in this folder.
+    pub copies: Copies = Copies {},
+    pub lost: Vec<Lost> = [],
+    pub lost_here: bool = false,
     /// Someone came back to the terminal, and the files were not compared with the disk since.
     pub back: bool = false,
     pub to_ask: Vec<Question> = [],

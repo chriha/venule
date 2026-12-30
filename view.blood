@@ -128,6 +128,7 @@ fn Editor.plain_hints(e: Editor) -> Hints {
         let mixed = e.reload_mixed()
         return Hints { items: if mixed { [("Enter", "load all"), ("s", "skip those with unsaved changes"), ("n", "keep what is here")] } else { [("Enter", "load again"), ("n", "keep what is here")] } }
     }
+    if e.parting == Parting.Lost { return Hints { items: [("Enter", "bring back"), ("D", "delete"), ("Esc", "ask again next time")] } }
     if e.parting != Parting.No { return Hints { items: [("Enter", "save"), ("n", "do not save"), ("Esc", "go back")] } }
     if e.over is .Some(o) {
         return match o.kind {
