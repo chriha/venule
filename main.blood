@@ -36,6 +36,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     let trouble = e.msg.clone()
     e.state = state_dir(std.sys.Env.var("XDG_STATE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     e.load_pins()
+    e.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     let line: u64 = 0
     let folder = ""
     let both = false
@@ -56,7 +57,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     if line > 0 { e.run(Cmd.Line { n: line }) }
     if e.bufs[0].path.is_empty() {
         // Nothing to edit yet, so start with finding something.
-        if e.root.is_empty() { e.keeps = e.set.sessions; if !e.keeps || !e.reopen() { e.run(Cmd.Files) }; if !trouble.is_empty() { e.say(trouble, Tone.Bad) } } else { e.tree.at = "${e.root}/"; e.open_tree() }
+        if e.root.is_empty() { e.keeps = e.set.sessions; let back = e.keeps && e.reopen(); e.lost_here = true; if !e.look_for_lost() && !back { e.run(Cmd.Files) }; if !trouble.is_empty() { e.say(trouble, Tone.Bad) } } else { e.tree.at = "${e.root}/"; e.open_tree() }
     }
     let h = terminal.Host.open_options(terminal.HostOptions { mouse: true, kitty: true, probes: true, inline: 0 })
     if !h.is_tty() {
@@ -65,6 +66,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
         return 1
     }
     let (h, e) = run_screen(move h, move e)
+    e.end_copies()
     e.save_session()
     let _ = h.write(std.bytes.of_str("\u{1b}]112\u{7}").view_of())
     h.set_cursor_shape(terminal.CursorShape.Default)
@@ -117,6 +119,7 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             if !e.tasks.is_empty() { dirty = start_work(mut work, mut e) || dirty }
             if e.backs.is_empty() || !e.at_rest() { break }
         }
+        dirty = e.look_for_lost() || dirty
         while e.to_start() is .Some(id) { start_job(mut jobs, mut e, id); dirty = true }
         let osc = clip.tend(mut e)
         if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
@@ -189,6 +192,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if !e.backs.is_empty() && e.at_rest() { until = 1 }
         let looks = here && e.bufs.any({ b => !b.path.is_empty() })
         if looks && (until == 0 || look < until) { until = look }
+        let told = e.copies.told
+        let copy = e.keep_copies(std.perf.now_ns())
+        if copy != 0 && (until == 0 || copy < until) { until = copy }
+        if told != e.copies.told { dirty = true; until = 1 }
         // The search goes on right after a look at the keys.
         if e.grep.busy { until = 1 }
         let buf: [u8; 4096] = [0u8; 4096]

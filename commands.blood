@@ -423,9 +423,10 @@ fn Editor.close(mut e: Editor, force: bool) {
 // --- Unsaved changes ---
 
 /// What waits for the answer whether to save first: closing the file on screen, or the editor.
-/// `Reload` is the question whether to load files again that changed on disk (`disk.blood`).
+/// `Reload` is the question whether to load files again that changed on disk (`disk.blood`), and
+/// `Lost` whether to bring back changes that were never saved (`recover.blood`).
 @derive(Copy, Eq, Show)
-pub enum Parting { No, File, Quit, Reload }
+pub enum Parting { No, File, Quit, Reload, Lost }
 
 fn Editor.part(mut e: Editor, what: Parting) {
     if e.git_on() { e.git_close() }
@@ -449,6 +450,7 @@ fn Editor.unsaved(e: Editor) -> Vec<u64> {
 
 fn Editor.parting_key(mut e: Editor, k: str) needs { std.sys.Fs } {
     if e.parting == Parting.Reload { e.reload_key(k); return }
+    if e.parting == Parting.Lost { e.lost_key(k); return }
     let what = e.parting
     let save = k == "Enter" || k == "y"
     if !save && k != "n" { if is_escape(k) || k == "q" { e.parting = Parting.No }; return }
@@ -461,6 +463,14 @@ fn Editor.parting_key(mut e: Editor, k: str) needs { std.sys.Fs } {
 
 fn Editor.parting_rows(e: Editor, w: u64) -> Vec<(str, Ink)> {
     let out: Vec<(str, Ink)> = []
+    if e.parting == Parting.Lost {
+        for i in 0..e.lost.len() {
+            if i == 9 && e.lost.len() > 10 { out.push(("and ${e.lost.len() - 9} more", Ink.Sub)); break }
+            // The newest first.
+            out.push(e.lost_row(e.lost[e.lost.len() - 1 - i], w))
+        }
+        return out
+    }
     let list = e.unsaved()
     for j in list {
         if out.len() == 9 && list.len() > 10 { out.push(("and ${list.len() - 9} more", Ink.Sub)); break }
@@ -471,6 +481,7 @@ fn Editor.parting_rows(e: Editor, w: u64) -> Vec<(str, Ink)> {
 }
 
 fn Editor.parting_title(e: Editor) -> str {
+    if e.parting == Parting.Lost { return e.lost_title() }
     let n = e.unsaved().len()
     if e.parting == Parting.Reload { return if n == 1 { "This file changed on disk. Load it again?" } else { "These $n files changed on disk. Load them again?" } }
     "Save ${if n == 1 { "this file" } else { "these $n files" }} before ${if e.parting == Parting.File { "closing it" } else { "quitting" }}?"

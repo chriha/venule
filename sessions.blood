@@ -167,5 +167,5 @@ fn put_pane(p: KeptPane, at: Vec<Option<u64>>, mut next: u64, mut leaves: Vec<(u
 
 /// `Space f r`: from now on this editor also writes what is open when it closes.
 pub fn Editor.reopen_here(mut e: Editor) needs { std.sys.Fs } {
-    if e.reopen() { e.keeps = true } else { e.say("Nothing is known from an earlier time in this folder", Tone.Plain) }
+    e.lost_here = true; if e.reopen() { e.keeps = true } else { e.say("Nothing is known from an earlier time in this folder", Tone.Plain) }
 }

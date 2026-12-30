@@ -19,6 +19,8 @@ pub struct Settings {
     pub pairs: bool = true,
     /// Opening the editor without a file brings back what was open in the folder.
     pub sessions: bool = true,
+    /// Copies of unsaved changes are kept for the case of a crash.
+    pub unsaved: bool = true,
     /// Keys that leave insert mode when typed quickly, as Esc does. Empty for none.
     pub leave: str = "jj",
     /// Shortcuts under `[keys]`.
@@ -54,6 +56,9 @@ auto_close = true
 
 # ven without a file name opens what was open here the last time
 sessions = true
+
+# copies of unsaved changes, to bring them back after a crash
+keep_unsaved = true
 
 # typed quickly in insert mode, these keys work like Esc; \"\" turns it off
 leave_insert = \"jj\"
@@ -97,6 +102,7 @@ pub fn read_settings(text: str) -> (Settings, str) {
                 "clipboard" => if x.value is .Bool(v) { s.clipboard = v; "" } else { "true or false" },
                 "auto_close" => if x.value is .Bool(v) { s.pairs = v; "" } else { "true or false" },
                 "sessions" => if x.value is .Bool(v) { s.sessions = v; "" } else { "true or false" },
+                "keep_unsaved" => if x.value is .Bool(v) { s.unsaved = v; "" } else { "true or false" },
                 "leave_insert" => if word != "?" && (word.is_empty() || next_char(word, 0) < word.len()) && !word.contains(" ") { s.leave = word; "" } else { "at least two characters, or empty" },
                 "marketplaces" => {
                     let names: Vec<str> = []

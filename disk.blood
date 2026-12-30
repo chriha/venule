@@ -46,6 +46,19 @@ pub fn Editor.look_at_disk(mut e: Editor, now: i64) -> bool needs { std.sys.Fs }
     news || ask
 }
 
+/// Puts `text` in place of all there is, as one step.
+fn Buffer.replace_text(mut b: Buffer, text: str) {
+    let new = Buffer.from_text(b.path, text)
+    let n = b.lines.len()
+    if new.lines.len() != n || b.to_text() != text {
+        b.begin()
+        b.splice(0, n, new.lines.clone())
+    }
+    b.crlf = new.crlf
+    b.final_newline = new.final_newline
+    b.empty = new.empty
+}
+
 /// Reads file `i` again. What was there before is one `u` away. False if it cannot be read.
 fn Editor.reread(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
     let path = e.bufs[i].path.clone()
@@ -53,16 +66,8 @@ fn Editor.reread(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
     if now is .None { return false }
     let read: Option<str> = try std.sys.Fs.read_text(path)
     let .Some(text) = move read else { return false }
-    let new = Buffer.from_text(path, text)
     let cur = e.bufs[i].cur
-    let n = e.bufs[i].lines.len()
-    if new.lines.len() != n || e.bufs[i].to_text() != text {
-        e.bufs[i].begin()
-        e.bufs[i].splice(0, n, new.lines.clone())
-    }
-    e.bufs[i].crlf = new.crlf
-    e.bufs[i].final_newline = new.final_newline
-    e.bufs[i].empty = new.empty
+    e.bufs[i].replace_text(text)
     e.bufs[i].cur = cur
     e.bufs[i].clamp(false)
     e.bufs[i].stamp = now

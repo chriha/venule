@@ -98,6 +98,14 @@ When another program changes a file you have open, Venule asks whether to load i
 
 Venule looks every two seconds, and at once when you come back to its window. It waits with the question until you are in normal mode and your keys rest. After a no it asks again only when you come back to the window and the file has changed once more. Until then `:w` refuses to save over the other version, `:w!` does it anyway, and `:e!` loads the file.
 
+## Unsaved changes after a crash
+
+While you type, Venule keeps a copy of every text with unsaved changes, also of one without a name. If the terminal, the computer or Venule itself dies, it asks whether to bring them back: when you open the file again, or for everything from the folder when you start `ven` there without a file name.
+
+`Enter` brings them back, still unsaved, and `u` shows what is on disk. `D` deletes them, and `Esc` asks again the next time. If the file has changed since, the question says so.
+
+A copy is written when your keys rest for a second, and after four seconds of typing without a pause, so that is the most you can lose. With a huge file or a slow disk it can take longer. The copies are in `~/.local/state/venule/unsaved`, only you can read them, and they go away when you save, or close without saving. `keep_unsaved = false` turns this off.
+
 ## Panes
 
 `Ctrl w` works as in vim, and `Space w` opens the same keys as a menu.
@@ -233,6 +241,7 @@ key_hints = true            # the line of keys at the bottom, and the menu
 clipboard = true            # y and p use the system clipboard
 auto_close = true           # ( [ { and quotes bring the closing one along
 sessions = true             # ven without a file name opens what was open here
+keep_unsaved = true         # copies of unsaved changes, for after a crash
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 marketplaces = ["venule-editor"]    # whose plugins on GitHub the plugin panel offers
 ```
@@ -311,6 +320,7 @@ Macros.
 | `serve.blood` | starting language servers and moving bytes |
 | `folders.blood` | which folders may start programs |
 | `disk.blood` | files that another program changed |
+| `recover.blood` | copies of unsaved changes, and bringing them back after a crash |
 | `shell.blood` | shell commands and the panel with their output |
 | `procs.blood` | several shell commands at once, and the list of them |
 | `info.blood` | the panel with debug and system info |

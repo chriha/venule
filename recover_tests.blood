@@ -1,0 +1,220 @@
+/// Copies of unsaved text, and bringing them back.
+namespace venule
+
+const SEC: u64 = 1_000_000_000
+
+/// An editor that starts in the same folder, after the ones before it.
+fn starts(files: Vec<str>) -> Editor needs { std.sys.Fs } {
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.state = "/state"
+    // The file system of the tests has no working folder.
+    e.cwd = "/w"
+    e.now = 1000
+    for f in files { let _ = e.open(f) }
+    e.lost_here = files.is_empty()
+    e
+}
+
+fn put_there(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all(dir_of(path)); put_file(path, text) }
+
+fn asks(files: Vec<str>) -> bool needs { std.sys.Fs } { let e = starts(files); e.look_for_lost() }
+
+fn copies_there() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let all: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/state/unsaved")? } catch { std.sys.IoError { .. } => return out }
+    for x in all { if x.name.ends_with(".txt") { out.push("/state/unsaved/${x.name}") } }
+    out
+}
+
+/// What a crash leaves: the system lets go of the lock.
+fn crash(e: Editor) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove("/state/unsaved/${e.copies.id}.lock") }
+
+/// Types `keys` into `path` in an editor that then crashes.
+fn lose(path: str, keys: str, now: u64) needs { std.sys.Fs } {
+    let e = starts(if path.is_empty() { [] } else { [path.clone()] })
+    e.lost_here = false
+    e.now = now
+    typing(mut e, keys)
+    assert e.write_copies()
+    crash(e)
+}
+
+test "copies come after a pause and go when they are not needed" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\n")
+        let e = starts(["/x/a.txt"])
+        assert e.keep_copies(SEC) == 0 && !std.sys.Fs.exists("/state/unsaved")?
+        typing(mut e, "x")
+        e.clock = 10 * SEC
+        assert e.keep_copies(10 * SEC) == 11 * SEC && copies_there().is_empty()
+        // Someone who never pauses gets one too.
+        e.clock = 13 * SEC
+        assert e.keep_copies(13 * SEC) == 14 * SEC
+        assert e.keep_copies(14 * SEC) == 0 && copies_there().len() == 1
+        assert std.sys.Fs.read_text(copies_there()[0])?.ends_with("}\nne\n")
+        assert e.keep_copies(15 * SEC) == 0
+        // The next change goes into the same file.
+        typing(mut e, "x")
+        e.clock = 100 * SEC
+        assert e.keep_copies(100 * SEC) != 0
+        assert e.keep_copies(200 * SEC) == 0 && copies_there().len() == 1
+        assert std.sys.Fs.read_text(copies_there()[0])?.ends_with("}\ne\n")
+        typing(mut e, "uu")
+        assert e.keep_copies(201 * SEC) == 0 && copies_there().is_empty()
+        typing(mut e, "x")
+        assert e.write_copies() && copies_there().len() == 1
+        typing(mut e, ":w<Enter>")
+        assert e.keep_copies(202 * SEC) == 0 && copies_there().is_empty()
+        // A closed file, and leaving the editor on purpose.
+        typing(mut e, "x")
+        assert e.write_copies()
+        typing(mut e, ":bd!<Enter>")
+        assert e.keep_copies(203 * SEC) == 0 && copies_there().is_empty()
+        typing(mut e, "ihelloo<Esc>")
+        assert e.write_copies() && copies_there().len() == 1
+        typing(mut e, ":q!<Enter>")
+        e.end_copies()
+        assert e.quit && std.sys.Fs.list("/state/unsaved")?.is_empty()
+    }
+}
+
+test "none without a place for them or with the setting off" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\n")
+        let e = starts(["/x/a.txt"])
+        e.set = read_settings("keep_unsaved = false").0
+        typing(mut e, "x")
+        assert e.keep_copies(SEC) == 0 && e.write_copies() && copies_there().is_empty()
+        e.set.unsaved = true
+        assert e.write_copies() && copies_there().len() == 1
+        e.set.unsaved = false
+        assert e.keep_copies(SEC) == 0 && copies_there().is_empty()
+        e.set.unsaved = true
+        e.state = ""
+        assert e.keep_copies(SEC) == 0 && !e.look_for_lost()
+    }
+}
+
+test "brings back a file" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\ntwo\nthree\n")
+        lose("/x/a.txt", "jxA!<Esc>", 700)
+        // Not for another file.
+        put_there("/x/b.txt", "b\n")
+        let e = starts(["/x/b.txt"])
+        assert !e.look_for_lost()
+        typing(mut e, ":e /x/a.txt<Enter>")
+        assert e.look_for_lost() && e.parting == Parting.Lost
+        std.test.assert_eq_str("question", "${e.parting_title()} ${e.parting_rows(80)[0].0}", "Bring back these unsaved changes? /x/a.txt, 5 minutes ago")
+        let g = terminal.new_grid(70, 14)
+        draw(mut e, mut g)
+        // Keys typed ahead are no answer.
+        typing(mut e, "jdd")
+        assert e.parting == Parting.Lost
+        e.key("Enter")
+        assert e.parting == Parting.No && e.bufs[e.at].to_text() == "one\nwo!\nthree\n" && e.bufs[e.at].dirty() && e.bufs[e.at].cur == Pos { r: 1, c: 2 }
+        std.test.assert_eq_str("told", e.msg, "Brought back /x/a.txt, not saved yet. u shows what is on disk")
+        // The next crash finds them too, once.
+        assert copies_there().len() == 1 && !e.look_for_lost()
+        typing(mut e, "u")
+        assert e.bufs[e.at].to_text() == "one\ntwo\nthree\n"
+        typing(mut e, "<C-r>:w<Enter>")
+        assert std.sys.Fs.read_text("/x/a.txt")? == "one\nwo!\nthree\n"
+        let _ = e.keep_copies(SEC)
+        assert copies_there().is_empty()
+    }
+}
+
+test "leaves the copies of an editor that runs alone" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\n")
+        let first = starts(["/x/a.txt"])
+        typing(mut first, "x")
+        assert first.write_copies()
+        let second = starts(["/x/a.txt"])
+        assert !second.look_for_lost()
+        typing(mut second, "xx")
+        assert second.write_copies() && second.copies.id != first.copies.id && copies_there().len() == 2
+        // Both crash, and `u` goes from the newer text to the older one.
+        crash(first)
+        crash(second)
+        let e = starts(["/x/a.txt"])
+        assert e.look_for_lost() && e.lost.len() == 2
+        e.lost.sort_by({ x, y => if x.text.len() > y.text.len() { .Less } else if x.text.len() < y.text.len() { .Greater } else { .Equal } })
+        e.key("Enter")
+        assert e.bufs.len() == 1 && e.bufs[0].to_text() == "e\n" && copies_there().len() == 1
+        typing(mut e, "u")
+        assert e.bufs[0].to_text() == "ne\n"
+        typing(mut e, "u")
+        assert e.bufs[0].to_text() == "one\n" && !e.bufs[0].dirty()
+    }
+}
+
+test "without a file name it finds all from the folder" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\n")
+        lose("/x/a.txt", "x", 700)
+        lose("/x/new.txt", "ihi<Esc>", 800)
+        lose("", "i<Enter>a note<Esc>", 900)
+        let e = starts([])
+        assert e.look_for_lost() && e.lost.len() == 3
+        let rows: Vec<str> = []
+        for x in e.parting_rows(80) { rows.push(x.0.clone()) }
+        std.test.assert_eq_str("rows", std.text.join(rows, "; "), "no name yet: a note, 1 minute ago; /x/new.txt, 3 minutes ago; /x/a.txt, 5 minutes ago")
+        // Later: nothing is lost, and the editor starts as always.
+        e.key("Esc")
+        assert e.parting == Parting.No && e.over is .Some(_) && copies_there().len() == 3
+        let e = starts([])
+        assert e.look_for_lost()
+        e.key("Enter")
+        assert e.bufs.len() == 3 && e.bufs.all({ b => b.dirty() }) && !std.sys.Fs.exists("/x/new.txt")?
+        assert e.bufs[e.at].path.is_empty() && e.bufs[e.at].to_text() == "\na note\n" && copies_there().len() == 3
+        crash(e)
+        let e = starts([])
+        assert e.look_for_lost()
+        e.key("D")
+        assert e.parting == Parting.No && copies_there().is_empty() && !asks([])
+    }
+}
+
+test "a file that changed, one that was saved after all, and broken copies" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\n")
+        lose("/x/a.txt", "x", 700)
+        put_there("/x/a.txt", "ne\n")
+        assert !asks(["/x/a.txt"]) && copies_there().is_empty()
+        lose("/x/a.txt", "x", 700)
+        put_there("/x/a.txt", "other\n")
+        let e = starts(["/x/a.txt"])
+        assert e.look_for_lost()
+        e.lost[0].turned = true
+        assert e.parting_rows(80)[0].0 == "/x/a.txt, 5 minutes ago. The file has changed since"
+        e.key("Enter")
+        typing(mut e, "u")
+        assert e.bufs[0].to_text() == "other\n"
+        e.quit = true
+        e.end_copies()
+        for text in ["", "{", "{}\n", "[]\nx"] {
+            put_there("/state/unsaved/5-1.txt", text)
+            assert !asks(["/x/a.txt"])
+        }
+        assert short_path("/w", "/w/s/a") == "s/a" && short_path("/w", "/ww/a") == "/ww/a" && short_path("/", "/a") == "a" && short_path("/w", "") == ""
+    }
+}
+
+test "waits for normal mode, and keeps the text when the terminal goes away" {
+    provide { std.sys.MemFs } {
+        put_there("/x/a.txt", "one\r\ntwo")
+        let e = starts(["/x/a.txt"])
+        typing(mut e, "iné<Esc>")
+        e.end_copies()
+        crash(e)
+        let e = starts(["/x/a.txt"])
+        typing(mut e, "i")
+        assert !e.look_for_lost()
+        typing(mut e, "<Esc>")
+        assert e.look_for_lost()
+        e.key("Enter")
+        assert e.bufs[0].to_text() == "néone\r\ntwo"
+    }
+}
