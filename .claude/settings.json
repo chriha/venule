@@ -40,5 +40,19 @@
       "Bash(glab mr update * --ready*)",
       "Bash(glab mr update --ready*)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor|Read|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=$(command -v harness-credential-guard || ls -d \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"/plugins/cache/*/harness/*/bin/harness-credential-guard 2>/dev/null | sort -V | tail -1); if [ -n \"$g\" ]; then \"$g\" --always; else echo \"harness plugin not found: credential guard is off\" >&2; exit 1; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }
