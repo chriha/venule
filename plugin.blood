@@ -50,6 +50,7 @@ pub fn plugins_dir(config: str) -> str { if config.is_empty() { "" } else { "${d
 /// Reads the manifest of every plugin again. What is wrong with one is reported and does not keep
 /// the others from working.
 pub fn Editor.load_plugins(mut e: Editor) needs { std.sys.Fs } {
+    e.projects.loads += 1
     e.langs = Langs.new()
     e.plugins = []
     e.extra = []

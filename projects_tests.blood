@@ -1,0 +1,126 @@
+/// The list of projects, choosing one, and what quitting asks. What `main.blood` does with the
+/// projects that are not on screen needs real folders and programs.
+namespace venule
+
+/// An editor in `/w/api`, as `ven` starts there, with a git folder beside it and one without git.
+fn in_api() -> Editor needs { std.sys.Fs } {
+    for d in ["/w/api/.git", "/w/web/.git", "/w/notes", "/c/venule"] { let _ = try std.sys.Fs.make_dir_all(d) }
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.config = "/c/venule/config.toml"
+    e.state = "/state"
+    e.cwd = "/w/api"
+    e.projects.home = "/w"
+    e.note_project()
+    e
+}
+
+fn list_file() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/c/venule/projects.toml") ?? "" }
+
+/// The rows of the list from the prompt up, the marked one with a star.
+fn project_rows(e: Editor) -> str {
+    let out: Vec<str> = []
+    if e.over is .Some(o) { for i in 0..o.items.len() { out.push("${if i == o.sel { "*" } else { "" }}${o.items[i].title}|${o.items[i].note}|${o.items[i].keys}") } }
+    std.text.join(out, " ")
+}
+
+test "the list on disk" {
+    provide { std.sys.MemFs } {
+        let e = in_api()
+        assert list_file().ends_with("projects = [\n    { name = \"api\", folder = \"/w/api\" },\n]\n")
+        // A folder without git comes in only when it is asked for.
+        e.cwd = "/w/notes"
+        e.note_project()
+        assert e.projects.list.len() == 1
+        e.keep_project("/w/notes", true, false)
+        same("order", std.text.join(e.projects.list.map({ p => p.folder.clone() }), " "), "/w/notes /w/api")
+        // The last used one moves up and keeps its name.
+        put_file("/c/venule/projects.toml", "projects = [{ folder = \"~/web\" }, { folder = \"/w/api/\", name = \"The \\\"API\\\"\" }]\n")
+        e.cwd = "/w/api"
+        e.note_project()
+        assert list_file().ends_with("projects = [\n    { name = \"The \\\"API\\\"\", folder = \"/w/api\" },\n    { name = \"web\", folder = \"/w/web\" },\n]\n")
+        // One that cannot be read stays as it is.
+        for bad in ["projects = [\n", "projects = [{ folder = \"web\" }]\n"] {
+            put_file("/c/venule/projects.toml", bad)
+            e.keep_project("/w/notes", true, false)
+            same("untouched", list_file(), bad)
+        }
+        typing(mut e, " s")
+        assert e.msg.starts_with("projects.toml: every project needs a folder")
+    }
+}
+
+test "choosing a project" {
+    provide { std.sys.MemFs } {
+        let e = in_api()
+        for d in ["/w/notes", "/w/web", "/w/api"] { e.keep_project(d, true, false) }
+        e.projects.others = [Other { folder: "/w/notes", name: "notes", unsaved: ["a.md"], commands: 1 }]
+        typing(mut e, " s")
+        same("rows", project_rows(e), "api|~/api|you are here *web|~/web| notes|~/notes|1 command running, 1 unsaved")
+        // The one used last is one Enter away, and the best match is marked while typing.
+        typing(mut e, "<Enter>")
+        same("web", e.projects.go, "/w/web")
+        e.projects.go = ""
+        typing(mut e, " snot")
+        same("found", project_rows(e), "*notes|~/notes|1 command running, 1 unsaved")
+        typing(mut e, "<Enter>")
+        same("notes", e.projects.go, "/w/notes")
+        e.projects.go = ""
+        typing(mut e, " S")
+        same("back", e.projects.go, "/w/notes")
+        e.projects.go = ""
+        typing(mut e, ":project ~/web<Enter>")
+        same("by hand", e.projects.go, "/w/web")
+        e.projects.go = ""
+        typing(mut e, ":project /w/none<Enter>")
+        assert e.projects.go.is_empty() && e.msg == "/w/none does not exist"
+        typing(mut e, ":project .<Enter>")
+        assert e.projects.go.is_empty() && e.msg == "You are in api already"
+        let g = terminal.new_grid(100, 24)
+        typing(mut e, " s")
+        draw(mut e, mut g)
+        assert row_of(g, 20).contains("web  ~/web") && row_of(g, 21).trim().ends_with("you are here") && row_of(g, 23).contains("api")
+    }
+}
+
+test "taking a project off the list" {
+    provide { std.sys.MemFs } {
+        let e = in_api()
+        for d in ["/w/notes", "/w/web", "/w/api"] { e.keep_project(d, true, false) }
+        e.projects.others = [Other { folder: "/w/web", name: "web", unsaved: ["a.md"] }, Other { folder: "/w/notes", name: "notes" }]
+        typing(mut e, " s<C-x>")
+        same("unsaved", e.msg, "web stays, because it is still open: 1 unsaved")
+        typing(mut e, "<Up><C-x>")
+        same("closed", e.projects.shut, "/w/notes")
+        same("rows", project_rows(e), "api|~/api|you are here *web|~/web|1 unsaved")
+        assert !list_file().contains("notes") && (std.sys.Fs.exists("/w/notes") ?? false)
+        typing(mut e, "<Down><C-x>")
+        same("here", e.msg, "You are in api, so it stays in the list")
+    }
+}
+
+test "quitting asks about all projects" {
+    provide { std.sys.MemFs } {
+        let e = in_api()
+        e.projects.others = [Other { folder: "/w/web", name: "web", unsaved: ["x.ts", "y.ts"] }]
+        typing(mut e, "ione<Esc>:qa<Enter>")
+        same("title", e.parting_title(), "Save these 3 files before quitting?")
+        same("rows", std.text.join(e.parting_rows(80).map({ r => r.0.clone() }), ", "), "no name yet, web: x.ts, web: y.ts")
+        typing(mut e, "<Esc>")
+        assert !e.quit && !e.projects.save
+        // Without saving means what is on screen. The others get a question.
+        typing(mut e, ":qa!<Enter>")
+        same("the others", e.parting_title(), "Save these 2 files before quitting?")
+        assert !e.quit
+        typing(mut e, "<Enter>")
+        assert e.projects.save && !e.quit
+        e.projects.save = false
+        typing(mut e, ":q!<Enter>n")
+        assert e.quit && !e.projects.save
+        let e = in_api()
+        e.projects.others = [Other { folder: "/w/web", name: "web", busy: "pushing" }]
+        typing(mut e, ":qa<Enter>")
+        assert !e.quit && e.msg == "Still pushing in web. :qa! quits anyway"
+        typing(mut e, ":qa!<Enter>")
+        assert e.quit
+    }
+}
