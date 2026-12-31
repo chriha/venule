@@ -171,6 +171,8 @@ pub struct Editor {
     pub keeps: bool = false,
     pub pins: Vec<Pin> = [],
     pub pins_new: bool = false,
+    /// The other projects, and which one to go to.
+    pub projects: Projects = Projects {},
     pub files: Vec<str> = [],
     pub grep: Grep = Grep {},
     pub quit: bool = false,

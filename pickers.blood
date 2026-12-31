@@ -3,7 +3,7 @@
 namespace venule
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Compare, Duo, Past }
+pub enum Kind { Search, Files, Grep, Commands, Buffers, Problems, Places, Ask, Pick, Branches, Compare, Duo, Past, Projects }
 
 /// One result. `pos` holds the bytes of `title` or `path` that the query matched.
 pub struct Item {
@@ -113,6 +113,7 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         Kind.Problems => { let (items, n) = e.find_problems(o.q); o.items = move items; o.total = n },
         Kind.Branches => { o.total = e.git.branches.len(); o.items = e.find_branches(o.q) },
         Kind.Compare => { o.total = e.git.cmp.all.len(); o.items = e.find_compared(o.q) },
+        Kind.Projects => { let (items, n) = e.find_projects(o.q); o.items = move items; o.total = n },
         Kind.Past => {
             let list = e.bufs[e.at].states(o.q)
             o.total = if o.q.is_empty() { list.len() } else { o.total }
@@ -122,8 +123,8 @@ pub fn Editor.refresh(mut e: Editor) needs { std.sys.Fs } {
         Kind.Places => { o.total = e.places.len(); o.items = e.fit_places(o.q) },
         Kind.Commands => { o.total = COMMANDS.len + e.extra.len(); o.items = e.find_commands(o.q) },
     }
-    // The first branch is the one that is checked out already.
-    o.sel = if o.kind == Kind.Branches && o.q.is_empty() && o.items.len() > 1 { 1 } else { 0 }
+    // The first branch is the one that is checked out already, and the first project is this one.
+    o.sel = if (o.kind == Kind.Branches || o.kind == Kind.Projects) && o.q.is_empty() && o.items.len() > 1 { 1 } else { 0 }
     if o.kind == Kind.Past && o.q.is_empty() { let ver = e.bufs[e.at].ver; o.sel = e.states.find_index({ s => s.ver == ver }) ?? 0 }
     o.top = 0
     e.over = .Some(move o)
@@ -220,6 +221,7 @@ fn Editor.find_commands(e: Editor, typed: str) -> Vec<Item> {
     if q.starts_with("e ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Open $path", cmd: Cmd.Edit { path } }); return out }
     if q.starts_with("w ") { let path = q[2..q.len()].trim(); out.push(Item { title: "Save as $path", cmd: Cmd.SaveAs { path } }); return out }
     if q.starts_with("diff ") { let path = q[5..q.len()].trim(); out.push(Item { title: "Compare with $path", cmd: Cmd.Diff { path } }); return out }
+    if q.starts_with("project ") { let folder = q[8..q.len()].trim(); out.push(Item { title: "Go to the project in $folder", cmd: Cmd.Project { folder } }); return out }
     if split_command(q) is .Some((title, cmd)) { out.push(Item { title, cmd }); return out }
     if q.starts_with("compare ") && e.git_here() {
         let w = q[8..q.len()].trim().split(" ")
@@ -316,7 +318,7 @@ pub fn Editor.choose(mut e: Editor, i: u64) needs { std.sys.Fs } {
         if e.bufs.find_index({ b => b.path == to || (b.path.is_empty() && to == (if b.title.is_empty() { "[no name]" } else { b.title })) }) is .Some(j) { e.leave_mark(); e.at = j }
         return
     }
-    if o.kind != Kind.Commands && o.kind != Kind.Branches && o.kind != Kind.Compare && o.kind != Kind.Past { e.leave_mark() }
+    if o.kind != Kind.Commands && o.kind != Kind.Branches && o.kind != Kind.Compare && o.kind != Kind.Past && o.kind != Kind.Projects { e.leave_mark() }
     e.run(cmd)
     if e.quit { return }
     e.clamp()
@@ -351,6 +353,7 @@ fn Editor.over_key(mut e: Editor, k: str) needs { std.sys.Fs } {
         return
     }
     if kind == Kind.Compare && k == "Tab" && !e.git.cmp.base.is_empty() { let into = !e.git.cmp.into; e.compare_pick(into); return }
+    if kind == Kind.Projects && k == "C-x" { e.over = .Some(move o); e.drop_project(); return }
     // The best result is at the bottom, next to the prompt, so up means further down the list.
     let step: u64 = match k { "Up" | "C-p" | "C-k" | "Tab" => 1, "Down" | "C-n" | "C-j" => n - std.num.min(n, 1), _ => 0 }
     if step > 0 && !kind.is_line() {

@@ -23,6 +23,9 @@ pub struct Settings {
     pub unsaved: bool = true,
     /// Keys that leave insert mode when typed quickly, as Esc does. Empty for none.
     pub leave: str = "jj",
+    /// So many projects stay open, and so many minutes their language servers run on in the background.
+    pub projects: u64 = 5,
+    pub linger: u64 = 5,
     /// Shortcuts under `[keys]`.
     pub keys: Vec<Wish> = [],
     /// The tables under `[plugins.name]`.
@@ -62,6 +65,12 @@ keep_unsaved = true
 
 # typed quickly in insert mode, these keys work like Esc; \"\" turns it off
 leave_insert = \"jj\"
+
+# so many projects stay open while you switch between them
+open_projects = 5
+
+# language servers of a project you left stop after so many minutes
+background_servers = 5
 
 # whose venule-plugin-... repositories on GitHub the plugin panel offers
 marketplaces = [\"venule-editor\"]
@@ -104,6 +113,8 @@ pub fn read_settings(text: str) -> (Settings, str) {
                 "sessions" => if x.value is .Bool(v) { s.sessions = v; "" } else { "true or false" },
                 "keep_unsaved" => if x.value is .Bool(v) { s.unsaved = v; "" } else { "true or false" },
                 "leave_insert" => if word != "?" && (word.is_empty() || next_char(word, 0) < word.len()) && !word.contains(" ") { s.leave = word; "" } else { "at least two characters, or empty" },
+                "open_projects" => if x.value is .Int { v } && v >= 1 && v <= 50 { s.projects = v.to_u64(); "" } else { "a number from 1 to 50" },
+                "background_servers" => if x.value is .Int { v } && v >= 0 && v <= 1440 { s.linger = v.to_u64(); "" } else { "a number of minutes, up to 1440" },
                 "marketplaces" => {
                     let names: Vec<str> = []
                     let fine = x.value is .Array(_)

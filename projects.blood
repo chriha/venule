@@ -1,0 +1,452 @@
+/// Several projects in one Venule: the list of them, and switching. Each open project has an editor
+/// of its own, and `main.blood` keeps those that are not on screen. A project is only a folder:
+/// going to one is like starting `ven` there, and nothing in it is moved or added.
+namespace venule
+
+/// A line of the list. `folder` is a full path without links.
+@derive(Eq)
+pub struct Project { pub folder: str, pub name: str }
+
+/// A project that is open but not on screen: its texts with unsaved changes, and what still runs.
+pub struct Other { pub folder: str, pub name: str, pub unsaved: Vec<str> = [], pub commands: u64 = 0, pub busy: str = "" }
+
+pub struct Projects {
+    pub list: Vec<Project> = [],
+    /// The last one that was on screen comes first.
+    pub others: Vec<Other> = [],
+    /// For `main.blood`: the folder to go to, the one to close, and to save all of `others` and quit.
+    pub go: str = "",
+    pub shut: str = "",
+    pub save: bool = false,
+    /// The question before quitting is only about `others`, after `:qa!`.
+    pub force: bool = false,
+    pub home: str = "",
+    /// How often the plugins were read, so that every open project gets the newest.
+    pub loads: u64 = 0,
+}
+
+const NEW_PROJECTS: str = "# The projects that Venule can switch to, the last used one first. A git folder comes here when
+# you open it. Change a name, or take a line out: that never touches the folder itself.
+"
+
+fn projects_file(config: str) -> str { if config.is_empty() { "" } else { "${dir_of(config)}/projects.toml" } }
+
+/// The projects in `text`, or what is wrong with it.
+fn read_projects(text: str, home: str) -> Result<Vec<Project>, str> {
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => return .Err("line $line: $msg") }
+    let out: Vec<Project> = []
+    for v in doc.get_array("projects") ?? [] {
+        let folder = v.get_str("folder") ?? ""
+        if folder == "~" || folder.starts_with("~/") { folder = "$home${folder[1..folder.len()]}" }
+        if !folder.starts_with("/") { return .Err("every project needs a folder that starts with / or ~") }
+        folder = full_path("/", folder)
+        if out.any({ p => p.folder == folder }) { continue }
+        let name = v.get_str("name") ?? ""
+        if name.trim().is_empty() { name = name_of(folder) }
+        out.push(Project { folder, name })
+    }
+    .Ok(move out)
+}
+
+fn write_projects(list: Vec<Project>) -> str {
+    let out = "${NEW_PROJECTS}projects = [\n"
+    for p in list { out.push("    { name = ${std.json.encode(p.name)}, folder = ${std.json.encode(p.folder)} },\n") }
+    out.push("]\n")
+    out
+}
+
+/// Reads the list again. Answers what is wrong with the file, or nothing.
+fn Editor.read_project_list(mut e: Editor) -> str needs { std.sys.Fs } {
+    let file = projects_file(e.config)
+    if file.is_empty() || stamp_of(file) is .None { return "" }
+    match read_projects(std.sys.Fs.read_text(file) ?? "", e.projects.home) {
+        .Ok(list) => { e.projects.list = move list; "" },
+        .Err(why) => "projects.toml: $why",
+    }
+}
+
+/// Puts `folder` first in the list on disk, or takes it out. A file that cannot be understood
+/// stays as it is, and so does the list if `folder` is new and `add` is not set.
+fn Editor.keep_project(mut e: Editor, folder: str, add: bool, drop: bool) needs { std.sys.Fs } {
+    // Another Venule may have changed it since.
+    if !e.read_project_list().is_empty() { return }
+    let known = e.projects.list.find_index({ p => p.folder == folder })
+    if known is .None && !add { return }
+    let old = e.projects.list.clone()
+    let new: Vec<Project> = []
+    if !drop { new.push(if known is .Some(i) { old[i].clone() } else { Project { folder: folder.clone(), name: name_of(folder) } }) }
+    for p in old { if p.folder != folder { new.push(p.clone()) } }
+    if new == old { return }
+    let file = projects_file(e.config)
+    e.projects.list = new.clone()
+    if file.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(dir_of(file))?
+        std.sys.Fs.write_atomic(std.path.resolve(file) ?? file, std.bytes.of_str(write_projects(new)).view_of())?
+    } catch { std.sys.IoError { kind, .. } => e.say("Cannot save $file: $kind", Tone.Bad) }
+}
+
+/// Notes that the working folder is open: always if it is in the list or a repository starts in it.
+pub fn Editor.note_project(mut e: Editor) needs { std.sys.Fs } {
+    let here = e.here()
+    e.keep_project(here, std.sys.Fs.exists("$here/.git") ?? false, false)
+}
+
+/// What the list calls `folder`.
+fn Editor.project_name(e: Editor, folder: str) -> str {
+    if e.projects.list.find_index({ p => p.folder == folder }) is .Some(i) { e.projects.list[i].name.clone() } else if folder == "/" { "/" } else { name_of(folder) }
+}
+
+fn Editor.short_folder(e: Editor, folder: str) -> str {
+    let home = e.projects.home.clone()
+    if !home.is_empty() && home != "/" && is_inside(folder, home) { "~${folder[home.len()..folder.len()]}" } else { folder.clone() }
+}
+
+// --- The list on screen ---
+
+/// All projects: this one, then the last used ones. Open ones are there even if the file lost them.
+fn Editor.all_projects(e: Editor) -> Vec<Project> {
+    let here = e.cwd.clone()
+    let out: Vec<Project> = [Project { folder: here.clone(), name: e.project_name(here) }]
+    for p in e.projects.list { if p.folder != here { out.push(p.clone()) } }
+    for o in e.projects.others { if !out.any({ p => p.folder == o.folder }) { out.push(Project { folder: o.folder.clone(), name: o.name.clone() }) } }
+    out
+}
+
+fn Editor.open_projects(mut e: Editor) needs { std.sys.Fs } {
+    let _ = e.here()
+    let wrong = e.read_project_list()
+    e.open_over(Kind.Projects)
+    if !wrong.is_empty() { e.say(wrong, Tone.Bad) }
+}
+
+/// The projects that fit `q`, in their name or their path.
+fn Editor.find_projects(e: Editor, q: str) -> (Vec<Item>, u64) {
+    let all = e.all_projects()
+    let lines: Vec<str> = []
+    for p in all { lines.push("${p.name}  ${e.short_folder(p.folder)}") }
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for i in rank(mut m, q, lines) {
+        let p: view Project = all[i]
+        out.push(Item { title: p.name.clone(), note: e.short_folder(p.folder), keys: e.project_state(p.folder), pos: matched(mut m, q, lines[i]), cmd: Cmd.Project { folder: p.folder.clone() } })
+    }
+    (out, all.len())
+}
+
+/// What there is to know about an open project, in a few words.
+fn Editor.project_state(e: Editor, folder: str) -> str {
+    if folder == e.cwd { return "you are here" }
+    let .Some(i) = e.projects.others.find_index({ o => o.folder == folder }) else { return "" }
+    let o: view Other = e.projects.others[i]
+    let out: Vec<str> = []
+    if !o.busy.is_empty() { out.push(o.busy.clone()) }
+    if o.commands > 0 { out.push(if o.commands == 1 { "1 command running" } else { "${o.commands} commands running" }) }
+    if !o.unsaved.is_empty() { out.push("${o.unsaved.len()} unsaved") }
+    if out.is_empty() { "open" } else { std.text.join(out, ", ") }
+}
+
+fn draw_project(mut g: terminal.Grid, it: Item, l: Line, x0: u64, t: Theme) {
+    let end = l.end - 1
+    let at = end - std.num.min(it.keys.str_width(), end)
+    let hue = if it.keys.contains("unsaved") { Ink.Peach } else if it.keys.contains("ing") { Ink.Sky } else { Ink.Dim }
+    let _ = put(mut g, l, at, it.keys, t.of(hue))
+    let l = Line { y: l.y, end: at - std.num.min(at, 2), bg: l.bg }
+    let x = put_lit(mut g, l, x0 + 1, it.title, it.pos, 0, t.of(Ink.Text), t)
+    let _ = put_lit(mut g, l, x + 2, it.note, it.pos, it.title.len() + 2, t.of(Ink.Dim), t)
+}
+
+/// `Ctrl x` in the list: takes the marked project out of it, and closes it if it is open.
+fn Editor.drop_project(mut e: Editor) needs { std.sys.Fs } {
+    let folder = ""
+    let sel: u64 = 0
+    if e.over is .Some(o) { sel = o.sel; if sel < o.items.len() { if o.items[sel].cmd is .Project { folder: f } { folder = f.clone() } } }
+    if folder.is_empty() { return }
+    let name = e.project_name(folder)
+    if folder == e.here() { e.say("You are in $name, so it stays in the list", Tone.Plain); return }
+    if e.projects.others.find_index({ o => o.folder == folder }) is .Some(i) {
+        let state = e.project_state(folder)
+        if state != "open" { e.say("$name stays, because it is still open: $state", Tone.Bad); return }
+        e.projects.shut = folder.clone()
+        let _ = try e.projects.others.remove(i)
+    }
+    let wrong = e.read_project_list()
+    if !wrong.is_empty() { e.say(wrong, Tone.Bad); return }
+    e.keep_project(folder, false, true)
+    e.refresh()
+    if e.over.take() is .Some(o) { o.sel = std.num.min(sel, std.num.max(o.items.len(), 1) - 1); e.over = .Some(move o) }
+    e.say("$name is not in the list any more. Its folder is untouched", Tone.Plain)
+}
+
+// --- Switching ---
+
+/// Asks `main.blood` to go to the project in `folder`, which may start with `~`.
+fn Editor.go_project(mut e: Editor, folder: str) needs { std.sys.Fs } {
+    let path = if folder == "~" || folder.starts_with("~/") { "${e.projects.home}${folder[1..folder.len()]}" } else { folder.clone() }
+    let full = full_path(e.here(), path)
+    if !is_dir_link(full) {
+        e.say(if stamp_of(full) is .Some(_) { "$full is not a folder" } else { "$full does not exist${if e.projects.list.any({ p => p.folder == full }) { " any more. Ctrl x in the list takes it out" } else { "" }}" }, Tone.Bad)
+        return
+    }
+    let real = std.path.resolve(full) ?? full
+    if real == e.here() { e.say("You are in ${e.project_name(real)} already", Tone.Plain); return }
+    e.projects.go = move real
+}
+
+/// Back to the project before this one.
+fn Editor.last_project(mut e: Editor) needs { std.sys.Fs } {
+    let _ = e.read_project_list()
+    if !e.projects.others.is_empty() { let to = e.projects.others[0].folder.clone(); e.go_project(to); return }
+    let here = e.here()
+    for p in e.projects.list { if p.folder != here { let to = p.folder.clone(); e.go_project(to); return } }
+    e.say("There is no other project yet. :project and a folder opens one", Tone.Plain)
+}
+
+fn Editor.edit_projects(mut e: Editor) needs { std.sys.Fs } {
+    let file = projects_file(e.config)
+    if file.is_empty() { e.say("No home folder, so there is no place for the list", Tone.Bad); return }
+    let here = e.here()
+    if stamp_of(file) is .None { e.keep_project(here, true, false) }
+    e.leave_mark()
+    let _ = e.open(file)
+}
+
+/// The project goes to the background. What a crash or a full list would lose is written now.
+fn Editor.leave_project(mut e: Editor) needs { std.sys.Fs } {
+    // It has to be possible to come back, also to a folder that is not a repository.
+    let here = e.here()
+    if !e.read_project_list().is_empty() || !e.projects.list.any({ p => p.folder == here }) { e.keep_project(here, true, false) }
+    e.mode = Mode.Normal
+    e.drop_keys()
+    e.over = .None
+    e.files = []
+    e.grep = Grep {}
+    let _ = e.write_copies()
+    e.save_session()
+    e.say("", Tone.Plain)
+}
+
+/// Takes along from the project `old` what belongs to you and not to a project.
+fn Editor.take_over(mut e: Editor, mut old: Editor) {
+    e.reg = old.reg.clone()
+    e.reg_line = old.reg_line
+    e.reg_block = old.reg_block
+    e.clip = std.mem.replace(mut old.clip, Clip {})
+    e.info = std.mem.replace(mut old.info, Info {})
+    e.market = std.mem.replace(mut old.market, Market {})
+    e.projects = std.mem.replace(mut old.projects, Projects {})
+    e.config = old.config.clone()
+    e.cache = old.cache.clone()
+    e.state = old.state.clone()
+    e.curly = old.curly
+    e.now = old.now
+    e.clock = old.clock
+    e.view_h = old.view_h
+}
+
+/// Reads the plugins for this project only, so the others have no reason to do it again.
+fn Editor.load_plugins_quietly(mut e: Editor) needs { std.sys.Fs } { let n = e.projects.loads; e.load_plugins(); e.projects.loads = n }
+
+/// The first look at a project, as if `ven` was started in its folder.
+fn Editor.start_project(mut e: Editor) needs { std.sys.Fs } {
+    let fine = e.load_settings()
+    let trouble = if fine { "" } else { e.msg.clone() }
+    e.load_plugins_quietly()
+    if trouble.is_empty() { trouble = e.msg.clone() }
+    e.say("", Tone.Plain)
+    e.load_pins()
+    let here = e.here()
+    e.keep_project(here, true, false)
+    e.arrive()
+    if !trouble.is_empty() { e.say(trouble, Tone.Bad); return }
+    let name = e.project_name(here)
+    if !(e.tone is .Bad) { e.say(if e.msg.is_empty() { name } else { "$name: ${e.msg}" }, Tone.Plain) }
+}
+
+/// Back in a project that stayed open. `loads` is how often plugins were read when it was left.
+fn Editor.resume_project(mut e: Editor, loads: u64) needs { std.sys.Fs } {
+    let here = e.here()
+    e.keep_project(here, true, false)
+    // What happened in the background, or why something could not be saved.
+    let said = e.msg.clone()
+    let bad = e.tone is .Bad
+    // Another project may have changed the settings, the plugins or what may be started.
+    e.folders.known = false
+    if e.load_settings() && loads != e.projects.loads { e.load_plugins_quietly() }
+    if said.is_empty() { said = e.msg.clone() } else { e.say(said.clone(), if bad { Tone.Bad } else { Tone.Plain }) }
+    e.reload()
+    e.git_look()
+    e.back = true
+    if said.is_empty() { e.say(e.project_name(here), Tone.Plain) }
+}
+
+/// Without a file to show: what was open here the last time, lost changes, or the file search.
+pub fn Editor.arrive(mut e: Editor) needs { std.sys.Fs } {
+    e.keeps = e.set.sessions
+    let back = e.keeps && e.reopen()
+    e.lost_here = true
+    if !e.look_for_lost() && !back { e.run(Cmd.Files) }
+}
+
+/// Saves everything here before quitting. One that cannot be saved is shown with the reason.
+fn Editor.save_here(mut e: Editor) -> bool needs { std.sys.Fs } {
+    for j in 0..e.bufs.len() { if e.bufs[j].dirty() && !e.save(j, false) { e.at = j; return false } }
+    true
+}
+
+// --- Quitting ---
+
+/// The unsaved texts of the other open projects, each with the name of its project.
+fn Editor.unsaved_elsewhere(e: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in e.projects.others { for x in o.unsaved { out.push("${o.name}: $x") } }
+    out
+}
+
+/// `:qa!` is about what you see. Changes in a project that is not on screen still get a question.
+fn Editor.quit_without_saving(mut e: Editor) {
+    if e.unsaved_elsewhere().is_empty() { e.quit = true; return }
+    e.projects.force = true
+    e.part(Parting.Quit)
+}
+
+// --- In the background ---
+
+extern service FolderSys { fn fchdir(fd: i32) -> i32 = "fchdir"; }
+
+/// How often to look after a project that is not on screen: while something runs that prints a lot
+/// or that ends soon, and while a command or a language server is only there.
+const PARK_FAST_NS: u64 = 50_000_000
+const PARK_NS: u64 = 500_000_000
+
+/// A project that is not on screen. `dir` holds its folder open, so the way back works even if the
+/// folder was renamed. `asleep` are the servers that start again on return. `due` is when to look
+/// after it, or 0 if nothing runs in it: then it takes no time at all.
+struct Parked { e: Editor, dir: i32, since: u64, due: u64, loads: u64, fresh: bool, asleep: Vec<u64>, jobs: Vec<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>, links: Vec<Link> }
+
+fn open_folder(path: str) -> i32 needs { std.sys.Fs } {
+    let fd: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open(path, std.sys.OpenHow.Read)
+    match move fd { .Ok(x) => std.os.into_raw(move x), .Err(_) => -1 }
+}
+
+/// A project that was not open yet.
+fn Parked.new(folder: str, dir: i32) -> Parked {
+    let e = Editor.new(Buffer.from_text("", ""))
+    e.cwd = folder.clone()
+    Parked { e: move e, dir, since: 0, due: 0, loads: 0, fresh: true, asleep: [], jobs: [], git: .None, far: .None, work: [], links: [] }
+}
+
+/// Project `i` of `back`, or a new one in `folder` if there is none.
+fn take_parked(mut back: Vec<Parked>, i: u64, folder: str, dir: i32) -> Parked {
+    if i >= back.len() { return Parked.new(folder, dir) }
+    match try back.remove(i) { .Ok(p) => move p, .Err(_) => Parked.new(folder, dir) }
+}
+
+fn Parked.other(p: Parked, names: Projects) -> Other {
+    let folder = p.e.cwd.clone()
+    let unsaved: Vec<str> = []
+    for b in p.e.bufs { if b.dirty() { unsaved.push(b.name()) } }
+    let i = names.list.find_index({ x => x.folder == folder })
+    let busy = if p.e.git.committing { "committing" } else { p.e.git.far_what.lower() }
+    Other { name: if i is .Some(k) { names.list[k].name.clone() } else { name_of(folder) }, folder, unsaved, commands: p.e.running(), busy }
+}
+
+fn others_of(back: Vec<Parked>, names: Projects) -> Vec<Other> {
+    let out: Vec<Other> = []
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i].other(names)) }
+    out
+}
+
+/// Whether closing it loses nothing and stops nothing.
+fn Parked.is_quiet(p: Parked) -> bool { !p.e.bufs.any({ b => b.dirty() }) && p.jobs.is_empty() && p.work.is_empty() && !p.git_runs() }
+
+fn Parked.git_runs(p: Parked) -> bool { p.git is .Some(_) || p.far is .Some(_) || !p.e.git.runs.is_empty() || !p.e.git.far.is_empty() }
+
+fn Parked.plan(mut p: Parked, now: u64) {
+    let fast = p.git_runs() || !p.work.is_empty() || p.jobs.any({ j => j.busy }) || p.links.any({ x => x.until != 0 })
+    p.due = if fast { now + PARK_FAST_NS } else if !p.jobs.is_empty() || !p.links.is_empty() { now + PARK_NS } else { 0 }
+}
+
+/// Looks after what still runs in a project that is not on screen: commands, git, and language
+/// servers until they have been idle for `rest`. Nothing new starts in it, except the runs of git
+/// that belong together. `home` is the folder on screen. Answers whether something ended.
+fn Parked.visit(mut p: Parked, mut l: Links, home: i32, rest: u64) -> bool needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.os.Libc, FolderSys } {
+    let now = std.perf.now_ns()
+    p.plan(now)
+    // The paths of its files start in its own folder.
+    if FolderSys.fchdir(p.dir) != 0 { return false }
+    let had = p.jobs.len() + p.work.len() + (if p.git_runs() { 1 } else { 0 })
+    if !p.jobs.is_empty() { let _ = follow_jobs(mut p.jobs, mut p.e) }
+    if !p.work.is_empty() { let _ = follow_work(mut p.work, mut p.e) }
+    let git = start_git(p.git.take(), mut p.e)
+    let (left, _) = follow_git(move git, mut p.e)
+    set_reading(mut p.git, move left)
+    let far = start_far(p.far.take(), mut p.e)
+    let (left, _) = follow_far(move far, mut p.e)
+    set_reading(mut p.far, move left)
+    if !p.links.is_empty() {
+        if now >= p.since + rest {
+            for k in 0..p.e.servers.len() {
+                let phase = p.e.servers[k].phase
+                if phase != Phase.Wanted && phase != Phase.Starting && phase != Phase.Ready { continue }
+                p.e.stop_server(k, false)
+                p.asleep.push(k)
+            }
+        }
+        let mine = std.mem.replace(mut l.list, std.mem.replace(mut p.links, []))
+        let _ = l.tend(mut p.e)
+        if !l.list.is_empty() { let _ = l.listen(mut p.e) }
+        let theirs = std.mem.replace(mut l.list, move mine)
+        put_links(mut p.links, move theirs)
+        l.watch()
+    }
+    // A command may have changed files, and a server texts.
+    p.e.drop_copies()
+    let _ = p.e.write_copies()
+    let _ = FolderSys.fchdir(home)
+    p.plan(now)
+    had != p.jobs.len() + p.work.len() + (if p.git_runs() { 1 } else { 0 })
+}
+
+fn put_links(mut at: Vec<Link>, move list: Vec<Link>) needs { std.sys.Process, std.os.Libc } {
+    let old = std.mem.replace(mut at, move list)
+    old.drain_with({ move x => { let Link { fd, child, .. } = move x; close_fd(fd); child.abort() } })
+}
+
+/// Asks its servers to end, without waiting for them.
+fn Parked.farewell(mut p: Parked) {
+    for i in 0..p.links.len() { let k = p.links[i].k; p.e.servers[k].bye(); p.links[i].pump(mut p.e.servers[k]) }
+}
+
+/// Closes a project, or all of Venule. Without `quit` the terminal is gone, and unsaved text stays
+/// for the next time. Servers get until `till` to end.
+fn Parked.close(move p: Parked, quit: bool, till: u64) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let Parked { e, dir, jobs, git, far, work, links, .. } = move p
+    e.quit = quit
+    e.end_copies()
+    e.save_session()
+    jobs.drain_with({ move j => { let Job { child, .. } = move j; child.abort() } })
+    set_reading(mut git, .None)
+    set_reading(mut far, .None)
+    match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+    match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
+    work.drain_with({ move x => { let Work { job, .. } = move x; let GitJob { child, .. } = move job; child.abort() } })
+    for i in 0..links.len() { let now = std.perf.now_ns(); let _ = try links[i].child.wait_within(if now < till { till - now } else { 0 }) }
+    links.drain_with({ move x => { let Link { fd, child, .. } = move x; close_fd(fd); child.abort() } })
+    close_fd(dir)
+}
+
+/// Closes the ones that were left the longest ago until at most `most` projects are open with the
+/// one on screen. One with unsaved changes or something that runs stays.
+fn close_old(mut back: Vec<Parked>, most: u64) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let i: u64 = 0
+    while i < back.len() && back.len() + 1 > most { if back[i].is_quiet() { close_one(mut back, i) } else { i += 1 } }
+}
+
+fn close_one(mut back: Vec<Parked>, i: u64) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let .Ok(p) = try back.remove(i) else { return }
+    // It comes back from its session, also if `ven` was started with the name of a file.
+    p.e.keeps = p.e.set.sessions
+    p.farewell()
+    p.close(true, std.perf.now_ns() + LAST_NS)
+}

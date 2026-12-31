@@ -19,10 +19,10 @@ ven --version
 Inside: Space shows the menu, : searches every command, :q quits."
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks, UsageSys } { start() }
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks, UsageSys, FolderSys } { start() }
 }
 
-fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys } {
+fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys, FolderSys } {
     let e = Editor.new(Buffer.from_text("", ""))
     e.info.born = std.perf.now_ns()
     e.config = settings_path(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
@@ -36,6 +36,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     let trouble = e.msg.clone()
     e.state = state_dir(std.sys.Env.var("XDG_STATE_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
     e.load_pins()
+    e.projects.home = std.path.resolve(std.sys.Env.var("HOME") ?? "") ?? ""
     e.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     let line: u64 = 0
     let folder = ""
@@ -57,7 +58,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
     if line > 0 { e.run(Cmd.Line { n: line }) }
     if e.bufs[0].path.is_empty() {
         // Nothing to edit yet, so start with finding something.
-        if e.root.is_empty() { e.keeps = e.set.sessions; let back = e.keeps && e.reopen(); e.lost_here = true; if !e.look_for_lost() && !back { e.run(Cmd.Files) }; if !trouble.is_empty() { e.say(trouble, Tone.Bad) } } else { e.tree.at = "${e.root}/"; e.open_tree() }
+        if e.root.is_empty() { e.arrive(); if !trouble.is_empty() { e.say(trouble, Tone.Bad) } } else { e.tree.at = "${e.root}/"; e.open_tree() }
     }
     let h = terminal.Host.open_options(terminal.HostOptions { mouse: true, kitty: true, probes: true, inline: 0 })
     if !h.is_tty() {
@@ -65,6 +66,9 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
         std.sys.Stdio.eprintln("ven needs a terminal")
         return 1
     }
+    let said = e.msg.clone()
+    e.note_project()
+    if !said.is_empty() { e.msg = said }
     let (h, e) = run_screen(move h, move e)
     e.end_copies()
     e.save_session()
@@ -77,7 +81,7 @@ fn start() -> u8 needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.
 fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 
 /// Reads keys, draws, and waits, until the editor is done or the terminal is gone.
-fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys } {
+fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) needs { std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, UsageSys, FolderSys } {
     let ws = h.size()
     let g = terminal.new_grid(std.num.max(ws.ws_col.to_u64(), 1), std.num.max(ws.ws_row.to_u64(), 1))
     let enc = terminal.new_encoder(true)
@@ -108,7 +112,60 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
     let away: Vec<Away> = []
     let links = no_links()
     let clip = find_clipboard()
+    // The folder on screen, and the open projects that are not, the last one at the end.
+    let dir = open_folder(".")
+    let back: Vec<Parked> = []
+    let turned = false
     while !e.quit {
+        if e.projects.save {
+            e.projects.save = false
+            e.quit = true
+            for p in 0..back.len() {
+                if !e.quit || !back[p].e.bufs.any({ b => b.dirty() }) { continue }
+                if FolderSys.fchdir(back[p].dir) != 0 || !back[p].e.save_here() { e.quit = false; e.projects.go = back[p].e.cwd.clone() }
+            }
+            let _ = FolderSys.fchdir(dir)
+            if e.quit { break }
+        }
+        if !e.projects.shut.is_empty() {
+            let gone = std.mem.replace(mut e.projects.shut, "")
+            if back.find_index({ p => p.e.cwd == gone }) is .Some(i) { if back[i].is_quiet() { close_one(mut back, i) } }
+            e.projects.others = others_of(back, e.projects)
+        }
+        if !e.projects.go.is_empty() {
+            let to = std.mem.replace(mut e.projects.go, "")
+            // A copy that was made just now has to get out first.
+            let osc = clip.tend(mut e)
+            if !osc.is_empty() && !h.write(std.bytes.of_str(osc).view_of()) { break }
+            let known = back.find_index({ p => p.e.cwd == to })
+            let fd = if known is .Some(i) { back[i].dir } else { open_folder(to) }
+            if dir < 0 || fd < 0 || FolderSys.fchdir(fd) != 0 {
+                if known is .None { close_fd(fd) }
+                e.say("Cannot go to $to", Tone.Bad)
+            } else {
+                e.leave_project()
+                let next = take_parked(mut back, known ?? FAR, to, fd)
+                let Parked { e: e2, loads, fresh, asleep, jobs: j2, git: g2, far: f2, work: w2, links: l2, .. } = move next
+                let loads_now = e.projects.loads
+                e2.take_over(mut e)
+                let now = std.perf.now_ns()
+                let old = Parked { e: std.mem.replace(mut e, move e2), dir, since: now, due: 0, loads: loads_now, fresh: false, asleep: [], jobs: std.mem.replace(mut jobs, move j2), git: std.mem.replace(mut git, move g2), far: std.mem.replace(mut far, move f2), work: std.mem.replace(mut work, move w2), links: std.mem.replace(mut links.list, move l2) }
+                dir = fd
+                links.watch()
+                old.plan(now)
+                back.push(move old)
+                for k in asleep { if k < e.servers.len() && e.servers[k].phase == Phase.Off { e.servers[k].phase = Phase.Wanted } }
+                if fresh { e.start_project() } else { e.resume_project(loads) }
+                close_old(mut back, e.set.projects)
+                e.projects.others = others_of(back, e.projects)
+                look = 1
+                pause = 0
+                check = 0
+            }
+            // Keys that were typed ahead belong to the new project.
+            turned = true
+            dirty = true
+        }
         dirty = e.grep_more() || dirty
         if !e.market.trips.is_empty() { dirty = start_trips(mut away, mut e) || dirty }
         dirty = e.settle_market() || dirty
@@ -127,7 +184,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if listing && std.perf.now_ns() >= e.procs.stats.due { e.look_at_processes(std.perf.now_ns()); dirty = true }
         let watching = e.info_shows()
         if watching && std.perf.now_ns() >= e.info.due {
-            e.info.look(started(e, links, jobs, git, far, work), std.perf.now_ns())
+            let all = started(e, links.list, jobs, git, far, work)
+            for p in back { for x in started(p.e, p.links, p.jobs, p.git, p.far, p.work) { all.push(Started { pid: x.pid, name: "${x.name} in ${e.project_name(p.e.cwd)}", what: x.what.clone() }) } }
+            e.info.look(all, std.perf.now_ns())
             dirty = true
         }
         if dirty { e.git_follow(); e.serve(false) }
@@ -197,7 +256,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if copy != 0 && (until == 0 || copy < until) { until = copy }
         if told != e.copies.told { dirty = true; until = 1 }
         // The search goes on right after a look at the keys.
-        if e.grep.busy { until = 1 }
+        if e.grep.busy || turned { until = 1 }
+        turned = false
+        for p in back { if p.due != 0 && (until == 0 || p.due < until) { until = p.due } }
         let buf: [u8; 4096] = [0u8; 4096]
         h.sync_input_deadline(due)
         // Without a server the terminal is all there is to wait for.
@@ -224,6 +285,10 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
         if far is .Some(_) { let (left, over) = follow_far(move far, mut e); far = move left; dirty = dirty || over }
         if !work.is_empty() || !e.stops.is_empty() { dirty = follow_work(mut work, mut e) || dirty }
         if !away.is_empty() { dirty = follow_trips(mut away, mut e) || dirty }
+        for i in 0..back.len() {
+            if back[i].due == 0 || std.perf.now_ns() < back[i].due { continue }
+            if back[i].visit(mut links, dir, e.set.linger * 60_000_000_000) { e.projects.others = others_of(back, e.projects); dirty = true }
+        }
         if looks && n == 0 && std.perf.now_ns() >= look {
             let now = std.perf.now_ns()
             // An answer has to be meant as one, so the question does not come between two keys.
@@ -258,13 +323,16 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
             }
             dirty = true
             check = 0
-            if e.quit { break }
+            if e.quit || !e.projects.go.is_empty() { break }
         }
     }
+    for i in 0..back.len() { back[i].farewell() }
     let osc = clip.tend(mut e)
     if !osc.is_empty() { let _ = h.write(std.bytes.of_str(osc).view_of()) }
     clip.end()
     links.close(mut e)
+    back.drain_with({ move p => p.close(e.quit, 0) })
+    close_fd(dir)
     jobs.drain_with({ move j => { let Job { child, .. } = move j; child.abort() } })
     match move git { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
     match move far { .Some(j) => { let GitJob { child, .. } = move j; child.abort() }, .None => () }
@@ -279,9 +347,9 @@ fn run_screen(move h: terminal.Host, move e: Editor) -> (terminal.Host, Editor) 
 }
 
 /// The programs that run now, for the panel with system information.
-fn started(e: Editor, links: Links, jobs: Vec<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>) -> Vec<Started> needs { std.sys.Process } {
+fn started(e: Editor, links: Vec<Link>, jobs: Vec<Job>, git: Option<GitJob>, far: Option<GitJob>, work: Vec<Work>) -> Vec<Started> needs { std.sys.Process } {
     let out: Vec<Started> = []
-    for x in links.list { out.push(Started { pid: x.child.pid(), name: e.servers[x.k].spec.name.clone(), what: "language server" }) }
+    for x in links { out.push(Started { pid: x.child.pid(), name: e.servers[x.k].spec.name.clone(), what: "language server" }) }
     for p in e.processes() { if p.running && jobs.any({ j => j.id == p.id }) { out.push(Started { pid: p.pid, name: p.line.clone(), what: "shell command" }) } }
     if git is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: "" }) }
     if far is .Some(j) { out.push(Started { pid: j.child.pid(), name: "git", what: e.git.far_what.lower() }) }

@@ -67,6 +67,7 @@ Press `Space` and wait a moment for the menu. Keys drawn in colour with a `›` 
 | `K`, `gd`, `gr`, `Space l` | with a language server: documentation, definition, uses, and more in the menu |
 | `Space /`, `Space *` | search in all files: for what you type, or for the word under the cursor or the selected text |
 | `Space e`, `Space ,` | file tree, settings |
+| `Space s`, `Space S` | switch to another project, back to the last one, see below |
 | `Space !`, `Space o` | run a shell command, show its output again |
 | `Space r` | list the shell commands, also hidden ones, look into them and stop them, see below |
 | `Space P` | plugins: install, update and remove them, see below |
@@ -91,6 +92,18 @@ The search in all files leaves out what `.gitignore` lists, binary files and fil
 **Undo history.** `Space u` lists every state of the text with its age and what changed, also what you undid before you typed something else, which `Ctrl r` cannot bring back. Type to find the state in which some text came or went, and press `Enter` to go there. The history ends when the file closes.
 
 **Sessions.** `ven` without a file name opens the files and panes that were open when you last quit it in this folder. An editor started with a file name leaves that alone, and `Space f r` brings the session in there. `sessions = false` turns it off. Pins and sessions are in `~/.local/state/venule` (or under `$XDG_STATE_HOME`).
+
+## Projects
+
+`Space s` lists your projects, the last used ones next to the prompt. Type a part of the name or the path, and `Enter` goes there: `Space s`, `Enter` is the project before this one, and so is `Space S`. It is as if you had started `ven` in that folder, with its own files, panes, pins, search, git and shell commands. Only what you copied comes along.
+
+A git folder comes into the list when you start `ven` in it, and any other with `:project ~/some/folder`. `Ctrl x` in the list takes a project out. The list is `projects.toml` beside the settings file, and `:editprojects` opens it, for instance to give a project another name. It holds folders and names only: Venule never moves a project or puts anything into it.
+
+The project you leave stays open, with its unsaved changes and its undo history, and commands that run there go on. Its language servers stop after five minutes and start again when you come back. Five projects stay open. After that the one you left the longest ago closes, unless it has unsaved changes or something still runs in it, and it opens from its session the next time. `open_projects` and `background_servers` in the settings change both numbers.
+
+Before Venule quits it asks about the unsaved changes in all open projects. `:q!` and `:qa!` drop the ones in the project you see, and still ask about the others.
+
+Commands and language servers get the environment that `ven` was started with. If a tool such as direnv sets variables for each folder, start a `ven` of its own there.
 
 ## Files that change on disk
 
@@ -242,6 +255,8 @@ clipboard = true            # y and p use the system clipboard
 auto_close = true           # ( [ { and quotes bring the closing one along
 sessions = true             # ven without a file name opens what was open here
 keep_unsaved = true         # copies of unsaved changes, for after a crash
+open_projects = 5           # so many projects stay open while you switch
+background_servers = 5      # minutes until the language servers of a project you left stop
 leave_insert = "jj"         # typed quickly it works like Esc; "" turns it off
 marketplaces = ["venule-editor"]    # whose plugins on GitHub the plugin panel offers
 ```
@@ -300,6 +315,7 @@ Macros.
 | `labels.blood` | jumping to labels |
 | `pins.blood` | pinned files |
 | `sessions.blood` | what stays from one time to the next |
+| `projects.blood` | the list of projects, and those that are open but not on screen |
 | `past.blood` | the undo history |
 | `pairs.blood` | closing brackets and quotes |
 | `tags.blood` | closing and indenting tags, and comments that depend on the place |
